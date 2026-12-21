@@ -1064,6 +1064,35 @@ export type MessageKey =
   | 'search.group.sessions'
   | 'search.group.messages'
   | 'search.group.artifacts'
+  | 'approval.card.title'
+  | 'approval.card.expiresIn'
+  | 'approval.card.guardianDenied'
+  | 'approval.card.oneShotNote'
+  | 'approval.card.denyReasonPlaceholder'
+  | 'approval.card.allowOnce'
+  | 'approval.card.allowSession'
+  | 'approval.card.allowAlways'
+  | 'approval.card.deny'
+  | 'settings.approval.title'
+  | 'settings.approval.allowTitle'
+  | 'settings.approval.denyTitle'
+  | 'settings.approval.patternEmpty'
+  | 'settings.approval.patternPlaceholder'
+  | 'settings.approval.add'
+  | 'settings.approval.remove'
+  | 'settings.approval.policyTitle'
+  | 'settings.approval.smartPolicyLabel'
+  | 'settings.approval.smartPolicyPlaceholder'
+  | 'settings.approval.timeoutLabel'
+  | 'settings.approval.save'
+  | 'settings.approval.saved'
+  | 'settings.approval.saveFailed'
+  | 'settings.approval.memoryTitle'
+  | 'settings.approval.memoryEmpty'
+  | 'settings.approval.scopeSession'
+  | 'settings.approval.scopeProject'
+  | 'settings.approval.revoke'
+  | 'settings.approval.clearAll'
   | 'common.more'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
@@ -2061,6 +2090,35 @@ const zh: Record<MessageKey, string> = {
   'search.group.sessions': "会话",
   'search.group.messages': "消息",
   'search.group.artifacts': "产物",
+  'approval.card.title': '需要你的确认',
+  'approval.card.expiresIn': '剩余 {seconds} 秒',
+  'approval.card.guardianDenied': '安全守护判定此操作存在风险',
+  'approval.card.oneShotNote': '此操作只能允许本次执行',
+  'approval.card.denyReasonPlaceholder': '拒绝原因（可选）',
+  'approval.card.allowOnce': '仅允许本次',
+  'approval.card.allowSession': '本会话内允许',
+  'approval.card.allowAlways': '始终允许',
+  'approval.card.deny': '拒绝',
+  'settings.approval.title': '审批管理',
+  'settings.approval.allowTitle': '永久允许列表',
+  'settings.approval.denyTitle': '永久拒绝列表',
+  'settings.approval.patternEmpty': '暂无规则',
+  'settings.approval.patternPlaceholder': '输入匹配模式',
+  'settings.approval.add': '添加',
+  'settings.approval.remove': '移除',
+  'settings.approval.policyTitle': '智能审批策略与确认超时',
+  'settings.approval.smartPolicyLabel': '智能守护指令',
+  'settings.approval.smartPolicyPlaceholder': '描述哪些操作可以自动放行、哪些需要询问…',
+  'settings.approval.timeoutLabel': '确认超时（秒）',
+  'settings.approval.save': '保存',
+  'settings.approval.saved': '已保存',
+  'settings.approval.saveFailed': '保存失败',
+  'settings.approval.memoryTitle': '已记住的审批',
+  'settings.approval.memoryEmpty': '暂无已记住的审批',
+  'settings.approval.scopeSession': '会话',
+  'settings.approval.scopeProject': '项目',
+  'settings.approval.revoke': '撤销',
+  'settings.approval.clearAll': '全部清除',
   'common.more': "更多",
 }
 
@@ -3056,6 +3114,35 @@ const en: Record<MessageKey, string> = {
   'search.group.sessions': "Chats",
   'search.group.messages': "Messages",
   'search.group.artifacts': "Artifacts",
+  'approval.card.title': 'Confirmation required',
+  'approval.card.expiresIn': '{seconds}s left',
+  'approval.card.guardianDenied': 'The safety guardian flagged this action as risky',
+  'approval.card.oneShotNote': 'This action can only be allowed once',
+  'approval.card.denyReasonPlaceholder': 'Reason for denying (optional)',
+  'approval.card.allowOnce': 'Allow once',
+  'approval.card.allowSession': 'Allow for session',
+  'approval.card.allowAlways': 'Always allow',
+  'approval.card.deny': 'Deny',
+  'settings.approval.title': 'Approval Management',
+  'settings.approval.allowTitle': 'Permanent allowlist',
+  'settings.approval.denyTitle': 'Permanent denylist',
+  'settings.approval.patternEmpty': 'No rules configured',
+  'settings.approval.patternPlaceholder': 'Enter a pattern',
+  'settings.approval.add': 'Add',
+  'settings.approval.remove': 'Remove',
+  'settings.approval.policyTitle': 'Smart approval policy and confirmation timeout',
+  'settings.approval.smartPolicyLabel': 'Smart Guardian instructions',
+  'settings.approval.smartPolicyPlaceholder': 'Describe which actions may be auto-allowed and which need confirmation…',
+  'settings.approval.timeoutLabel': 'Confirmation timeout (seconds)',
+  'settings.approval.save': 'Save',
+  'settings.approval.saved': 'Saved',
+  'settings.approval.saveFailed': 'Save failed',
+  'settings.approval.memoryTitle': 'Remembered approvals',
+  'settings.approval.memoryEmpty': 'No remembered approvals',
+  'settings.approval.scopeSession': 'Session',
+  'settings.approval.scopeProject': 'Project',
+  'settings.approval.revoke': 'Revoke',
+  'settings.approval.clearAll': 'Clear all',
   'common.more': "More",
 }
 

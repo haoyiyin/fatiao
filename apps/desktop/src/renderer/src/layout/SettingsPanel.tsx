@@ -13,6 +13,7 @@ import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
+import ApprovalSettingsSection from './ApprovalSettingsSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import { OAuthProvidersSection } from './OAuthProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
@@ -229,6 +230,8 @@ export default function SettingsPanel({
                 </span>
               )}
             </div>
+
+            <ApprovalSettingsSection locale={locale} />
 
             {micDenied && (
               <div style={{ marginBottom: 24 }}>

@@ -116,6 +116,8 @@ const api = {
     ipcRenderer.invoke('agent:subscribe', params),
   agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
     ipcRenderer.invoke('agent:answer', params),
+  agentApprove: (params: { requestId: string; choice: 'once' | 'session' | 'always' | 'deny'; reason?: string }): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke('agent:approve', params),
   agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string } }): Promise<unknown> =>
     ipcRenderer.invoke('agent:warmup', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
@@ -169,6 +171,14 @@ const api = {
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch: { agentSandbox?: boolean; sandboxHardening?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
+  approvalSettingsGet: (): Promise<{ ok: boolean; value?: { settings: { allowPatterns: string[]; denyPatterns: string[]; smartPolicy: string; timeoutSec: number }; memory: { id: string; scope: 'session' | 'project'; owner: string; toolName: string; shapeId: string; label?: string; createdAt: number }[] }; message?: string }> =>
+    ipcRenderer.invoke('settings:getApproval'),
+  approvalSettingsSet: (patch: Partial<{ allowPatterns: string[]; denyPatterns: string[]; smartPolicy: string; timeoutSec: number }>): Promise<{ ok: boolean; value?: { allowPatterns: string[]; denyPatterns: string[]; smartPolicy: string; timeoutSec: number }; message?: string }> =>
+    ipcRenderer.invoke('settings:setApproval', patch),
+  approvalMemoryRevoke: (id: string): Promise<{ ok: boolean; value?: { removed: boolean; memory: { id: string; scope: 'session' | 'project'; owner: string; toolName: string; shapeId: string; label?: string; createdAt: number }[] }; message?: string }> =>
+    ipcRenderer.invoke('settings:revokeApprovalMemory', { id }),
+  approvalMemoryClear: (): Promise<{ ok: boolean; value?: { memory: { id: string; scope: 'session' | 'project'; owner: string; toolName: string; shapeId: string; label?: string; createdAt: number }[] }; message?: string }> =>
+    ipcRenderer.invoke('settings:clearApprovalMemory', {}),
   // Deep-link the macOS Microphone privacy pane (deny recovery only; the
   // capability gate in main decides whether media may ever be prompted).
   settingsOpenMicrophoneSettings: (): Promise<unknown> =>
