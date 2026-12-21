@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -21,11 +21,11 @@ function sseRes(frames, status = 200) {
 }
 function jsonRes(obj, status = 200) { return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } }) }
 
-async function run({ vendor, nativeApi, stream, body, responder }) {
+async function run({ vendor, nativeApi, stream, body, responder, catalogModelId = 'cat-model', upstreamModelId = 'up-1' }) {
   const chunks = []
   let seenPath = '', seenBody = null
   const result = await executeRelayDispatch({
-    vendor, nativeApi, catalogModelId: 'cat-model', upstreamModelId: 'up-1',
+    vendor, nativeApi, catalogModelId, upstreamModelId,
     requestBody: body, signal: new AbortController().signal,
     getCredential: async () => ({ access: 'tok' }),
     callAdapter: async ({ path, body: b }) => { seenPath = path; seenBody = JSON.parse(new TextDecoder().decode(b)); return responder(path, seenBody) },
@@ -610,6 +610,214 @@ const codexParallelFrames = [
       'event: message_stop\ndata: {"type":"message_stop"}',
     ]) })
   deep(anth.result.usage, { input_tokens: 7, output_tokens: 4, cache_read_tokens: 3, cache_write_tokens: 0 }, 'output-only Anthropic message_delta preserves input counters')
+}
+
+// ── #69 relay hardening for Kimi (openai-completions) & MiniMax (anthropic-messages) ──
+const parseAnthEvents = (chunks) => chunks
+  .filter((c) => c.startsWith('event: '))
+  .map((c) => {
+    const lines = c.split('\n')
+    const event = lines.find((l) => l.startsWith('event: '))?.slice(7) ?? ''
+    const dataLine = lines.find((l) => l.startsWith('data: '))?.slice(6) ?? '{}'
+    return { event, data: JSON.parse(dataLine) }
+  })
+const frameOf = (obj) => `data: ${JSON.stringify(obj)}`
+const mmEventFrames = (opts = {}) => [
+  `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'msg_m', type: 'message', role: 'assistant', model: 'MiniMax-M4', content: [], usage: { input_tokens: 20, output_tokens: 0, cache_read_input_tokens: 10, cache_creation_input_tokens: 3 } } })}`,
+  `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } })}`,
+  `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'think' } })}`,
+  `event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}`,
+  `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: {} } })}`,
+  `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"q":"x"}' } })}`,
+  `event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 1 })}`,
+  `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: opts.stopReason === null ? {} : { stop_reason: opts.stopReason ?? 'tool_use' }, usage: { output_tokens: 4 } })}`,
+  `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}`,
+]
+
+// 1. openai-completions -> anthropic streaming multi-chunk tool_calls + trailing usage after finish_reason
+{
+  const { chunks, result } = await run({
+    vendor: 'anthropic', nativeApi: 'openai-completions', stream: true,
+    catalogModelId: 'kimi-k3.1-pro', upstreamModelId: 'k3.1-pro',
+    body: { ...anthReq, stream: true, tools: [{ name: 'get_weather', description: 'w', input_schema: { type: 'object' } }] },
+    responder: () => sseRes([
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '' } }] } }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"city":' } }] } }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"Paris"}' } }] } }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 40 } } }),
+    ]),
+  })
+  const events = parseAnthEvents(chunks)
+  const toolStarts = events.filter((e) => e.event === 'content_block_start' && e.data.content_block?.type === 'tool_use')
+  eq(toolStarts.length, 1, 'multi-chunk tool_calls produce a single tool_use block')
+  eq(toolStarts[0].data.content_block.id, 'call_1')
+  eq(toolStarts[0].data.content_block.name, 'get_weather')
+  const toolIdx = toolStarts[0].data.index
+  const argDeltas = events.filter((e) => e.event === 'content_block_delta' && e.data.index === toolIdx && e.data.delta?.type === 'input_json_delta')
+  eq(argDeltas.map((e) => e.data.delta.partial_json).join(''), '{"city":"Paris"}', 'continuation chunks concatenate input_json_delta')
+  const messageDeltas = events.filter((e) => e.event === 'message_delta')
+  eq(messageDeltas.length, 1, 'message_delta emitted once at EOF')
+  eq(messageDeltas[0].data.delta.stop_reason, 'tool_use')
+  eq(messageDeltas[0].data.usage.input_tokens, 60, 'trailing usage chunk populates uncached input_tokens')
+  eq(messageDeltas[0].data.usage.cache_read_input_tokens, 40, 'trailing usage chunk populates cached tokens')
+  eq(messageDeltas[0].data.usage.output_tokens, 20)
+  eq(events.filter((e) => e.event === 'message_stop').length, 1, 'message_stop emitted once at EOF')
+  deep(result.usage, { input_tokens: 60, output_tokens: 20, cache_read_tokens: 40, cache_write_tokens: 0 })
+}
+
+// 2. anthropic -> openai-completions: tool_result-only user turn emits no empty user message; thinking -> reasoning_content
+{
+  const body = {
+    model: 'kimi-k3.1-pro', system: 'sys', max_tokens: 100, stream: false,
+    tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { q: { type: 'string' } } } }],
+    messages: [
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'reason step' },
+          { type: 'text', text: 'checking' },
+          { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: { q: 'x' } },
+        ],
+      },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'result' }] },
+    ],
+  }
+  const { seenBody } = await run({
+    vendor: 'anthropic', nativeApi: 'openai-completions', stream: false,
+    catalogModelId: 'kimi-k3.1-pro', upstreamModelId: 'k3.1-pro',
+    body,
+    responder: () => jsonRes({ id: 'x', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } }),
+  })
+  ok(!seenBody.messages.some((m) => m.role === 'user' && Array.isArray(m.content) && m.content.length === 0), 'tool_result-only user turn does not emit empty user message')
+  eq(seenBody.messages.filter((m) => m.role === 'tool').length, 1, 'tool_result emitted as tool message')
+  const assistant = seenBody.messages.find((m) => m.role === 'assistant')
+  ok(assistant, 'assistant message translated')
+  eq(assistant.reasoning_content, 'reason step', 'assistant thinking maps to reasoning_content')
+  eq(assistant.content, 'checking', 'assistant thinking not concatenated into content')
+  eq(assistant.tool_calls?.[0]?.function?.name, 'lookup')
+  const direct = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: [{ type: 'thinking', thinking: 'note' }] }] }, 'up')
+  eq(direct.messages[0].content, 'note', 'non-assistant thinking keeps prior text behavior')
+}
+
+// 3. openai-completions streaming passthrough rewrites upstream model to catalog + carves cache usage
+{
+  const passthrough = await run({
+    vendor: 'openai', nativeApi: 'openai-completions', stream: true,
+    catalogModelId: 'kimi-k3.1-pro', upstreamModelId: 'k3.1-pro',
+    body: { ...oaiReq, stream: true },
+    responder: () => sseRes([
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: { content: 'hi' } }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [], usage: { prompt_tokens: 200, completion_tokens: 5, prompt_cache_hit_tokens: 150 } }),
+    ]),
+  })
+  const parsed = passthrough.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  ok(parsed.every((c) => c.model === 'kimi-k3.1-pro'), 'passthrough streaming chunks rewrite upstream model to catalog')
+  deep(passthrough.result.usage, { input_tokens: 50, output_tokens: 5, cache_read_tokens: 150, cache_write_tokens: 0 }, 'prompt_cache_hit_tokens carved in passthrough stream')
+
+  const cachedShadow = await run({
+    vendor: 'openai', nativeApi: 'openai-completions', stream: true,
+    catalogModelId: 'kimi-k3.1-pro', upstreamModelId: 'k3.1-pro',
+    body: { ...oaiReq, stream: true },
+    responder: () => sseRes([
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [{ index: 0, delta: { content: 'hi' } }] }),
+      frameOf({ id: 'x', model: 'k3.1-pro', choices: [], usage: { prompt_tokens: 80, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 30 } } }),
+    ]),
+  })
+  deep(cachedShadow.result.usage, { input_tokens: 50, output_tokens: 3, cache_read_tokens: 30, cache_write_tokens: 0 }, 'cached_tokens carved in passthrough stream')
+  ok(
+    cachedShadow.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6))).every((c) => c.model === 'kimi-k3.1-pro'),
+    'usage-only passthrough chunk also rewrites model',
+  )
+}
+
+// 4. anthropic-messages (MiniMax shape) <-> openai & anthropic, non-stream + stream, thinking/tools/cache usage
+{
+  const nonStream = await run({
+    vendor: 'openai', nativeApi: 'anthropic-messages', stream: false,
+    catalogModelId: 'minimax-m4', upstreamModelId: 'MiniMax-M4',
+    body: { ...oaiReq, stream: false, tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] },
+    responder: () => jsonRes({
+      id: 'msg_m', type: 'message', role: 'assistant', model: 'MiniMax-M4',
+      content: [
+        { type: 'thinking', thinking: 'mm thought', signature: 'sig-mm' },
+        { type: 'text', text: 'answer' },
+        { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: { q: 'x' } },
+      ],
+      stop_reason: 'tool_use',
+      usage: { input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 3 },
+    }),
+  })
+  eq(nonStream.seenBody.model, 'MiniMax-M4')
+  eq(nonStream.result.body.model, 'minimax-m4')
+  eq(nonStream.result.body.choices[0].message.reasoning_content, 'mm thought')
+  eq(nonStream.result.body.choices[0].message.content, 'answer')
+  eq(nonStream.result.body.choices[0].message.tool_calls[0].id, 'toolu_1')
+  eq(nonStream.result.body.choices[0].finish_reason, 'tool_calls')
+  deep(nonStream.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'MiniMax non-stream cache usage extracted')
+  eq(nonStream.result.body.usage.prompt_tokens, 33)
+  eq(nonStream.result.body.usage.prompt_tokens_details.cached_tokens, 10)
+
+  const streamWithTool = await run({
+    vendor: 'openai', nativeApi: 'anthropic-messages', stream: true,
+    catalogModelId: 'minimax-m4', upstreamModelId: 'MiniMax-M4',
+    body: { ...oaiReq, stream: true },
+    responder: () => sseRes(mmEventFrames({ stopReason: 'tool_use' })),
+  })
+  const parsedStream = streamWithTool.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  ok(parsedStream.some((c) => c.choices?.[0]?.delta?.reasoning_content === 'think'), 'MiniMax stream emits reasoning_content')
+  const toolDeltaChunks = parsedStream.flatMap((c) => c.choices?.[0]?.delta?.tool_calls ?? [])
+  ok(toolDeltaChunks.some((tc) => tc.id === 'toolu_1' && tc.function?.name === 'lookup'), 'MiniMax stream emits tool_calls id/name')
+  ok(toolDeltaChunks.some((tc) => String(tc.function?.arguments ?? '').includes('{"q":"x"}')), 'MiniMax stream emits tool_calls arguments delta')
+  ok(parsedStream.some((c) => c.choices?.[0]?.finish_reason === 'tool_calls'), 'MiniMax stream maps stop_reason tool_use to tool_calls')
+  const usageChunk = parsedStream.find((c) => c.usage)
+  deep(usageChunk.usage, { prompt_tokens: 33, completion_tokens: 4, total_tokens: 37, prompt_tokens_details: { cached_tokens: 10 } }, 'MiniMax stream usage includes cache tokens')
+  deep(streamWithTool.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'MiniMax stream cache usage extracted')
+
+  const streamFallback = await run({
+    vendor: 'openai', nativeApi: 'anthropic-messages', stream: true,
+    catalogModelId: 'minimax-m4', upstreamModelId: 'MiniMax-M4',
+    body: { ...oaiReq, stream: true },
+    responder: () => sseRes(mmEventFrames({ stopReason: null })),
+  })
+  const parsedFallback = streamFallback.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  ok(parsedFallback.some((c) => c.choices?.[0]?.finish_reason === 'tool_calls'), 'message_stop fallback derives tool_calls from toolIndexByKey')
+  deep(streamFallback.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 })
+
+  const anthBody = { model: 'minimax-m4', system: 's', max_tokens: 64, stream: false, messages: [{ role: 'user', content: 'hi' }] }
+  const anthNon = await run({
+    vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: false,
+    catalogModelId: 'minimax-m4', upstreamModelId: 'MiniMax-M4',
+    body: anthBody,
+    responder: () => jsonRes({
+      id: 'msg_m', type: 'message', role: 'assistant', model: 'MiniMax-M4',
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'text', text: 'hi' },
+        { type: 'tool_use', id: 'toolu_1', name: 'f', input: { a: 1 } },
+      ],
+      stop_reason: 'tool_use',
+      usage: { input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 3 },
+    }),
+  })
+  eq(anthNon.seenBody.model, 'MiniMax-M4')
+  eq(anthNon.result.body.model, 'minimax-m4')
+  eq(anthNon.result.body.content.find((b) => b.type === 'thinking')?.thinking, 'plan')
+  eq(anthNon.result.body.content.find((b) => b.type === 'tool_use')?.name, 'f')
+  deep(anthNon.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'Anthropic passthrough non-stream cache usage extracted')
+
+  const anthStream = await run({
+    vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: true,
+    catalogModelId: 'minimax-m4', upstreamModelId: 'MiniMax-M4',
+    body: { ...anthBody, stream: true },
+    responder: () => sseRes(mmEventFrames({ stopReason: 'tool_use' })),
+  })
+  ok(anthStream.chunks.some((c) => c.includes('message_stop')), 'anthropic passthrough keeps message_stop')
+  ok(anthStream.chunks.some((c) => c.includes('tool_use') && c.includes('toolu_1')), 'anthropic passthrough keeps tool_use block')
+  ok(anthStream.chunks.some((c) => c.includes('thinking_delta')), 'anthropic passthrough keeps thinking_delta')
+  deep(anthStream.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'Anthropic passthrough stream cache usage extracted')
 }
 
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

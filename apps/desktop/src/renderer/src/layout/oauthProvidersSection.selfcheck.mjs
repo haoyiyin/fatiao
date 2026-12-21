@@ -326,7 +326,7 @@ console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
 const expectedIds = ['chatgpt-api', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
 check('has 10 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 10, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
 check('claude-oauth is absent from DEFAULT_OAUTH_PROVIDER_CATALOG', !DEFAULT_OAUTH_PROVIDER_CATALOG.some(p => p.id === 'claude-oauth'), JSON.stringify(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => p.id)))
-check('SHARING_ELIGIBLE_PROVIDER_IDS has 5 entries', SHARING_ELIGIBLE_PROVIDER_IDS.length === 5, JSON.stringify(SHARING_ELIGIBLE_PROVIDER_IDS))
+check('SHARING_ELIGIBLE_PROVIDER_IDS has 7 entries', SHARING_ELIGIBLE_PROVIDER_IDS.length === 7, JSON.stringify(SHARING_ELIGIBLE_PROVIDER_IDS))
 check('isSharingEligibleProvider("claude-oauth") === false', isSharingEligibleProvider('claude-oauth') === false, 'claude-oauth still sharing-eligible')
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
@@ -1184,6 +1184,7 @@ providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'FatiaoAI' },
   { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
   { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+  { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
   [FATIAOAI_OAUTH_PROVIDER_ID]: {
@@ -1225,7 +1226,7 @@ Runtime.reset()
 tree = await mount()
 const fatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
 const claudeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
-const kimiRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'kimi-oauth')
+const githubRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'github-copilot')
 check('FatiaoAI connected row renders', !!fatiaoRow, 'row missing')
 const fatiaoRowTree = fatiaoRow ? walk(fatiaoRow) : []
 const balanceBlock = elements(fatiaoRowTree).filter(n => n.props?.['data-ft-oauth-fatiao-balance'] === '1')
@@ -1284,10 +1285,10 @@ check('a non-FatiaoAI sharing-eligible row renders no balance popover and no top
   && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined && n.props?.['data-ft-sharing-details-link'] === undefined && n.props?.['data-ft-sharing-modal-details-link'] === undefined)
   && claudePopovers.every(p => !walk(p).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] !== undefined || k.props?.['data-ft-oauth-fatiao-menu'] !== undefined))
   && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'deepseek-oauth').length === 1)
-const kimiRowTree = kimiRow ? walk(kimiRow) : []
-check('a non-eligible row (kimi-oauth) renders ZERO popovers',
-  !!kimiRow && byType(kimiRowTree, 'popover').length === 0,
-  `count=${kimiRow ? byType(kimiRowTree, 'popover').length : 'no row'}`)
+const githubRowTree = githubRow ? walk(githubRow) : []
+check('a non-eligible row (github-copilot) renders ZERO popovers',
+  !!githubRow && byType(githubRowTree, 'popover').length === 0,
+  `count=${githubRow ? byType(githubRowTree, 'popover').length : 'no row'}`)
 popoverClosed.props.onOpenChange(true)
 tree = render()
 const openFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
@@ -2126,11 +2127,11 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   tree = render()
   check('fatiaoai_sharing_changed event refreshes master badge to on', byProp(tree, 'data-ft-sharing-master-state', 'on').length === 1)
 
-  // per-provider controls exist ONLY for the 5 sharing-eligible providers
-  const eligibleSharingIds = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth']
-  const nonEligibleSharingIds = ['kimi-oauth', 'nous-portal', 'github-copilot', 'minimax-oauth']
+  // per-provider controls exist ONLY for the 7 sharing-eligible providers
+  const eligibleSharingIds = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth', 'kimi-oauth', 'minimax-oauth']
+  const nonEligibleSharingIds = ['nous-portal', 'github-copilot']
   const controlIds = elements(tree).filter(n => n.props?.['data-ft-sharing-provider-control'] !== undefined).map(n => n.props['data-ft-sharing-provider-control'])
-  check('per-provider control exists ONLY for the 5 sharing-eligible providers',
+  check('per-provider control exists ONLY for the 7 sharing-eligible providers',
     controlIds.length === eligibleSharingIds.length && eligibleSharingIds.every(id => controlIds.includes(id)) && nonEligibleSharingIds.every(id => !controlIds.includes(id)),
     `controls=${controlIds.join(',')} expected=${eligibleSharingIds.join(',')}`)
   for (const id of nonEligibleSharingIds) {
@@ -2141,12 +2142,12 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
       `row=${!!row} toggle=${byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length} limits=${byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length}`)
   }
   check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
-  {
-    const grokRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'grok-oauth')
-    const grokRowTree = grokRow ? walk(grokRow) : []
-    check('signed-in grok-oauth row renders sharing toggle and limits trigger',
-      !!grokRow && byProp(grokRowTree, 'data-ft-sharing-provider-toggle', 'grok-oauth').length === 1 && byProp(grokRowTree, 'data-ft-sharing-limits-trigger', 'grok-oauth').length === 1,
-      `row=${!!grokRow} toggle=${byProp(grokRowTree, 'data-ft-sharing-provider-toggle', 'grok-oauth').length} limits=${byProp(grokRowTree, 'data-ft-sharing-limits-trigger', 'grok-oauth').length}`)
+  for (const id of ['grok-oauth', 'kimi-oauth', 'minimax-oauth']) {
+    const row = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === id)
+    const rowTree = row ? walk(row) : []
+    check(`signed-in ${id} row renders sharing toggle and limits trigger`,
+      !!row && byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length === 1 && byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length === 1,
+      `row=${!!row} toggle=${byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length} limits=${byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length}`)
   }
   check('antigravity provider state is on', byProp(tree, 'data-ft-sharing-provider-state', 'on').length >= 1 && elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'google-antigravity-acp' && walk(n).some(k => k.props?.['data-ft-sharing-provider-state'] === 'on')) !== undefined)
   const pausedControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'deepseek-oauth')
@@ -2395,6 +2396,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   providersList = [
     { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
     { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+    { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
   ]
   quotasMap = {}
   sharingSnapshot = defaultSharingSnapshot()
@@ -2414,7 +2416,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     !!claudeTrigger && triggerText === t('en', 'oauth.sharing.limitsSummary', { concurrency: '3', rpm: '20' }) && triggerText.includes('3') && triggerText.includes('20'),
     JSON.stringify(triggerText))
   check('non-eligible row renders NO limits trigger',
-    byProp(rowTree('kimi-oauth'), 'data-ft-sharing-limits-trigger', 'kimi-oauth').length === 0)
+    byProp(rowTree('github-copilot'), 'data-ft-sharing-limits-trigger', 'github-copilot').length === 0)
 
   calls.length = 0
   let limitsStopped = false

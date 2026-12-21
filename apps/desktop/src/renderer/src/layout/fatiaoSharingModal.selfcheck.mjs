@@ -540,20 +540,22 @@ try {
     sharingProviderState(downgradedTopLevel, 'chatgpt-api') === 'paused',
     sharingProviderState(downgradedTopLevel, 'chatgpt-api'))
   const allOnMaster = normalizeSharingSnapshot(baseSnapshot({ enabled: true, state: 'on' }))
-  check('sharingProviderState forces paused for non-eligible kimi-oauth and github-copilot',
-    sharingProviderState(allOnMaster, 'kimi-oauth') === 'paused'
+  check('sharingProviderState forces paused for non-eligible nous-portal and github-copilot',
+    sharingProviderState(allOnMaster, 'nous-portal') === 'paused'
       && sharingProviderState(allOnMaster, 'github-copilot') === 'paused',
     JSON.stringify({
-      kimi: sharingProviderState(allOnMaster, 'kimi-oauth'),
+      nous: sharingProviderState(allOnMaster, 'nous-portal'),
       github: sharingProviderState(allOnMaster, 'github-copilot'),
     }))
-  check('grok-oauth is sharing eligible and follows master on',
-    isSharingEligibleProvider('grok-oauth') === true
-      && sharingProviderState(allOnMaster, 'grok-oauth') === 'on',
-    JSON.stringify({
-      eligible: isSharingEligibleProvider('grok-oauth'),
-      state: sharingProviderState(allOnMaster, 'grok-oauth'),
-    }))
+  for (const id of ['grok-oauth', 'kimi-oauth', 'minimax-oauth']) {
+    check(`${id} is sharing eligible and follows master on`,
+      isSharingEligibleProvider(id) === true
+        && sharingProviderState(allOnMaster, id) === 'on',
+      JSON.stringify({
+        eligible: isSharingEligibleProvider(id),
+        state: sharingProviderState(allOnMaster, id),
+      }))
+  }
 
   currentSnapshot = baseSnapshot()
   tree = await mount()
