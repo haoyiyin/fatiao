@@ -31,6 +31,8 @@ export type AcpPoolOptions = {
   dataRoot: string;
   resolveBinary: (signal?: AbortSignal) => Promise<string>;
   maxProcesses?: number;
+  /** Cap on concurrent `x-fatiao-sharing: 1` sessions. Defaults to half of maxProcesses. */
+  maxSharingProcesses?: number;
   idleTtlMs?: number;
   spawnFn?: typeof import('node:child_process').spawn;
   killTreeFn?: (pid: number) => Promise<void>;
@@ -67,6 +69,11 @@ export function extractFatiaoSessionKey(
   headers: Record<string, string>,
   body?: Record<string, unknown>
 ): AcpSessionKey {
+  // Sharing (P2P) traffic is always isolated on a fresh ephemeral key: it
+  // must never collide with, reuse, or evict a local desktop session.
+  if (headerValue(headers, 'x-fatiao-sharing') === '1') {
+    return { key: `sharing:${randomUUID()}`, ephemeral: true };
+  }
   for (const name of SESSION_HEADER_PRIORITY) {
     const value = headerValue(headers, name);
     if (value) return { key: value, ephemeral: false };
@@ -85,6 +92,10 @@ export interface PoolEntry {
   lastUsed: number;
   busy: boolean;
   sentMessageDigests: string[];
+  /** ACP protocol session id returned by `session/new` (agy >= 1.6.1). */
+  acpSessionId?: string;
+  /** Origin of the request that created this entry. */
+  origin: 'local' | 'sharing';
   currentModel?: string;
   currentToolsDigest?: string;
   /** Current turn's session/update sink; null when idle. */
@@ -229,12 +240,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     dataRoot,
     resolveBinary,
     maxProcesses = 6,
+    maxSharingProcesses,
     idleTtlMs = 10 * 60 * 1000,
     spawnFn = nodeSpawn as any,
     killTreeFn = killProcessTree,
     argsOverride,
     onUpdate
   } = opts;
+  const sharingLimit = Math.min(
+    maxProcesses,
+    Math.max(1, Math.floor(maxSharingProcesses ?? maxProcesses / 2))
+  );
 
   const sessions = new Map<string, PoolEntry>();
   /** In-flight first-creations per key: dedupes concurrent first turns for a
@@ -242,8 +258,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
    *  (the entry only enters `sessions` after the async spawn completes). */
   const creating = new Map<string, Promise<PoolEntry>>();
   /** Creations that have passed the serialized capacity gate (capacityTurn)
-   *  and are not yet present in `sessions`. */
-  const admittedCreating = new Set<string>();
+   *  and are not yet present in `sessions`, tagged with their origin. */
+  const admittedCreating = new Map<string, 'local' | 'sharing'>();
 
   const scratchDirFor = (key: string): string =>
     join(dataRoot, 'acp-workspaces', sha256Hex(key).slice(0, 24));
@@ -305,27 +321,41 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   /** Total pooled sessions plus admitted-but-not-yet-pooled creations. */
   const activeOrCreating = (): number => {
     let n = sessions.size;
-    for (const key of admittedCreating) {
+    for (const key of admittedCreating.keys()) {
       if (!sessions.has(key)) n += 1;
     }
     return n;
   };
 
-  const evictOneIdle = async (): Promise<void> => {
+  /** Sessions + admitted-creating entries that belong to one origin. */
+  const activeOrCreatingByOrigin = (origin: 'local' | 'sharing'): number => {
+    let n = 0;
+    for (const entry of sessions.values()) {
+      if (entry.origin === origin) n += 1;
+    }
+    for (const [key, admittedOrigin] of admittedCreating) {
+      if (admittedOrigin === origin && !sessions.has(key)) n += 1;
+    }
+    return n;
+  };
+
+  const evictOneIdle = async (origin?: 'local' | 'sharing'): Promise<boolean> => {
     let lruKey: string | undefined;
     let lruUsedAt = Number.POSITIVE_INFINITY;
     for (const [key, entry] of sessions) {
       if (entry.busy) continue;
+      if (origin && entry.origin !== origin) continue;
       if (entry.lastUsed < lruUsedAt) {
         lruUsedAt = entry.lastUsed;
         lruKey = key;
       }
     }
-    if (lruKey === undefined) throw poolExhausted();
+    if (lruKey === undefined) return false;
     await disposeSession(lruKey);
+    return true;
   };
 
-  const createSession = async (key: string): Promise<PoolEntry> => {
+  const createSession = async (key: string, origin: 'local' | 'sharing'): Promise<PoolEntry> => {
     const cwd = scratchDirFor(key);
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     await chmod(cwd, 0o700).catch(() => {});
@@ -339,6 +369,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       lastUsed: Date.now(),
       busy: false,
       sentMessageDigests: [],
+      origin,
       turnHandler: null,
       tail: Promise.resolve(),
       disposePromise: null
@@ -362,7 +393,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     return entry;
   };
 
-  const getOrCreateSession = async (key: string): Promise<PoolEntry> => {
+  const getOrCreateSession = async (key: string, origin: 'local' | 'sharing'): Promise<PoolEntry> => {
     const existing = sessions.get(key);
     if (existing) {
       if (existing.client.isClosed) {
@@ -386,10 +417,25 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     void (async () => {
       const release = await turn;
       try {
-        while (activeOrCreating() >= maxProcesses) {
-          await evictOneIdle();
+        if (origin === 'sharing') {
+          while (
+            activeOrCreatingByOrigin('sharing') >= sharingLimit ||
+            activeOrCreating() >= maxProcesses
+          ) {
+            // Sharing may only reclaim idle sharing slots; it must NEVER
+            // evict a local desktop session or exceed maxSharingProcesses.
+            const evicted = await evictOneIdle('sharing');
+            if (!evicted) throw poolExhausted();
+          }
+        } else {
+          while (activeOrCreating() >= maxProcesses) {
+            // Local requests prefer evicting idle sharing entries first, then
+            // fall back to LRU idle local entries.
+            if (await evictOneIdle('sharing')) continue;
+            if (!(await evictOneIdle('local'))) throw poolExhausted();
+          }
         }
-        admittedCreating.add(key);
+        admittedCreating.set(key, origin);
       } catch (err) {
         if (creating.get(key) === pending) creating.delete(key);
         release();
@@ -398,7 +444,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       release();
       try {
-        const entry = await createSession(key);
+        const entry = await createSession(key, origin);
         resolvePending(entry);
       } catch (err) {
         if (creating.get(key) === pending) creating.delete(key);
@@ -419,7 +465,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     entry: PoolEntry,
     opts2: { model?: string; tools?: OpenAIToolDef[]; signal: AbortSignal }
   ): Promise<void> => {
-    await entry.client.request('session/close', {}, { timeoutMs: 3000 }).catch(() => {});
+    if (entry.acpSessionId) {
+      const previousSessionId = entry.acpSessionId;
+      await entry.client
+        .request('session/close', { sessionId: previousSessionId }, { timeoutMs: 3000 })
+        .catch(() => {});
+      entry.acpSessionId = undefined;
+    }
     entry.sentMessageDigests = [];
     entry.currentModel = undefined;
     const mcpServers =
@@ -432,14 +484,25 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
           ]
         : [];
-    await entry.client.request(
+    const res: any = await entry.client.request(
       'session/new',
       { cwd: entry.cwd, mcpServers },
       { signal: opts2.signal, timeoutMs: 30_000 }
     );
+    entry.acpSessionId =
+      typeof res?.sessionId === 'string' && res.sessionId.trim()
+        ? res.sessionId.trim()
+        : undefined;
     if (opts2.model && opts2.model !== entry.currentModel) {
       await entry.client
-        .request('session/set_model', { model: opts2.model }, { signal: opts2.signal, timeoutMs: 10_000 })
+        .request(
+          'session/set_model',
+          {
+            ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+            modelId: opts2.model
+          },
+          { signal: opts2.signal, timeoutMs: 10_000 }
+        )
         .catch(() => {});
       entry.currentModel = opts2.model;
     }
@@ -497,7 +560,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         // Stop the isolated agent immediately; the client tool result arrives
         // as OpenAI messages on the next turn.
         try {
-          entry.client.notify('session/cancel', {});
+          entry.client.notify(
+            'session/cancel',
+            entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
+          );
         } catch {
           // Process died while capturing the tool call; the turn outcome below
           // carries the failure if the prompt also rejects.
@@ -534,7 +600,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
     const promptPromise = entry.client.request(
       'session/prompt',
-      { prompt: [{ type: 'text', text: args.promptText }] },
+      {
+        ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+        prompt: [{ type: 'text', text: args.promptText }]
+      },
       { signal: args.signal, timeoutMs: 0 }
     );
     promptPromise.then(
@@ -552,6 +621,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     );
     const onAbort = (): void => {
       outcome.cancelled = true;
+      try {
+        entry.client.notify(
+          'session/cancel',
+          entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
+        );
+      } catch {
+        // Process died while aborting; nothing left to cancel.
+      }
       finish();
     };
     args.signal.addEventListener('abort', onAbort, { once: true });
@@ -623,11 +700,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const tools: OpenAIToolDef[] | undefined = Array.isArray(body?.tools) ? body.tools : undefined;
     const wantsStream = body?.stream !== false;
     const includeUsage = body?.stream_options?.include_usage === true;
+    const isSharing = headerValue(req.headers, 'x-fatiao-sharing') === '1';
+    const origin: 'local' | 'sharing' = isSharing ? 'sharing' : 'local';
     const { key, ephemeral } = extractFatiaoSessionKey(req.headers, body);
 
     let entry: PoolEntry;
     try {
-      entry = await getOrCreateSession(key);
+      entry = await getOrCreateSession(key, origin);
     } catch (err) {
       if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
         return jsonError(503, 'E_ACP_POOL_EXHAUSTED', 'ACP session pool exhausted: all sessions are busy');
