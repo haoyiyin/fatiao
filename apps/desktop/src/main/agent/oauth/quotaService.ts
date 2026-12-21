@@ -310,8 +310,16 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       ) {
         return
       }
-      snapshots.set(providerId, snapshot)
-      opts.onSnapshotUpdated(snapshot)
+      const merged: QuotaSnapshot = {
+        ...snapshot,
+        ...(snapshot.plan === undefined && prev?.plan ? { plan: prev.plan } : {}),
+        ...(snapshot.accountLabel === undefined && prev?.accountLabel
+          ? { accountLabel: prev.accountLabel }
+          : {}),
+        ...(snapshot.usageUrl === undefined && prev?.usageUrl ? { usageUrl: prev.usageUrl } : {}),
+      }
+      snapshots.set(providerId, merged)
+      opts.onSnapshotUpdated(merged)
     },
 
     clearProvider: (providerId: string) => {
