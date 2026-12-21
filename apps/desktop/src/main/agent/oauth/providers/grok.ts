@@ -1,7 +1,7 @@
 import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
-import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 import { singleFlightRefresh } from './shared.js'
 import type { FatiaoCredentialStore } from '../types.js'
 import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './grokUsage.js'
@@ -148,27 +148,56 @@ export function isTrustedGrokVerificationUri(uri: string, authOrigin: string): b
 
 async function pollForToken(authOrigin: string, deviceCode: string, clientId: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
     let attempts = 0;
-    const maxAttempts = 60;
+    const windowMs = expiresIn && Number.isFinite(expiresIn) && expiresIn > 0 ? Math.min(15 * 60_000, expiresIn * 1000) : 15 * 60_000;
+    const deadline = nowMs + windowMs;
+    const maxAttempts = Math.max(60, Math.ceil(windowMs / 1000) + 10);
+    const MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5;
+    let consecutiveTransientFailures = 0;
     let interval = Math.max(1, Number(initialInterval) || 5);
-    const deadline = expiresIn ? Math.min(15 * 60_000, expiresIn * 1000) + nowMs : nowMs + 15 * 60_000;
     while (attempts < maxAttempts) {
-        if (signal?.aborted || Date.now() > deadline) throw new Error('Device code expired');
+        if (signal?.aborted) throw new Error('Login cancelled');
+        if (Date.now() > deadline) throw new Error('Device code expired');
         const params = new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString();
-        const res = await fetch(`${authOrigin}/oauth2/token`, {
-            method: 'POST',
-            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: params,
-            signal,
-            redirect: 'error',
-        });
-        const text = await res.text().catch(() => '');
-        let data: any;
+        let res: Response;
         try {
-            data = JSON.parse(text);
-        } catch {
-            data = Object.fromEntries(new URLSearchParams(text));
+            res = await fetchWithTimeout(`${authOrigin}/oauth2/token`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: params,
+                redirect: 'error',
+            }, signal, 15_000);
+        } catch (err) {
+            if (signal?.aborted) throw new Error('Login cancelled');
+            consecutiveTransientFailures++;
+            if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+                throw new Error(sanitizeOAuthError(`Token poll failed: ${err instanceof Error ? err.message : String(err)}`));
+            }
+            if (Date.now() > deadline) throw new Error('Device code expired');
+            await abortAwareSleep(signal, interval * 1000);
+            attempts++;
+            if (signal?.aborted) throw new Error('Login cancelled');
+            continue;
+        }
+        if (res.status === 429 || (res.status >= 500 && res.status <= 599)) {
+            consecutiveTransientFailures++;
+            if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+                throw new Error(sanitizeOAuthError(`Token poll failed: ${res.status}`));
+            }
+            if (Date.now() > deadline) throw new Error('Device code expired');
+            await abortAwareSleep(signal, interval * 1000);
+            attempts++;
+            if (signal?.aborted) throw new Error('Login cancelled');
+            continue;
         }
         if (res.status === 200 || res.status === 400) {
+            consecutiveTransientFailures = 0;
+            const text = await res.text().catch(() => '');
+            let data: any;
+            try {
+                data = JSON.parse(text);
+            } catch {
+                data = Object.fromEntries(new URLSearchParams(text));
+            }
             if (data.error === 'authorization_pending') {
                 // keep interval unchanged
             } else if (data.error === 'slow_down') {
@@ -240,7 +269,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         } catch {
             // fall through to the offline catalog
         }
-        return GROK_FALLBACK_MODELS.map(m => ({ ...m }));
+        return markFallbackModelList(GROK_FALLBACK_MODELS.map(m => ({ ...m })));
     }
 
     return {
@@ -258,7 +287,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             ctx.notify({ type: 'info', message: 'Requesting device authorization from xAI...' })
 
             // Step 1: Request device authorization
-            const authResp = await fetch(`${authOrigin}/oauth2/device/code`, {
+            const authResp = await fetchWithTimeout(`${authOrigin}/oauth2/device/code`, {
                 method: 'POST',
                 headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: new URLSearchParams({
@@ -266,9 +295,8 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                     scope: XAI_SCOPE,
                     referrer: 'pi',
                 }).toString(),
-                signal: ctx.signal,
                 redirect: 'error',
-            });
+            }, ctx.signal, 15_000);
 
             if (!authResp.ok) {
                 const text = await authResp.text().catch(() => '');
