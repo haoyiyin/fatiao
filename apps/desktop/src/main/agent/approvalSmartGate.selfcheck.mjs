@@ -521,6 +521,18 @@ section('12. sandbox worker approval bridge preserves source + terminate')
     !workerSrc.includes("source: 'rules' as const"))
   check('worker: bridge preserves terminate only when true',
     workerSrc.includes('res.terminate === true ? { terminate: true } : {}'))
+  const factoriesStart = workerSrc.indexOf('const factories: Array<(pi: any) => void> = [')
+  const factoriesEnd = factoriesStart >= 0 ? workerSrc.indexOf('\n  ]', factoriesStart) : -1
+  const factoriesBlock = factoriesStart >= 0 && factoriesEnd > factoriesStart
+    ? workerSrc.slice(factoriesStart, factoriesEnd)
+    : ''
+  check('worker: workerToolApprovalFactory is pushed into childFactories',
+    workerSrc.includes('childFactories.push(workerToolApprovalFactory)'))
+  const factoriesCode = factoriesBlock.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  check('worker: workerToolApprovalFactory is not registered twice (inherited via ...childFactories)',
+    factoriesCode.includes('...childFactories') &&
+    !/\bworkerToolApprovalFactory\b/.test(factoriesCode),
+    factoriesCode)
 }
 
 // ══════════════════════════════════════════════════════════════════════════

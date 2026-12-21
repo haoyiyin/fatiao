@@ -744,7 +744,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // ask_user_question is parent-only — NOT in childFactories / childActiveTools
   const factories: Array<(pi: any) => void> = [
     ...childFactories,
-    workerToolApprovalFactory,
+    // workerToolApprovalFactory is already inherited via ...childFactories
+    // (registered once for both parent and child sessions).
     workerAgentToolsFactory,
     workerAgentHooksFactory,
     (pi: any) => pi.registerTool(fileTools.read),
