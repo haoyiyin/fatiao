@@ -75,6 +75,40 @@ export interface AgentResult {
 
 export type ToolRisk = 'none' | 'input' | 'mutate' | 'network' | 'secret'
 
+export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+
+export type ApprovalResolveOutcome =
+  | 'approved_once'
+  | 'approved_session'
+  | 'approved_always'
+  | 'denied'
+  | 'timeout'
+  | 'cancelled'
+
+export interface ApprovalRequestView {
+  requestId: string
+  toolName: string
+  title: string
+  command?: string
+  target?: string
+  description: string
+  ruleId?: string
+  guardianVerdict?: 'escalate' | 'deny' | 'skipped'
+  guardianReason?: string
+  allowSession: boolean
+  allowPermanent: boolean
+  oneShotReason?: string
+  expiresAt: number
+}
+
+export interface ApprovalResolvedView {
+  requestId: string
+  toolName: string
+  outcome: ApprovalResolveOutcome
+  choice?: ApprovalChoice
+  reason?: string
+}
+
 export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
@@ -97,6 +131,8 @@ export type AgentEventKind =
   | 'context_usage'
   /** Mid-stream auto-retry: partial assistant text of the failed attempt is discarded; renderer must drop it and reset deltaSeq counting. */
   | 'retry_reset'
+  | 'approval_request'
+  | 'approval_resolved'
 
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -214,4 +250,7 @@ export type AgentEvent = {
     percent: number | null
     estimated?: boolean
   }
+  /** Blocking host approval card request / resolution payloads. */
+  approvalRequest?: ApprovalRequestView
+  approvalResolved?: ApprovalResolvedView
 }
