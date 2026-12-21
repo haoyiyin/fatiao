@@ -507,7 +507,7 @@ async function runAllTests() {
       assert.equal(hit.headers.authorization, `Bearer ${ACCESS_JWT}`)
       assert.equal(hit.headers['chatgpt-account-id'], 'acct-123')
       assert.equal(hit.headers.originator, 'codex-tui')
-      assert.match(hit.headers['user-agent'], /^codex-tui\/0\.154\.0 \(/)
+      assert.match(hit.headers['user-agent'], /^codex-tui\/0\.170\.0 \(/)
       assert.equal(hit.headers['openai-beta'], 'responses=experimental')
       assert.equal(hit.headers.accept, 'text/event-stream')
       assert.equal(hit.headers['content-type'], 'application/json')
@@ -553,7 +553,7 @@ async function runAllTests() {
         const url = new URL(req.url, 'http://127.0.0.1')
         if (url.pathname === '/codex/models') {
           modelsHeaders = req.headers
-          assert.equal(url.searchParams.get('client_version'), '0.154.0')
+          assert.equal(url.searchParams.get('client_version'), '0.170.0')
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({
             models: [
@@ -718,22 +718,29 @@ async function runAllTests() {
     const fetchFn = async (_url, init) => {
       seenSignal = init?.signal; seenAuth.push(init?.headers?.Authorization)
       return new Response(JSON.stringify({ models: [
-        { slug: 'low', display_name: 'Low', priority: 1, supported_reasoning_levels: [] },
-        { slug: 'high', display_name: 'High', priority: 10, reasoning: false },
+        { slug: 'priority-1', display_name: 'Priority 1', priority: 1, supported_reasoning_levels: [] },
+        { slug: 'priority-10', display_name: 'Priority 10', priority: 10, reasoning: false },
         { slug: 'hidden-api', supported_in_api: false },
         { slug: 'hidden-vis', visibility: 'hide' },
         { slug: 'none-vis', visibility: 'none' },
-        { slug: 'high', display_name: 'dup' },
+        { slug: 'priority-10', display_name: 'dup' },
         { display_name: 'no-id' },
-        { slug: 'mid', priority: 5, supported_reasoning_levels: [{ effort: 'low' }] },
+        { slug: 'priority-5', priority: 5, supported_reasoning_levels: [{ effort: 'low' }] },
+        { slug: 'tie-first', priority: 1 },
+        { slug: 'missing-priority', display_name: 'Missing' },
+        { slug: 'tie-last', priority: 1 },
       ] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), fetchFn })
     const models = await adapter.listModels({ dataRoot: TEST_DATA_ROOT, signal: ctrl.signal }, cred)
-    assert.deepEqual(models.map(m => m.id), ['high', 'mid', 'low'])
-    assert.equal(models[0].reasoning, false, 'boolean reasoning passthrough')
-    assert.equal(models[1].reasoning, true, 'supported_reasoning_levels non-empty')
-    assert.equal(models[2].reasoning, false, 'empty levels => false')
+    assert.deepEqual(
+      models.map(m => m.id),
+      ['priority-1', 'tie-first', 'tie-last', 'priority-5', 'priority-10', 'missing-priority'],
+      'ascending priority, ties keep input order, missing priority sorts last',
+    )
+    assert.equal(models[0].reasoning, false, 'empty supported_reasoning_levels => false')
+    assert.equal(models[3].reasoning, true, 'supported_reasoning_levels non-empty')
+    assert.equal(models[4].reasoning, false, 'boolean reasoning passthrough')
     assert.ok(seenSignal, 'fetchFn must receive a signal combining ctx.signal + timeout')
     assert.ok(seenSignal !== ctrl.signal || seenSignal.aborted === false)
     // lazy fetchFn: adapter created without fetchFn must see later globalThis.fetch swaps
@@ -854,7 +861,7 @@ async function runAllTests() {
   await check('protocol version default/setter and codex-tui user-agent', async () => {
     const orig = getCodexProtocolVersion()
     try {
-      assert.equal(orig, '0.154.0')
+      assert.equal(orig, '0.170.0')
       setCodexProtocolVersion('0.199.0')
       assert.equal(getCodexProtocolVersion(), '0.199.0')
       let seenHeaders = null
@@ -940,15 +947,21 @@ async function runAllTests() {
   })
 
   // ── passive downgrade detection through forwardRequest ─────────────────────
-  await check('passive downgrade observer: header, timing_metrics.engine_ids, response.model mismatch, healthy', async () => {
+  await check('passive downgrade observer: faster-model header ignored, timing_metrics.engine_ids, response.model mismatch, healthy', async () => {
     const observations = []
     setChatgptDowngradeObserver((obs) => observations.push(obs))
     let mode = 'header'
     const srv = await startServer(async (req, res) => {
       await readBodyBuffer(req)
       if (mode === 'header') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna' })
-        res.end('data: {"type":"response.completed","response":{"model":"gpt-5.6-luna","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+        // Healthy gpt-6.3-astra response with safety-buffering headers: the
+        // faster-model header alone must NOT classify as downgraded.
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'x-codex-safety-buffering-enabled': 'true',
+          'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna',
+        })
+        res.end('data: {"type":"response.completed","response":{"model":"gpt-6.3-astra","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
       } else if (mode === 'engine') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         res.end('data: {"type":"response.completed","timing_metrics":{"engine_ids":"gpt56lun"},"response":{"model":"gpt-5.6-luna","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
@@ -968,15 +981,16 @@ async function runAllTests() {
       const call = async () => { const r = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers: {}, body }); await r.text() }
       await call()
       assert.equal(observations.length, 1)
-      assert.equal(observations[0].kind, 'downgraded')
-      assert.equal(observations[0].actualModel, 'gpt-5.6-luna')
-      assert.equal(observations[0].reason, 'safety_buffering_faster_model')
+      assert.equal(observations[0].kind, 'healthy')
+      assert.equal(observations[0].actualModel, 'gpt-6.3-astra')
       mode = 'engine'; await call()
       assert.equal(observations[1].kind, 'downgraded')
       assert.equal(observations[1].actualModel, 'gpt-5.6-luna')
+      assert.equal(observations[1].reason, 'engine_ids_downgrade')
       mode = 'model'; await call()
       assert.equal(observations[2].kind, 'downgraded')
       assert.equal(observations[2].actualModel, 'gpt-5.4-mini')
+      assert.equal(observations[2].reason, 'response_model_mismatch')
       mode = 'healthy'; await call()
       assert.equal(observations[3].kind, 'healthy')
       assert.equal(observations[3].actualModel, 'gpt-6.3-astra')
