@@ -1552,4 +1552,153 @@ try {
   }
 }
 
+// ── #69 stale sharing cooldown clear on auth change / healthy quota recovery ──
+{
+  const recoveryTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-recovery69-'))
+  const recoveryNow = Date.now()
+  const recoveryResetAt = new Date(recoveryNow + 60 * 60 * 1000).toISOString()
+  const recoverySyncBodies = []
+  const recoveryFrames = []
+  const recoverySettings = {
+    enabled: true,
+    pausedProviders: {},
+    maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+    providerLimits: {},
+  }
+  let recoveryProviders = [
+    { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, defaultApi: 'anthropic-messages' },
+  ]
+  let recoverySnapshot
+  let nextAdapterStatus = 200
+  const recoveryMgr = new SharingManager({
+    dataRoot: recoveryTmp,
+    credentialStore: {
+      read: async () => undefined,
+      modify: async (_id, fn) => fn(undefined),
+      delete: async () => {},
+    },
+    origin: 'https://fatiaoai.example',
+    getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+    listProviders: async () => recoveryProviders,
+    listAdapterModels: async (id) => id === 'minimax-oauth'
+      ? [{ id: 'MiniMax-M4', api: 'anthropic-messages' }]
+      : [],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async (_providerId, { body }) => {
+      const parsed = JSON.parse(new TextDecoder().decode(body))
+      if (nextAdapterStatus === 429) {
+        return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '30' },
+        })
+      }
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-recovery',
+        object: 'chat.completion',
+        created: 1,
+        model: parsed.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    fetchFn: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/v2/provider/desktop/status')) {
+        return new Response(JSON.stringify({ sharableModels: ['minimax-m4'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.includes('/v2/provider/desktop/sync')) {
+        recoverySyncBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    },
+    getQuotaSnapshot: (providerId) => providerId === 'minimax-oauth' ? recoverySnapshot : undefined,
+    getSettings: () => recoverySettings,
+    setSettings: (partial) => Object.assign(recoverySettings, partial),
+    nowFn: () => recoveryNow,
+  })
+  recoveryMgr.ws = { readyState: 1, send: (raw) => recoveryFrames.push(JSON.parse(raw)) }
+  try {
+    await recoveryMgr.fetchServerStatus(true)
+    const mmMapping = recoveryMgr.getMappings().find((m) => m.adapterId === 'minimax-oauth')
+    ok(mmMapping, 'recovery test has minimax mapping')
+
+    const exhaustedActive = {
+      providerId: 'minimax-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [
+        { id: 'minimax-weekly', name: 'Weekly', used: 100, limit: 100, status: 'rejected', resetsAt: recoveryResetAt },
+      ],
+    }
+    recoverySnapshot = exhaustedActive
+    eq(recoveryMgr.evaluateQuotaBackoff('minimax-oauth', exhaustedActive), true, 'exhausted active weekly snapshot triggers quota_threshold cooldown')
+    const exhaustedStatus = await recoveryMgr.getStatus()
+    const exhaustedItem = exhaustedStatus.providers.find((p) => p.providerId === 'minimax-oauth')
+    eq(exhaustedItem?.autoPauseReason, 'quota_threshold', 'minimax-oauth shows quota_threshold while exhausted')
+    deep(exhaustedItem?.matchedModels, [], 'minimax-m4 hidden while exhausted')
+
+    const healthyActive = {
+      providerId: 'minimax-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [
+        { id: 'minimax-hour', name: '5h', used: 0, limit: 100, status: 'ok', resetsAt: recoveryResetAt },
+        { id: 'minimax-weekly', name: 'Weekly', used: 0, limit: 100, status: 'ok', resetsAt: recoveryResetAt },
+      ],
+    }
+    recoverySnapshot = healthyActive
+    eq(recoveryMgr.evaluateQuotaBackoff('minimax-oauth', healthyActive), false, 'healthy active snapshot clears quota_threshold cooldown')
+    ok(!recoveryMgr.isMappingInQuotaCooldown(mmMapping, recoveryNow), 'healthy active snapshot makes minimax mapping routable')
+    await recoveryMgr.sync()
+    ok(recoverySyncBodies.at(-1).models.some((m) => m.modelId === 'minimax-m4'), 'healthy active snapshot restores minimax-m4 in sync')
+    const recoveredStatus = await recoveryMgr.getStatus()
+    const recoveredItem = recoveredStatus.providers.find((p) => p.providerId === 'minimax-oauth')
+    eq(recoveredItem?.autoPauseReason, undefined, 'quota_threshold autoPauseReason cleared after healthy snapshot')
+    ok(recoveredItem?.matchedModels.includes('minimax-m4'), 'healthy active snapshot restores minimax-m4 in status')
+
+    nextAdapterStatus = 429
+    await recoveryMgr.handlePlatformRequest({
+      request_id: 'recovery-429',
+      vendor: 'openai',
+      model_id: 'minimax-m4',
+      body: { model: 'minimax-m4', messages: [], stream: false },
+    })
+    nextAdapterStatus = 200
+    eq(recoveryMgr.evaluateQuotaBackoff('minimax-oauth', healthyActive), true, 'healthy active snapshot does not clear rate_limited 429 cooldown')
+    ok(recoveryMgr.isMappingInQuotaCooldown(mmMapping, recoveryNow), 'rate_limited cooldown still blocks minimax mapping')
+    const rateLimitedStatus = await recoveryMgr.getStatus()
+    eq(rateLimitedStatus.providers.find((p) => p.providerId === 'minimax-oauth')?.autoPauseReason, 'rate_limited', 'rate_limited reason preserved after healthy snapshot')
+
+    recoverySnapshot = exhaustedActive
+    eq(recoveryMgr.evaluateQuotaBackoff('minimax-oauth', exhaustedActive), true, 're-enters quota_threshold before clearProviderRuntimeState check')
+    recoveryMgr.clearProviderRuntimeState('minimax-oauth')
+    recoverySnapshot = undefined
+    const clearedStatus = await recoveryMgr.getStatus()
+    const clearedItem = clearedStatus.providers.find((p) => p.providerId === 'minimax-oauth')
+    eq(clearedItem?.autoPauseReason, undefined, 'clearProviderRuntimeState clears quota_threshold cooldown/autoPauseReason')
+    ok(clearedItem?.matchedModels.includes('minimax-m4'), 'clearProviderRuntimeState restores minimax-m4 routability')
+
+    recoverySnapshot = exhaustedActive
+    eq(recoveryMgr.evaluateQuotaBackoff('minimax-oauth', exhaustedActive), true, 're-enters quota_threshold before signed-out rebuild check')
+    recoveryProviders = [
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: false, defaultApi: 'anthropic-messages' },
+    ]
+    recoverySnapshot = undefined
+    await recoveryMgr.fetchServerStatus(true)
+    const signedOutStatus = await recoveryMgr.getStatus()
+    eq(signedOutStatus.providers.find((p) => p.providerId === 'minimax-oauth')?.autoPauseReason, undefined, 'signed-out rebuildMappings clears stale quota_threshold autoPauseReason')
+    recoveryProviders = [
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, defaultApi: 'anthropic-messages' },
+    ]
+    await recoveryMgr.fetchServerStatus(true)
+    const resignedStatus = await recoveryMgr.getStatus()
+    const resignedItem = resignedStatus.providers.find((p) => p.providerId === 'minimax-oauth')
+    eq(resignedItem?.autoPauseReason, undefined, 're-signed provider does not inherit stale cooldown')
+    ok(resignedItem?.matchedModels.includes('minimax-m4'), 're-signed provider exposes minimax-m4 again')
+  } finally {
+    rmSync(recoveryTmp, { recursive: true, force: true })
+  }
+}
+
 console.log(`sharing.selfcheck: ${n} assertions passed`)
