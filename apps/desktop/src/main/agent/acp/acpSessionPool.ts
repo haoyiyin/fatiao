@@ -174,17 +174,57 @@ const TOOL_USAGE_INSTRUCTION =
   'When a task requires one of those tools, call it; the result will be provided in the next turn. ' +
   'Do not attempt to run shell commands or read/write host files yourself.';
 
-function buildPromptText(messages: any[]): string {
+/**
+ * Framing for stateless tool-call replay (reopened/fresh ACP sessions and
+ * every `x-fatiao-sharing: 1` request). Antigravity otherwise sees an orphaned
+ * `Tool result: ...` after an empty `Assistant: `, mistakes it for prompt
+ * injection and re-calls the same tool forever.
+ */
+export const TOOL_HISTORY_REPLAY_INSTRUCTION =
+  'Previous tool calls shown as Assistant [tool_call ...] were already executed by the caller and their verified outputs appear as Tool result [...]. Use those results directly and do not re-call a tool whose result is already provided unless you need different arguments.';
+
+/** Serialise tool_call arguments that may arrive as a string or an object. */
+function stringifyToolArgs(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (raw === undefined || raw === null) return '';
+  try {
+    return JSON.stringify(raw);
+  } catch {
+    return String(raw);
+  }
+}
+
+export function buildPromptText(messages: any[]): string {
   const parts: string[] = [];
   for (const msg of messages) {
     const role = typeof msg?.role === 'string' ? msg.role : 'user';
     const text = messageToText(msg);
     if (role === 'system') {
-      parts.push(text);
+      if (text) parts.push(text);
     } else if (role === 'assistant') {
-      parts.push(`Assistant: ${text}`);
+      const lines: string[] = [];
+      if (text) lines.push(`Assistant: ${text}`);
+      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+      for (const tc of toolCalls) {
+        const id = typeof tc?.id === 'string' ? tc.id : '';
+        const name = tc?.function?.name ?? tc?.name ?? '';
+        const args = stringifyToolArgs(tc?.function?.arguments ?? tc?.arguments);
+        lines.push(`Assistant [tool_call${id ? ` id=${id}` : ''}]: ${name}(${args})`);
+      }
+      // No text and no tool calls: preserve the historical `Assistant: ` line.
+      parts.push(lines.length > 0 ? lines.join('\n') : `Assistant: ${text}`);
     } else if (role === 'tool') {
-      parts.push(`Tool result: ${text}`);
+      const toolCallId =
+        typeof msg?.tool_call_id === 'string' ? msg.tool_call_id.trim() : '';
+      const name = typeof msg?.name === 'string' ? msg.name.trim() : '';
+      const attrs: string[] = [];
+      if (toolCallId) attrs.push(`tool_call_id=${toolCallId}`);
+      if (name) attrs.push(`name=${name}`);
+      parts.push(
+        attrs.length > 0
+          ? `Tool result [${attrs.join(' ')}]: ${text}`
+          : `Tool result: ${text}`
+      );
     } else {
       parts.push(text);
     }
@@ -805,6 +845,193 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       const onCtxAbort = (): void => turnAbort.abort(ctx.signal.reason);
       if (ctx.signal.aborted) turnAbort.abort(ctx.signal.reason);
       ctx.signal.addEventListener('abort', onCtxAbort, { once: true });
+
+      // Idempotent cleanup: exactly one of the many exit paths (fast-path,
+      // non-streaming, live streaming completion, pre-first-chunk error,
+      // consumer cancel) actually releases the per-session mutex and disposes
+      // an ephemeral entry. Never run before the turn has actually unwound.
+      let cleaned = false;
+      const cleanup = async (): Promise<void> => {
+        if (cleaned) return;
+        cleaned = true;
+        ctx.signal.removeEventListener('abort', onCtxAbort);
+        entry.busy = false;
+        entry.lastUsed = Date.now();
+        releaseTurn?.();
+        if (ephemeral) {
+          await disposeEntry(key, entry);
+        }
+      };
+
+      const completionId = `chatcmpl-${randomUUID()}`;
+      const created = Math.floor(Date.now() / 1000);
+
+      // Streams a single turn in real time. Resolves as soon as the first
+      // text/reasoning delta is committed, or when the turn settles before any
+      // delta arrived (tool-call-only / empty / error). Pre-first-chunk errors
+      // surface as a real HTTP JSON error response so upstream failover still
+      // works; post-commit errors close the stream without faking `[DONE]`.
+      const streamTurn = (promptText: string, digests: string[]): Promise<Response> => {
+        const encoder = new TextEncoder();
+        let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+        let resolved = false;
+        let resolveResponse!: (response: Response) => void;
+        const responsePromise = new Promise<Response>((resolve) => {
+          resolveResponse = resolve;
+        });
+        const readable = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+          cancel() {
+            // Consumer hung up: cancel the isolated ACP turn immediately so
+            // the mutex/ephemeral entry unwind via the normal completion path.
+            try {
+              turnAbort.abort(new Error('Stream cancelled by consumer'));
+            } catch {
+              // Already aborted; the turn is unwinding.
+            }
+          }
+        });
+        const send = (chunk: string): void => {
+          try {
+            streamController?.enqueue(encoder.encode(chunk));
+          } catch {
+            // Consumer gone; the turn outcome is still collected below.
+          }
+        };
+        const sseChunk = (delta: Record<string, unknown>, finishReason: string | null): void => {
+          send(
+            `data: ${JSON.stringify({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta, finish_reason: finishReason }]
+            })}\n\n`
+          );
+        };
+        const commit = (): void => {
+          if (resolved) return;
+          resolved = true;
+          resolveResponse(
+            new Response(readable, {
+              headers: {
+                'content-type': 'text/event-stream; charset=utf-8',
+                'cache-control': 'no-cache',
+                connection: 'keep-alive'
+              }
+            })
+          );
+        };
+        const onReasoning = (text: string): void => {
+          if (!text) return;
+          sseChunk({ reasoning_content: text }, null);
+          commit();
+        };
+        const onContent = (text: string): void => {
+          if (!text) return;
+          sseChunk({ content: text }, null);
+          commit();
+        };
+
+        void runTurn(entry, { promptText, signal: turnAbort.signal, onReasoning, onContent })
+          .then(async (outcome) => {
+            if (outcome.error) {
+              await cleanup();
+              if (!resolved) {
+                resolved = true;
+                resolveResponse(promptErrorResponse(outcome.error));
+                return;
+              }
+              // Mid-stream error: close without a fake finish_reason/[DONE] so
+              // the caller and relayProtocol detect an incomplete stream.
+              try {
+                streamController?.close();
+              } catch {
+                // Already closed/cancelled by the consumer.
+              }
+              return;
+            }
+            if (!outcome.cancelled) entry.sentMessageDigests = digests;
+            if (isSharing) {
+              outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+            }
+            if (outcome.toolCalls.length > 0) {
+              sseChunk(
+                {
+                  tool_calls: outcome.toolCalls.map((tc, index) => ({
+                    index,
+                    id: tc.id,
+                    type: 'function',
+                    function: { name: tc.name, arguments: tc.argumentsJson }
+                  }))
+                },
+                'tool_calls'
+              );
+            } else {
+              sseChunk({}, 'stop');
+            }
+            if (includeUsage && outcome.usage) {
+              send(
+                `data: ${JSON.stringify({
+                  id: completionId,
+                  object: 'chat.completion.chunk',
+                  created,
+                  model,
+                  choices: [],
+                  usage: outcome.usage
+                })}\n\n`
+              );
+            }
+            send('data: [DONE]\n\n');
+            // Cleanup BEFORE closing so an ephemeral entry is fully removed and
+            // disposed by the time the consumer reaches EOF.
+            await cleanup();
+            try {
+              streamController?.close();
+            } catch {
+              // Already closed/cancelled by the consumer.
+            }
+            commit();
+          })
+          .catch(async (err: unknown) => {
+            await cleanup().catch(() => {});
+            if (!resolved) {
+              resolved = true;
+              resolveResponse(
+                promptErrorResponse(err instanceof Error ? err : new Error(String(err)))
+              );
+              return;
+            }
+            try {
+              streamController?.close();
+            } catch {
+              // Already closed/cancelled by the consumer.
+            }
+          });
+
+        return responsePromise;
+      };
+
+      const runPrompt = async (promptText: string, digests: string[]): Promise<Response> => {
+        if (!wantsStream) {
+          const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
+          if (outcome.error) {
+            await cleanup();
+            return promptErrorResponse(outcome.error);
+          }
+          if (!outcome.cancelled) entry.sentMessageDigests = digests;
+          if (isSharing) {
+            outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+          }
+          const response = respond(outcome, model, false, includeUsage);
+          await cleanup();
+          return response;
+        }
+        return streamTurn(promptText, digests);
+      };
+
       try {
         const digests = messages.map(digestMessage);
         const toolsDigest = digestTools(tools);
@@ -820,16 +1047,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           await openAcpSession(entry, { model, tools, signal: turnAbort.signal });
           entry.currentToolsDigest = toolsDigest;
           const historyText = buildPromptText(messages);
-          const promptText = tools && tools.length > 0
-            ? `${TOOL_USAGE_INSTRUCTION}\n\n${historyText}`
-            : historyText;
-          const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
-          if (outcome.error) return promptErrorResponse(outcome.error);
-          if (!outcome.cancelled) entry.sentMessageDigests = digests;
-          if (isSharing) {
-            outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
-          }
-          return respond(outcome, model, wantsStream, includeUsage);
+          const hasToolHistory = messages.some(
+            (m) =>
+              m?.role === 'tool' ||
+              (m?.role === 'assistant' && Array.isArray(m?.tool_calls) && m.tool_calls.length > 0)
+          );
+          const instructions: string[] = [];
+          if (tools && tools.length > 0) instructions.push(TOOL_USAGE_INSTRUCTION);
+          if (hasToolHistory) instructions.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
+          const promptText =
+            instructions.length > 0
+              ? `${instructions.join('\n\n')}\n\n${historyText}`
+              : historyText;
+          return await runPrompt(promptText, digests);
         }
 
         entry.bridge.setTools(tools ?? []);
@@ -837,28 +1067,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const promptText =
           newMessages.length > 0 ? buildPromptText(newMessages) : '';
         if (newMessages.length === 0 || promptText.trim().length === 0) {
-          return respond(
+          const response = respond(
             { reasoning: '', content: '', toolCalls: [], usage: null, cancelled: false },
             model,
             wantsStream,
             includeUsage
           );
+          await cleanup();
+          return response;
         }
-        const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
-        if (outcome.error) return promptErrorResponse(outcome.error);
-        if (!outcome.cancelled) entry.sentMessageDigests = digests;
-        if (isSharing) {
-          outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
-        }
-        return respond(outcome, model, wantsStream, includeUsage);
-      } finally {
-        ctx.signal.removeEventListener('abort', onCtxAbort);
-        entry.busy = false;
-        entry.lastUsed = Date.now();
-        releaseTurn?.();
-        if (ephemeral) {
-          await disposeEntry(key, entry);
-        }
+        return await runPrompt(promptText, digests);
+      } catch (err) {
+        await cleanup().catch(() => {});
+        throw err;
       }
     };
 

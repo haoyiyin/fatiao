@@ -895,6 +895,116 @@ try {
     eq(allBusy?.message, 'provider temporarily cooling down')
   }
 
+  // ── sharing: prefer direct HTTP adapters over the local ACP subprocess ──
+  // Regression gate: when `omp-pass` (direct HTTP) and `google-antigravity-acp`
+  // (local ACP subprocess) both map a catalog model, the ACP adapter must sort
+  // last so direct HTTP wins; the ACP adapter remains the fallback for
+  // Antigravity-exclusive models and for overflow when direct HTTP is saturated.
+  {
+    const prefFrames = []
+    const dispatch = []
+    const localInFlight = {}
+    const prefSettings = {
+      enabled: true,
+      pausedProviders: {},
+      maxConcurrencyPerProvider: 3,
+      providerLimits: {},
+    }
+    const prefCatalog = ['gemini-4-neon', 'claude-sonnet-5-5', 'gemini-helium']
+    const prefMgr = new SharingManager({
+      dataRoot: tmp,
+      credentialStore: {
+        read: async () => undefined,
+        modify: async (_id, fn) => fn(undefined),
+        delete: async () => {},
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken: 'tok', origin }),
+      listProviders: async () => [
+        { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, defaultApi: 'openai-completions' },
+        { providerId: 'omp-pass', displayName: 'OMP', signedIn: true, defaultApi: 'openai-completions' },
+      ],
+      listAdapterModels: async (id) => id === 'google-antigravity-acp'
+        ? [
+            { id: 'gemini-4-neon-medium', api: 'openai-completions' },
+            { id: 'claude-sonnet-5-5-medium', api: 'openai-completions' },
+            { id: 'gemini-helium-minimal', api: 'openai-completions' },
+          ]
+        : [
+            { id: 'gemini-4-neon', api: 'openai-completions' },
+            { id: 'claude-sonnet-5-5', api: 'anthropic-messages' },
+          ],
+      getCredential: async () => ({ access: 'tok' }),
+      getLocalInFlightCount: (id) => localInFlight[id] ?? 0,
+      callAdapter: async (providerId, { path, body }) => {
+        const parsed = JSON.parse(new TextDecoder().decode(body))
+        dispatch.push({ providerId, path, model: parsed.model })
+        if (path === '/v1/messages') {
+          return new Response(JSON.stringify({
+            id: 'msg_pref', type: 'message', role: 'assistant',
+            content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, output_tokens: 1 },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          id: 'chatcmpl-pref', object: 'chat.completion', created: 1, model: parsed.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+      fetchFn: async (url) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          return new Response(JSON.stringify({ sharableModels: prefCatalog }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+      },
+      getSettings: () => prefSettings,
+      setSettings: (partial) => {
+        Object.assign(prefSettings, partial)
+        if (partial.pausedProviders) prefSettings.pausedProviders = { ...prefSettings.pausedProviders, ...partial.pausedProviders }
+        return prefSettings
+      },
+    })
+    prefMgr.ws = { readyState: 1, send: (s) => prefFrames.push(JSON.parse(s)) }
+    await prefMgr.fetchServerStatus(true)
+    const prefMappings = prefMgr.getMappings()
+    ok(prefMappings.some((m) => m.catalogModelId === 'gemini-4-neon' && m.adapterId === 'google-antigravity-acp'), 'ACP maps gemini-4-neon')
+    ok(prefMappings.some((m) => m.catalogModelId === 'gemini-4-neon' && m.adapterId === 'omp-pass'), 'omp-pass maps gemini-4-neon')
+    ok(prefMappings.some((m) => m.catalogModelId === 'claude-sonnet-5-5' && m.adapterId === 'omp-pass' && m.nativeApi === 'anthropic-messages'), 'omp-pass maps claude-sonnet-5-5 via anthropic-messages')
+
+    // 1) both direct (omp-pass) and ACP map gemini-4-neon via openai-completions:
+    //    OpenAI-vendor relay must route to omp-pass first, NOT the ACP adapter.
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-1', vendor: 'openai', model_id: 'gemini-4-neon', body: { model: 'gemini-4-neon', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'omp-pass', 'openai relay prefers direct omp-pass over ACP for gemini-4-neon')
+    eq(dispatch[dispatch.length - 1].model, 'gemini-4-neon')
+
+    // 2) claude-sonnet-5-5 mapped by both: BOTH vendors must prefer omp-pass
+    //    (even though the ACP mapping's nativeApi ranks better for openai).
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-2-openai', vendor: 'openai', model_id: 'claude-sonnet-5-5', body: { model: 'claude-sonnet-5-5', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'omp-pass', 'openai vendor prefers direct omp-pass for claude-sonnet-5-5')
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-2-anthropic', vendor: 'anthropic', model_id: 'claude-sonnet-5-5', body: { model: 'claude-sonnet-5-5', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'omp-pass', 'anthropic vendor prefers direct omp-pass for claude-sonnet-5-5')
+
+    // 3a) omp-pass saturated at maxConcurrency (in-flight local request): overflow to ACP.
+    prefSettings.providerLimits['omp-pass'] = { maxConcurrency: 1, maxRpm: 100 }
+    localInFlight['omp-pass'] = 1
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-3-conc', vendor: 'openai', model_id: 'gemini-4-neon', body: { model: 'gemini-4-neon', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'google-antigravity-acp', 'saturated omp-pass overflows to ACP')
+    eq(dispatch[dispatch.length - 1].model, 'gemini-4-neon-medium', 'ACP overflow forwards its effort variant')
+    localInFlight['omp-pass'] = 0
+
+    // 3b) omp-pass paused: overflow to ACP.
+    prefSettings.pausedProviders['omp-pass'] = true
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-3-paused', vendor: 'openai', model_id: 'claude-sonnet-5-5', body: { model: 'claude-sonnet-5-5', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'google-antigravity-acp', 'paused omp-pass overflows to ACP')
+    prefSettings.pausedProviders['omp-pass'] = false
+
+    // 4) Antigravity-exclusive model still routes directly to the ACP adapter.
+    await prefMgr.handlePlatformRequest({ request_id: 'pref-4', vendor: 'openai', model_id: 'gemini-helium', body: { model: 'gemini-helium', messages: [], stream: false } })
+    eq(dispatch[dispatch.length - 1].providerId, 'google-antigravity-acp', 'gemini-helium routes to ACP')
+    eq(dispatch[dispatch.length - 1].model, 'gemini-helium-minimal', 'gemini-helium uses the ACP upstream variant')
+  }
+
   // #55: provider-wide window (no pool/models) still cools the entire provider
   {
     const wideFrames = []
