@@ -64,7 +64,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge({
+  const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage, pendingApprovals, onRespondApproval } = useAgentBridge({
     onUploadWarnings: (warnings) => {
       for (const w of warnings) antdMessage.warning(w)
     },
@@ -587,6 +587,8 @@ export default function AppShell(): JSX.Element {
       queueBusy={queueBusy}
       peerBots={peerBots}
       onOpenFatiaoTopup={openFatiaoTopupInSettings}
+      pendingApprovals={pendingApprovals}
+      onRespondApproval={onRespondApproval}
       onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
     />
   )

@@ -7970,3 +7970,224 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   gap: 12px;
 }
+
+/* ── Blocking approval card ─────────────────────────────────────────────── */
+.ft-approval-card {
+  margin: 0 0 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  color: var(--ft-text);
+}
+.ft-approval-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.ft-approval-header-icon {
+  color: var(--ft-primary);
+}
+.ft-approval-header-title {
+  font-size: 14px;
+}
+.ft-approval-queue-badge {
+  padding: 1px 8px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ft-approval-countdown {
+  margin-inline-start: auto;
+  color: var(--ft-text-secondary);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ft-approval-banner {
+  padding: 8px 10px;
+  border-radius: var(--ft-radius-sm);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-approval-banner--danger {
+  background: var(--ft-danger-bg);
+  color: var(--ft-danger-text);
+}
+.ft-approval-banner--warn {
+  background: var(--ft-warn-bg);
+  color: var(--ft-warn);
+}
+.ft-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-approval-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-approval-tool {
+  padding: 1px 6px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+}
+.ft-approval-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+.ft-approval-desc {
+  font-size: 13px;
+  color: var(--ft-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ft-approval-code {
+  margin: 0;
+  padding: 10px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--ft-bg-code);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ft-approval-reason-input {
+  width: 100%;
+}
+.ft-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Approval management settings section ───────────────────────────────── */
+.ft-approval-settings {
+  margin-bottom: 24px;
+}
+.ft-approval-settings-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 500;
+}
+.ft-approval-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.ft-approval-settings-subheading {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ft-text);
+}
+.ft-approval-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-approval-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--ft-bg-surface);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+}
+.ft-approval-settings-pattern {
+  flex: 1;
+  min-width: 0;
+  color: var(--ft-text);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.ft-approval-settings-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ft-approval-settings-empty {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+}
+.ft-approval-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-approval-settings-label {
+  font-size: 13px;
+  color: var(--ft-text-secondary);
+}
+.ft-approval-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ft-approval-settings-feedback {
+  font-size: 12px;
+  color: var(--ft-ok);
+}
+.ft-approval-settings-feedback--error {
+  color: var(--ft-danger-text);
+}
+.ft-approval-settings-memory-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-approval-settings-memory-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ft-text);
+}
+.ft-approval-settings-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+}
+.ft-approval-settings-owner {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ft-text-muted);
+  font-family: var(--ft-mono);
+  font-size: 11px;
+}
+.ft-approval-settings-feedback,
+.ft-approval-settings-actions {
+  min-height: 24px;
+}

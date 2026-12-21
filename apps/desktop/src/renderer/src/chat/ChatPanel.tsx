@@ -10,6 +10,7 @@ import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
 import type { BotMentionToken } from '../bots/mentions'
 import { PluginAskHost } from './AskUserModal'
+import ApprovalCard from './ApprovalCard'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { isBalanceErrorRow, isFatiaoProviderId } from './errorRetry'
 
@@ -52,6 +53,8 @@ interface ChatPanelProps {
   kbSegments?: KBTextSegment[],
   knowledgeBases?: { id: string; name: string }[],
 ) => void
+  pendingApprovals?: ApprovalRequestView[]
+  onRespondApproval?: (requestId: string, choice: ApprovalChoice, reason?: string) => Promise<unknown> | void
 }
 
 /** `modelAuth:status` is a Result envelope; tolerate a bare payload too. */
@@ -77,6 +80,8 @@ export default function ChatPanel({
   peerBots,
   onOpenFatiaoTopup,
   onEditSave,
+  pendingApprovals = [],
+  onRespondApproval = async () => undefined,
 }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
@@ -174,6 +179,7 @@ export default function ChatPanel({
         onOpenFatiaoTopup={onOpenFatiaoTopup ? openTopup : undefined}
       />
       <PluginAskHost locale={locale} />
+      <ApprovalCard requests={pendingApprovals} onRespond={onRespondApproval} locale={locale} />
       {showBalanceBanner && (
         <div className="ft-chat-balance-banner" data-ft-chat-balance-banner="1" role="status">
           <span className="ft-chat-balance-banner-text">

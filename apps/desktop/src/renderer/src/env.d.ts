@@ -403,6 +403,56 @@ interface FatiaoSharingStatusSnapshot {
   error?: string
 }
 
+type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+type ApprovalResolveOutcome =
+  | 'approved_once'
+  | 'approved_session'
+  | 'approved_always'
+  | 'denied'
+  | 'timeout'
+  | 'cancelled'
+
+interface ApprovalRequestView {
+  requestId: string
+  toolName: string
+  title: string
+  command?: string
+  target?: string
+  description: string
+  ruleId?: string
+  guardianVerdict?: 'escalate' | 'deny' | 'skipped'
+  guardianReason?: string
+  allowSession: boolean
+  allowPermanent: boolean
+  oneShotReason?: string
+  expiresAt: number
+}
+
+interface ApprovalResolvedView {
+  requestId: string
+  toolName: string
+  outcome: ApprovalResolveOutcome
+  choice?: ApprovalChoice
+  reason?: string
+}
+
+interface ApprovalPolicySettings {
+  allowPatterns: string[]
+  denyPatterns: string[]
+  smartPolicy: string
+  timeoutSec: number
+}
+
+interface ApprovalMemoryEntryView {
+  id: string
+  scope: 'session' | 'project'
+  owner: string
+  toolName: string
+  shapeId: string
+  label?: string
+  createdAt: number
+}
+
 interface Window {
   fatiao: {
     desktopView: {
@@ -487,6 +537,7 @@ interface Window {
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
+    agentApprove: (params: { requestId: string; choice: ApprovalChoice; reason?: string }) => Promise<{ ok: boolean; message?: string }>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     onMessageAnnotation: (cb: (payload: unknown) => void) => (() => void)
     messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }) => Promise<unknown>
@@ -511,6 +562,10 @@ interface Window {
       agentSelfImprove?: boolean
       proactiveEnabled?: boolean
     }) => Promise<unknown>
+    approvalSettingsGet: () => Promise<{ ok: boolean; value?: { settings: ApprovalPolicySettings; memory: ApprovalMemoryEntryView[] }; message?: string }>
+    approvalSettingsSet: (patch: Partial<ApprovalPolicySettings>) => Promise<{ ok: boolean; value?: ApprovalPolicySettings; message?: string }>
+    approvalMemoryRevoke: (id: string) => Promise<{ ok: boolean; value?: { removed: boolean; memory: ApprovalMemoryEntryView[] }; message?: string }>
+    approvalMemoryClear: () => Promise<{ ok: boolean; value?: { memory: ApprovalMemoryEntryView[] }; message?: string }>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
     traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
     // Window

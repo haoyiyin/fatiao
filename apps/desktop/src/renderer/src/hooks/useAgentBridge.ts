@@ -27,7 +27,7 @@ import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { transientErrorText } from '../chat/errorRetry'
 import { setThinkingActiveReader, isThinkingActiveReader, clearThinkingActiveReader } from '../chat/thinkingDisplay'
-import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
+import type { AgentEvent, ApprovalChoice, ApprovalRequestView, SubagentAgentView } from '../../../main/agent/types'
 import {
   artifactEditable,
   getKbIds,
@@ -1631,6 +1631,8 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
   )
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
   const [askUserTick, setAskUserTick] = useState(0)
+  const pendingApprovalsBySessionRef = useRef<Map<string, ApprovalRequestView[]>>(new Map())
+  const [approvalTick, setApprovalTick] = useState(0)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
 type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
@@ -1748,6 +1750,27 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         return
       }
       if (event.kind !== 'assistant_text') flushPendingDeltas()
+      if (event.kind === 'approval_request' && event.approvalRequest) {
+        const sid = event.sessionId
+        const existing = pendingApprovalsBySessionRef.current.get(sid) ?? []
+        if (!existing.some((req) => req.requestId === event.approvalRequest!.requestId)) {
+          existing.push(event.approvalRequest)
+        }
+        pendingApprovalsBySessionRef.current.set(sid, existing)
+        if (event.runId) liveRunRef.current.set(sid, event.runId)
+        setApprovalTick((t) => t + 1)
+        return
+      }
+      if (event.kind === 'approval_resolved' && event.approvalResolved) {
+        const resolvedId = event.approvalResolved.requestId
+        for (const [sid, list] of Array.from(pendingApprovalsBySessionRef.current.entries())) {
+          const next = list.filter((req) => req.requestId !== resolvedId)
+          if (next.length === 0) pendingApprovalsBySessionRef.current.delete(sid)
+          else pendingApprovalsBySessionRef.current.set(sid, next)
+        }
+        setApprovalTick((t) => t + 1)
+        return
+      }
       // Three kinds are SESSION-scoped rather than run-scoped, so they may arrive
       // with runId '':
       //  - queue_update / user_message: the host resident-forwarder emits them
@@ -2111,6 +2134,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             }
           }
           void syncSessionBusy(event.sessionId, dispatch, localBusy(event.sessionId))
+          if (pendingApprovalsBySessionRef.current.delete(event.sessionId)) {
+            setApprovalTick((t) => t + 1)
+          }
           return
         }
       }
@@ -2195,6 +2221,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           )) {
             abortedPromoteRef.current.delete(mapped.sessionId)
           }
+        }
+        if (pendingApprovalsBySessionRef.current.delete(mapped.sessionId)) {
+          setApprovalTick((t) => t + 1)
         }
         void syncSessionBusy(mapped.sessionId, dispatch, localBusy(mapped.sessionId))
       }
@@ -3961,14 +3990,37 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     [dispatch],
   )
 
+  const onRespondApproval = useCallback(
+    async (requestId: string, choice: ApprovalChoice, reason?: string) => {
+      const trimmed = reason?.trim()
+      const res = await window.api.agentApprove({
+        requestId,
+        choice,
+        ...(trimmed ? { reason: trimmed } : {}),
+      })
+      if (res?.ok) {
+        for (const [sid, list] of Array.from(pendingApprovalsBySessionRef.current.entries())) {
+          const next = list.filter((req) => req.requestId !== requestId)
+          if (next.length === 0) pendingApprovalsBySessionRef.current.delete(sid)
+          else pendingApprovalsBySessionRef.current.set(sid, next)
+        }
+        setApprovalTick((t) => t + 1)
+      }
+      return res
+    },
+    [],
+  )
+
   const activeId = store.activeSessionId
   void todoTick
   void subagentTick
   void queueVersion
   void askUserTick
+  void approvalTick
   const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
   const subagentSnapshot = activeId ? (subagentBySessionRef.current.get(activeId) ?? null) : null
   const askUserPrompt = activeId ? (askUserBySessionRef.current.get(activeId) ?? null) : null
+  const pendingApprovals = activeId ? (pendingApprovalsBySessionRef.current.get(activeId) ?? []) : []
 
   // Derive the display queue from the mirror (stable ids, no uuid jitter). Order:
   // steering first, then followUp — matches the pi-native queue snapshot order.
@@ -3990,6 +4042,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     running,
     askUserPrompt,
     onAskUserAnswer,
+    pendingApprovals,
+    onRespondApproval,
     todoSnapshot,
     subagentSnapshot,
     messageQueue,
