@@ -232,6 +232,8 @@ function modelsSignature(models: readonly OAuthModelDef[]): string {
       m.input ? [...m.input] : null,
       m.contextWindow ?? null,
       m.maxTokens ?? null,
+      m.compat ?? null,
+      m.thinkingLevelMap ?? null,
     ]),
   )
 }
