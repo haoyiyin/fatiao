@@ -169,6 +169,7 @@ export type OAuthGateway = {
   bearer: string
   port: number
   close: () => Promise<void>
+  getInFlightCount: (providerId: string) => number
 }
 
 export type OAuthForwardContext = {

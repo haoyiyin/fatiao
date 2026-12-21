@@ -70,6 +70,14 @@ function update(text) {
   send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fake', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
 }
 let buffer = '';
+let sessSeq = 0;
+function requireSessionId(id, params) {
+  if (!params || typeof params.sessionId !== 'string' || params.sessionId.length === 0) {
+    if (id !== undefined && id !== null) rpcError(id, -32602, 'Missing sessionId');
+    return false;
+  }
+  return true;
+}
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   buffer += chunk;
@@ -86,11 +94,31 @@ function handle(msg) {
   if (!msg.method) return;
   const { id, method, params } = msg;
   switch (method) {
-    case 'session/close': log('CLOSE'); respond(id, {}); return;
-    case 'session/new': log('NEW'); respond(id, { sessionId: 'fake' }); return;
-    case 'session/set_model': log('SET_MODEL ' + (params && params.model)); respond(id, {}); return;
-    case 'session/cancel': log('CANCEL'); return;
+    case 'session/close':
+      if (!requireSessionId(id, params)) return;
+      log('CLOSE');
+      respond(id, {});
+      return;
+    case 'session/new':
+      log('NEW');
+      respond(id, { sessionId: 'fake-' + (++sessSeq) });
+      return;
+    case 'session/set_model': {
+      if (!requireSessionId(id, params)) return;
+      if (!params || typeof params.modelId !== 'string' || params.modelId.length === 0) {
+        if (id !== undefined && id !== null) rpcError(id, -32602, 'Missing modelId');
+        return;
+      }
+      log('SET_MODEL ' + params.modelId);
+      respond(id, {});
+      return;
+    }
+    case 'session/cancel':
+      if (!requireSessionId(id, params)) return;
+      log('CANCEL');
+      return;
     case 'session/prompt': {
+      if (!requireSessionId(id, params)) return;
       const text = Array.isArray(params && params.prompt)
         ? params.prompt.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\\n')
         : '';

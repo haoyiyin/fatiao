@@ -44,7 +44,7 @@ const oauthIndexPath = join(__dirname, './index.ts')
 const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
 
 // Dynamic imports for TypeScript support via tsx
-let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, unregisterOAuthAdapter, setOAuthRuntimeInvalidator, disposeOAuthSession
+let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, ensureOAuthGateway, registerOAuthAdapter, unregisterOAuthAdapter, setOAuthRuntimeInvalidator, disposeOAuthSession
 let getCredentialStore, startOAuthGateway, createCredentialStore, ensureBuiltinOAuthAdaptersRegistered, clearOAuthAdapters, getOAuthAdapter, listOAuthAdapters
 
 try {
@@ -58,6 +58,7 @@ try {
   buildWorkerOAuthBridge = oauthIndex.buildWorkerOAuthBridge
   registerOAuthProvidersInRuntime = oauthIndex.registerOAuthProvidersInRuntime
   getOAuthGatewayInfo = oauthIndex.getOAuthGatewayInfo
+  ensureOAuthGateway = oauthIndex.ensureOAuthGateway
   setOAuthRuntimeInvalidator = oauthIndex.setOAuthRuntimeInvalidator
   disposeOAuthSession = oauthIndex.disposeOAuthSession
 } catch (err) {
@@ -1682,17 +1683,18 @@ try {
         body: new TextEncoder().encode(JSON.stringify({ model: 'gpt-6.3-astra', input: [] })),
       }
       const originalFetchObs = globalThis.fetch
+      const downgradeBody = 'data: {"type":"response.completed","response":{"model":"gpt-5.4-mini","usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
       globalThis.fetch = async (url) => {
         if (String(url).includes('/codex/responses')) {
-          return new Response(null, {
+          return new Response(downgradeBody, {
             status: 200,
-            headers: { 'x-codex-safety-buffering-faster-model': 'gpt-5.4-mini' },
+            headers: { 'content-type': 'text/event-stream' },
           })
         }
         throw new Error('Simulated network failure in observer selfcheck')
       }
       try {
-        await chatgptAdapter.forwardRequest(
+        const observedRes = await chatgptAdapter.forwardRequest(
           {
             dataRoot,
             signal: AbortSignal.timeout(5000),
@@ -1702,6 +1704,8 @@ try {
           },
           probeReq,
         )
+        // Drain the inspected SSE stream so the passive downgrade flush runs.
+        await observedRes.text()
         let observedDowngrade = null
         for (let i = 0; i < 100; i++) {
           const sharing = settingsStoreWire.getSharingSettings()
@@ -1714,7 +1718,7 @@ try {
 
         await disposeOAuthHost()
         settingsStoreWire.setSharingSettings({ chatgptDowngrade: undefined })
-        await chatgptAdapterRef.forwardRequest(
+        const afterDisposeRes = await chatgptAdapterRef.forwardRequest(
           {
             dataRoot,
             signal: AbortSignal.timeout(5000),
@@ -1724,6 +1728,7 @@ try {
           },
           probeReq,
         )
+        await afterDisposeRes.text().catch(() => {})
         await new Promise((r) => setTimeout(r, 50))
         const sharingAfterDispose = settingsStoreWire.getSharingSettings()
         assert.notEqual(sharingAfterDispose.chatgptDowngrade?.downgraded, true, 'disposeOAuthHost must clear the ChatGPT downgrade observer')
@@ -1737,6 +1742,150 @@ try {
         // disposeOAuthHost cleared the registry; restore builtins for Step 10.
         configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
       }
+    }
+  }
+
+  // Step 9e (Wave 2 host wiring): host gateway in-flight count and protocol
+  // config version bumps invalidate the discovered-model cache (#58/#60).
+  {
+    const indexModE = await import('./index.ts')
+    const registryModE = await import('./registry.ts')
+    const chatgptSiwcModE = await import('./providers/chatgptSiwc.ts')
+    const settingsStoreE = await import('../../settings/store.ts')
+    settingsStoreE.setSettingsDataRoot(dataRoot)
+    settingsStoreE.setSharingSettings({ enabled: false, providerLimits: {} })
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    await initOAuthHost()
+    const gw = ensureOAuthGateway()
+    const info = getOAuthGatewayInfo()
+    assert.ok(gw, 'ensureOAuthGateway() must return the initialized gateway after initOAuthHost()')
+    assert.ok(info, 'getOAuthGatewayInfo() must return gateway info after initOAuthHost()')
+    assert.strictEqual(info.baseUrl, gw.baseUrl, 'gateway info baseUrl matches the host gateway')
+    assert.strictEqual(info.bearer, gw.bearer, 'gateway info bearer matches the host gateway')
+
+    let releaseWiringGate
+    const wiringGate = new Promise((resolve) => { releaseWiringGate = resolve })
+    const wiringProviderId = 'mock-wiring-inflight'
+    const wiringAdapter = {
+      id: wiringProviderId,
+      displayName: 'Mock Wiring Inflight',
+      authKinds: ['pkce'],
+      quotaSupport: 'active',
+      defaultApi: 'openai-responses',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() { return [] },
+      async forwardRequest() {
+        const enc = new TextEncoder()
+        let sentSecond = false
+        const body = new ReadableStream({
+          start(controller) { controller.enqueue(enc.encode('data: first\n\n')) },
+          async pull(controller) {
+            if (sentSecond) return
+            sentSecond = true
+            await wiringGate
+            try {
+              controller.enqueue(enc.encode('data: second\n\n'))
+              controller.close()
+            } catch {}
+          },
+        })
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+    }
+    registryModE.registerOAuthAdapter(wiringAdapter)
+    await store.modify(wiringProviderId, async () => ({
+      type: 'oauth',
+      access: 'WIRING_INFLIGHT_TOK',
+      refresh: 'WIRING_INFLIGHT_REF',
+      expires: Date.now() + 3600_000,
+    }))
+    try {
+      assert.strictEqual(gw.getInFlightCount(wiringProviderId), 0, 'host gateway in-flight count starts at 0')
+      const url = `${info.baseUrl}/${encodeURIComponent(wiringProviderId)}/v1/chat/completions`
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${info.bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ stream: true }),
+      })
+      assert.strictEqual(res.status, 200, 'host gateway forwards the streaming request')
+      assert.strictEqual(
+        ensureOAuthGateway()?.getInFlightCount(wiringProviderId),
+        1,
+        'ensureOAuthGateway().getInFlightCount sees active host-gateway request',
+      )
+      const reader = res.body.getReader()
+      await reader.read()
+      releaseWiringGate()
+      let done = false
+      while (!done) {
+        const next = await reader.read()
+        if (next.done) done = true
+      }
+      for (let i = 0; i < 100 && gw.getInFlightCount(wiringProviderId) !== 0; i++) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      assert.strictEqual(gw.getInFlightCount(wiringProviderId), 0, 'host gateway in-flight count returns to 0 after stream completes')
+      pass('getOAuthGatewayInfo + ensureOAuthGateway()?.getInFlightCount() works end-to-end')
+    } finally {
+      releaseWiringGate?.()
+      await store.delete(wiringProviderId)
+      registryModE.unregisterOAuthAdapter(wiringProviderId)
+    }
+
+    const mgr = indexModE.getSharingManager()
+    assert.ok(mgr, 'initOAuthHost() must initialize the sharing manager')
+    const originalChatgptAdapter = registryModE.getOAuthAdapter('chatgpt-api')
+    let chatgptListCalls = 0
+    const mockChatgptAdapter = {
+      id: 'chatgpt-api',
+      displayName: 'Mock GPT Host',
+      authKinds: ['pkce'],
+      quotaSupport: 'active',
+      defaultApi: 'openai-responses',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() {
+        chatgptListCalls++
+        return [{ id: `mock-gpt-v${chatgptListCalls}`, name: 'Mock GPT', api: 'openai-responses' }]
+      },
+      async forwardRequest() { return new Response('{}') },
+    }
+    const originalCodexVersion = chatgptSiwcModE.getCodexProtocolVersion()
+    registryModE.registerOAuthAdapter(mockChatgptAdapter)
+    indexModE.invalidateOAuthModelsCache('chatgpt-api')
+    try {
+      const cred = {
+        type: 'oauth',
+        access: 'CHATGPT_WIRING_TOK',
+        refresh: 'CHATGPT_WIRING_REF',
+        expires: Date.now() + 3600_000,
+      }
+      await indexModE.discoverProviderModels(mockChatgptAdapter, cred)
+      assert.strictEqual(chatgptListCalls, 1, 'initial discovery hits listModels')
+      await indexModE.discoverProviderModels(mockChatgptAdapter, cred)
+      assert.strictEqual(chatgptListCalls, 1, 'second discovery is served from cache')
+
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.welcome',
+        protocol_config: { codex_client_version: '99.99.99' },
+      }))
+      assert.strictEqual(chatgptSiwcModE.getCodexProtocolVersion(), '99.99.99', 'protocol_config updates the codex version')
+      await indexModE.discoverProviderModels(mockChatgptAdapter, cred)
+      assert.strictEqual(chatgptListCalls, 2, 'codex protocol version bump invalidates chatgpt-api discovered-model cache')
+
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.welcome',
+        protocol_config: { codex_client_version: '99.99.99' },
+      }))
+      await indexModE.discoverProviderModels(mockChatgptAdapter, cred)
+      assert.strictEqual(chatgptListCalls, 2, 'unchanged protocol_config must not invalidate the cache again')
+      pass('onProtocolConfig version bump invalidates discovered-model cache for chatgpt-api')
+    } finally {
+      chatgptSiwcModE.setCodexProtocolVersion(originalCodexVersion)
+      if (originalChatgptAdapter) registryModE.registerOAuthAdapter(originalChatgptAdapter)
+      else registryModE.unregisterOAuthAdapter('chatgpt-api')
+      indexModE.invalidateOAuthModelsCache('chatgpt-api')
     }
   }
 

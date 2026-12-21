@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createAcpSessionPool, extractFatiaoSessionKey } from './acpSessionPool.ts';
-import { buildIsolatedAcpEnv } from './acpClient.ts';
+import { AcpStdioClient, buildIsolatedAcpEnv } from './acpClient.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -95,6 +95,8 @@ async function httpPostJson(url, bearer, body) {
 let mcpServers = [];
 let cancelled = false;
 let promptSeq = 0;
+let sessionSeq = 0;
+let currentSessionId = '';
 const pendingPermissions = new Map();
 
 process.stdin.setEncoding('utf8');
@@ -141,35 +143,73 @@ function askPermission(marker, toolCall) {
   });
 }
 
+function requireSessionId(id, method, params) {
+  const sid = params && typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+  if (!sid || sid !== currentSessionId) {
+    log('INVALID_SESSION_ID method=' + method + ' got=' + JSON.stringify(params && params.sessionId) + ' expected=' + JSON.stringify(currentSessionId));
+    if (id !== undefined && id !== null) rpcError(id, -32602, 'Missing sessionId');
+    else send({ jsonrpc: '2.0', id: null, error: { code: -32602, message: 'Missing sessionId' } });
+    return false;
+  }
+  return true;
+}
+
 async function handleRpc(msg) {
   const { id, method, params } = msg;
   switch (method) {
     case 'session/close':
+      if (!requireSessionId(id, method, params)) return;
       cancelled = false;
       promptSeq = 0;
       mcpServers = [];
+      currentSessionId = '';
       respond(id, {});
       return;
-    case 'session/new':
+    case 'session/new': {
       mcpServers = Array.isArray(params && params.mcpServers) ? params.mcpServers : [];
-      log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length);
-      respond(id, { sessionId: 'fake-session' });
+      sessionSeq += 1;
+      currentSessionId = 'acp-sess-' + sessionSeq;
+      log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId);
+      // Real agy >= 1.6.1 discovers client MCP tools by querying tools/list
+      // during session/new, before the session/new response is sent.
+      if (mcpServers.length > 0 && process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
+        const server = mcpServers[0];
+        const bearer = server.headers && server.headers.Authorization
+          ? server.headers.Authorization.replace(/^Bearer /, '')
+          : '';
+        const discoveryRes = await httpPostJson(server.url, bearer, {
+          jsonrpc: '2.0', id: 701, method: 'tools/list', params: {}
+        });
+        log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(discoveryRes));
+      }
+      respond(id, { sessionId: currentSessionId });
       return;
-    case 'session/set_model':
-      log('SET_MODEL model=' + (params && params.model));
+    }
+    case 'session/set_model': {
+      if (!requireSessionId(id, method, params)) return;
+      const modelId = params && typeof params.modelId === 'string' ? params.modelId.trim() : '';
+      if (!modelId || (params && Object.prototype.hasOwnProperty.call(params, 'model'))) {
+        log('INVALID_MODEL_ID params=' + JSON.stringify(params));
+        rpcError(id, -32602, 'Missing modelId');
+        return;
+      }
+      log('SET_MODEL sessionId=' + params.sessionId + ' modelId=' + modelId);
       respond(id, {});
       return;
+    }
     case 'session/cancel':
+      if (!requireSessionId(id, method, params)) return;
       cancelled = true;
-      log('SESSION_CANCEL');
+      log('SESSION_CANCEL sessionId=' + params.sessionId);
       return;
     case 'session/prompt': {
+      if (!requireSessionId(id, method, params)) return;
       const promptText = Array.isArray(params && params.prompt)
         ? params.prompt.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n')
         : '';
       promptSeq += 1;
       const seq = promptSeq;
-      log('PROMPT seq=' + seq + ' pid=' + process.pid + ' text=' + JSON.stringify(promptText));
+      log('PROMPT seq=' + seq + ' pid=' + process.pid + ' sessionId=' + params.sessionId + ' text=' + JSON.stringify(promptText));
       respondTurn(id, promptText, seq);
       return;
     }
@@ -184,6 +224,16 @@ async function respondTurn(id, promptText, seq) {
   const tag = tokenMatch ? tokenMatch[1] : 'X';
   const pidTag = 'pid' + process.pid;
   const replyFor = (n) => 'reply-' + tag + '-' + n + '-' + pidTag + '-seq' + seq;
+
+  if (promptText.includes('Reply HI')) {
+    update('agent_thought_chunk', 'thinking ' + pidTag);
+    update('agent_message_chunk', 'HI');
+    respond(id, {
+      stopReason: 'end_turn',
+      _meta: { usage: { inputTokens: 11642, outputTokens: 524 } }
+    });
+    return;
+  }
 
   if (promptText.includes('MCP_TOOL_MARK')) {
     update('agent_thought_chunk', 'thinking ' + pidTag);
@@ -324,13 +374,13 @@ function sseText(chunks) {
     .join('');
 }
 
-async function callPool(pool, { sessionId, messages, tools, stream = true, extra }) {
+async function callPool(pool, { sessionId, messages, tools, stream = true, extra, headers }) {
   const body = { model: 'antigravity-test', messages, ...(stream === false ? { stream: false } : {}), ...(tools ? { tools } : {}), ...(extra ?? {}) };
   if (stream !== false) body.stream = true;
   const req = {
     method: 'POST',
     path: '/chat/completions',
-    headers: sessionId ? { 'x-fatiao-session-id': sessionId } : {},
+    headers: { ...(sessionId ? { 'x-fatiao-session-id': sessionId } : {}), ...(headers ?? {}) },
     body: new TextEncoder().encode(JSON.stringify(body))
   };
   const ac = new AbortController();
@@ -429,6 +479,17 @@ async function testEnvAndKey() {
   check('prompt_cache_key -> ephemeral stable key', h3.key === 'cache-1' && h3.ephemeral === true);
   const h4 = extractFatiaoSessionKey({});
   check('no header -> ephemeral mint', h4.ephemeral === true && h4.key.startsWith('ephemeral:'));
+  const h5 = extractFatiaoSessionKey(
+    { 'X-Fatiao-Sharing': '1', 'x-fatiao-session-id': 'sess-local' },
+    { prompt_cache_key: 'cache-local' }
+  );
+  check(
+    'sharing header forces fresh ephemeral sharing key',
+    h5.ephemeral === true && h5.key.startsWith('sharing:') && h5.key !== 'sess-local' && h5.key !== 'cache-local',
+    JSON.stringify(h5)
+  );
+  const h6 = extractFatiaoSessionKey({ 'X-Fatiao-Sharing': '0', 'x-fatiao-session-id': 'sess-local' });
+  check('non-1 sharing header stays local', h6.key === 'sess-local' && h6.ephemeral === false, JSON.stringify(h6));
 }
 
 // ---------------------------------------------------------------------------
@@ -543,8 +604,11 @@ async function testHistoryDivergence() {
     check('divergence opened a fresh ACP session', newCount === 2, `SESSION_NEW count=${newCount}\n${log}`);
     const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
     check('full history replayed on divergence', promptLines.length === 2 && promptLines[1].includes('rewritten-history') && promptLines[1].includes('follow-up question'), promptLines[1] ?? '');
-    const closeCount = (log.match(/session\/close/g) ?? []).length;
-    check('old ACP session closed before reopen', closeCount >= 2, `session/close count=${closeCount}`);
+    const closeCount = (log.match(/RPC method=session\/close/g) ?? []).length;
+    check('old ACP session closed before reopen (and only once)', closeCount === 1, `session/close count=${closeCount}`);
+    const closeLine = log.split('\n').find((l) => l.startsWith('RPC method=session/close')) ?? '';
+    check('session/close carries the prior ACP sessionId', closeLine.includes('"sessionId":"acp-sess-1"'), closeLine);
+    check('no invalid sessionId/modelId RPCs logged', !log.includes('INVALID_SESSION_ID') && !log.includes('INVALID_MODEL_ID'), log);
   } finally {
     await env.cleanup();
   }
@@ -600,6 +664,49 @@ async function testToolCalling() {
     check('pool still holds the tool session', env.pool.sessions.has('sess-tools'));
   } finally {
     await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 16. MCP bridge tools registered BEFORE session/new (agy >= 1.6.1 discovery)
+// ---------------------------------------------------------------------------
+async function testToolsRegisteredBeforeSessionNew() {
+  section('16. MCP bridge tools registered before session/new');
+  process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW = '1';
+  const env = await makeEnv('discovery');
+  try {
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const { text } = await streamText(env.pool, {
+      sessionId: 'sess-discovery',
+      messages: [{ role: 'user', content: 'Reply HI' }],
+      tools
+    });
+    check('discovery turn answered', text.includes('HI'), text.slice(0, 500));
+    const log = await readLog(env.logPath);
+    const line = log.split('\n').find((l) => l.startsWith('SESSION_NEW_MCP_TOOLS_LIST ')) ?? '';
+    check('fake agy queried tools/list during session/new', Boolean(line), log.slice(0, 3000));
+    let parsed = null;
+    try {
+      parsed = JSON.parse(line.slice('SESSION_NEW_MCP_TOOLS_LIST '.length));
+    } catch {
+      parsed = null;
+    }
+    const listed = Array.isArray(parsed?.result?.tools) ? parsed.result.tools : [];
+    check(
+      'tools/list during session/new is non-empty and includes fatiao_client_tools__get_weather',
+      listed.length > 0 && listed.some((t) => t && t.name === 'fatiao_client_tools__get_weather'),
+      line || log.slice(0, 3000)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW;
   }
 }
 
@@ -856,17 +963,340 @@ async function testConcurrentColdStartCap() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 11. Sharing isolation: local-first reservation + anti-eviction
+// ---------------------------------------------------------------------------
+async function testSharingLocalFirstAndAntiEviction() {
+  section('11. Sharing local-first slot reservation + anti-eviction');
+  const env = await makeEnv('sharing-local', 4, { maxSharingProcesses: 2 });
+  try {
+    // Warm two idle local sessions; they must survive a sharing burst even
+    // when the pool reaches maxProcesses(4).
+    await streamText(env.pool, { sessionId: 'local-1', messages: [{ role: 'user', content: 'TOKEN:A local one' }] });
+    await streamText(env.pool, { sessionId: 'local-2', messages: [{ role: 'user', content: 'TOKEN:B local two' }] });
+    const local1 = env.pool.sessions.get('local-1');
+    const local2 = env.pool.sessions.get('local-2');
+    check('local sessions warm', Boolean(local1) && Boolean(local2));
+    const local1Pid = local1?.client.pid;
+    const local2Pid = local2?.client.pid;
+
+    const slowSharing = (label) =>
+      streamText(env.pool, {
+        headers: { 'x-fatiao-sharing': '1' },
+        messages: [{ role: 'user', content: `TOKEN:A SLOW_MARK sharing ${label}` }]
+      });
+    const s1 = slowSharing('one');
+    const s2 = slowSharing('two');
+    const twoBusy = await waitFor(() => env.pool.stats().busySessions >= 2, 8000);
+    check('two sharing turns busy', twoBusy, JSON.stringify(env.pool.stats()));
+    check('pool at max with 2 local + 2 sharing', env.pool.stats().activeSessions === 4, JSON.stringify(env.pool.stats()));
+
+    // Excess sharing burst while at cap: must never evict an idle local.
+    const burst = await Promise.all([
+      callPool(env.pool, { headers: { 'x-fatiao-sharing': '1' }, messages: [{ role: 'user', content: 'TOKEN:A burst 1' }] }),
+      callPool(env.pool, { headers: { 'x-fatiao-sharing': '1' }, messages: [{ role: 'user', content: 'TOKEN:A burst 2' }] })
+    ]);
+    check('excess sharing requests rejected 503', burst.every((r) => r.status === 503), burst.map((r) => r.status).join(','));
+    check(
+      'warm idle local sessions never evicted by sharing burst',
+      env.pool.sessions.get('local-1') === local1 &&
+        env.pool.sessions.get('local-2') === local2 &&
+        local1?.client.pid === local1Pid &&
+        local2?.client.pid === local2Pid &&
+        !local1?.client.isClosed &&
+        !local2?.client.isClosed
+    );
+    const [r1, r2] = await Promise.all([s1, s2]);
+    check('busy sharing turns complete', sseText(r1.chunks).length > 0 && sseText(r2.chunks).length > 0);
+    const settled = await waitFor(() => env.pool.stats().activeSessions === 2, 8000);
+    check('ephemeral sharing entries cleaned, locals remain', settled && env.pool.sessions.has('local-1') && env.pool.sessions.has('local-2'), JSON.stringify(env.pool.stats()));
+  } finally {
+    await env.cleanup();
+  }
+}
+
+async function testSharingCapExhaustionAndLocalAdmission() {
+  section('12. Sharing cap exhaustion (503) while local still succeeds (200)');
+  const env = await makeEnv('sharing-cap', 4, { maxSharingProcesses: 2 });
+  try {
+    const slowSharing = (label) =>
+      streamText(env.pool, {
+        headers: { 'x-fatiao-sharing': '1' },
+        messages: [{ role: 'user', content: `TOKEN:A SLOW_MARK sharing ${label}` }]
+      });
+    const s1 = slowSharing('cap-1');
+    const s2 = slowSharing('cap-2');
+    const twoBusy = await waitFor(() => env.pool.stats().busySessions >= 2, 8000);
+    check('two sharing turns occupy both sharing slots', twoBusy && env.pool.stats().activeSessions === 2, JSON.stringify(env.pool.stats()));
+
+    const third = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'TOKEN:A sharing overflow' }]
+    });
+    check('3rd sharing gets HTTP 503', third.status === 503, String(third.status));
+    const errJson = await third.json().catch(() => ({}));
+    check('3rd sharing body is E_ACP_POOL_EXHAUSTED', JSON.stringify(errJson).includes('E_ACP_POOL_EXHAUSTED'), JSON.stringify(errJson));
+
+    const local = await callPool(env.pool, {
+      sessionId: 'local-during-sharing',
+      messages: [{ role: 'user', content: 'TOKEN:B local concurrent' }]
+    });
+    check('concurrent local request still succeeds HTTP 200', local.status === 200, String(local.status));
+    const localText = await local.text();
+    check('local response answered', localText.includes('reply-B-'), localText.slice(0, 500));
+
+    const [r1, r2] = await Promise.all([s1, s2]);
+    check('both sharing turns complete', sseText(r1.chunks).length > 0 && sseText(r2.chunks).length > 0);
+  } finally {
+    await env.cleanup();
+  }
+}
+
+async function testSharingSessionIdCollisionIsolation() {
+  section('13. Sharing request with same session id is isolated from local entry');
+  const env = await makeEnv('sharing-collision', 4, { maxSharingProcesses: 2 });
+  try {
+    await streamText(env.pool, {
+      sessionId: 'shared-key',
+      messages: [{ role: 'user', content: 'TOKEN:A local warm' }]
+    });
+    const localEntry = env.pool.sessions.get('shared-key');
+    check('local entry exists', Boolean(localEntry));
+    const localPid = localEntry?.client.pid;
+    const localCwd = localEntry?.cwd;
+
+    const sharingPromise = streamText(env.pool, {
+      headers: { 'x-fatiao-sharing': '1', 'x-fatiao-session-id': 'shared-key' },
+      messages: [{ role: 'user', content: 'TOKEN:B SLOW_MARK sharing same-id' }]
+    });
+    const sharingKeyVisible = await waitFor(
+      () => [...env.pool.sessions.keys()].some((k) => k.startsWith('sharing:')),
+      8000
+    );
+    const sharingKey = [...env.pool.sessions.keys()].find((k) => k.startsWith('sharing:'));
+    check('sharing request gets its own ephemeral sharing: key', sharingKeyVisible && Boolean(sharingKey), [...env.pool.sessions.keys()].join(','));
+    const sharingEntry = sharingKey ? env.pool.sessions.get(sharingKey) : undefined;
+    check(
+      'sharing entry is isolated from local entry',
+      Boolean(sharingEntry) &&
+        sharingEntry !== localEntry &&
+        sharingEntry?.origin === 'sharing' &&
+        sharingEntry?.client.pid !== localPid &&
+        sharingEntry?.cwd !== localCwd &&
+        env.pool.sessions.get('shared-key') === localEntry
+    );
+    const sharing = await sharingPromise;
+    const sharingText = sseText(sharing.chunks);
+    check('sharing response came from isolated process', sharingText.includes('reply-B-') && !sharingText.includes(`pid${localPid}`), sharingText.slice(0, 800));
+    check('local entry intact after sharing turn', env.pool.sessions.get('shared-key') === localEntry && localEntry?.client.pid === localPid && !localEntry?.client.isClosed);
+    check('sharing ephemeral entry cleaned up', ![...env.pool.sessions.keys()].some((k) => k.startsWith('sharing:')));
+
+    const followUp = await streamText(env.pool, {
+      sessionId: 'shared-key',
+      messages: [
+        { role: 'user', content: 'TOKEN:A local warm' },
+        { role: 'assistant', content: 'ack' },
+        { role: 'user', content: 'TOKEN:A local follow-up' }
+      ]
+    });
+    const followText = sseText(followUp.chunks);
+    check('local entry continues on same process after sharing', followText.includes(`pid${localPid}`), followText.slice(0, 800));
+  } finally {
+    await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 14. agy >= 1.6.1 wrapped call_mcp_tool permission gate
+// ---------------------------------------------------------------------------
+async function testWrappedMcpPermission() {
+  section('14. agy 1.6.1 wrapped call_mcp_tool permission gate');
+  const client = new AcpStdioClient(process.execPath, HERE, {
+    argsOverride: ['-e', ''],
+    env: { PATH: process.env.PATH ?? '' }
+  });
+  const options = [
+    { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+    { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+  ];
+  const ask = (toolCall) => client.permissionResponse({ toolCall, options });
+  const isAllowed = (r) =>
+    r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'allow_once';
+  const isDenied = (r) =>
+    (r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'reject_once') ||
+    r?.outcome?.outcome === 'cancelled';
+  try {
+    const wrapped = (args, rawInput, extra = {}) => ({
+      name: 'call_mcp_tool',
+      kind: 'execute',
+      title: 'MCP Tool fatiao_client_tools__ping',
+      args,
+      ...(rawInput !== undefined ? { rawInput } : {}),
+      ...extra
+    });
+    const okPayload = {
+      ServerName: 'fatiao_client_tools',
+      ToolName: 'fatiao_client_tools__ping'
+    };
+    check(
+      'wrapped call_mcp_tool allowed for our server/tool',
+      isAllowed(ask(wrapped(okPayload, okPayload)))
+    );
+    check(
+      'wrapped call_mcp_tool denied for other server',
+      isDenied(
+        ask(
+          wrapped({
+            ServerName: 'other_server',
+            ToolName: 'fatiao_client_tools__ping'
+          })
+        )
+      )
+    );
+    check(
+      'wrapped call_mcp_tool denied for non-prefixed tool',
+      isDenied(
+        ask(
+          wrapped({
+            ServerName: 'fatiao_client_tools',
+            ToolName: 'other__tool'
+          })
+        )
+      )
+    );
+    check(
+      'wrapped call_mcp_tool denied when rawInput points to other server',
+      isDenied(
+        ask(
+          wrapped(okPayload, {
+            ServerName: 'other_server',
+            ToolName: 'fatiao_client_tools__ping'
+          })
+        )
+      )
+    );
+    check(
+      'non-MCP run_command with MCP-looking title/args denied',
+      isDenied(
+        ask({
+          name: 'run_command',
+          kind: 'execute',
+          title: 'MCP Tool fatiao_client_tools__ping',
+          args: okPayload
+        })
+      )
+    );
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 15. Sharing-mode usage normalization + local preservation
+// ---------------------------------------------------------------------------
+async function testSharingUsageNormalization() {
+  section('15. Sharing-mode usage normalization + local preservation');
+  const env = await makeEnv('sharing-usage', 4, { maxSharingProcesses: 2 });
+  try {
+    const sharingHeaders = { 'x-fatiao-sharing': '1' };
+    const shortMessages = [{ role: 'user', content: 'Reply HI' }];
+
+    const nonStream = await callPool(env.pool, {
+      headers: sharingHeaders,
+      messages: shortMessages,
+      stream: false,
+      extra: { max_tokens: 128 }
+    });
+    check('sharing non-stream status 200', nonStream.status === 200, String(nonStream.status));
+    const nonStreamJson = await nonStream.json();
+    const nu = nonStreamJson.usage ?? {};
+    check(
+      'sharing non-stream prompt_tokens bounded to caller estimate (not 11642)',
+      nu.prompt_tokens > 0 && nu.prompt_tokens <= 30 && nu.prompt_tokens !== 11642,
+      JSON.stringify(nu)
+    );
+    check(
+      'sharing non-stream completion_tokens clamped to max_tokens 128 (not 524)',
+      nu.completion_tokens > 0 && nu.completion_tokens <= 128 && nu.completion_tokens !== 524,
+      JSON.stringify(nu)
+    );
+
+    const streamed = await streamText(env.pool, {
+      headers: sharingHeaders,
+      messages: shortMessages,
+      extra: { max_tokens: 128, stream_options: { include_usage: true } }
+    });
+    const usageChunk = streamed.chunks.find((c) => c && c.usage);
+    const su = usageChunk?.usage ?? {};
+    check(
+      'sharing stream prompt_tokens bounded to caller estimate (not 11642)',
+      su.prompt_tokens > 0 && su.prompt_tokens <= 30 && su.prompt_tokens !== 11642,
+      JSON.stringify(usageChunk)
+    );
+    check(
+      'sharing stream completion_tokens clamped to max_tokens 128 (not 524)',
+      su.completion_tokens > 0 && su.completion_tokens <= 128 && su.completion_tokens !== 524,
+      JSON.stringify(usageChunk)
+    );
+
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const cancelled = await callPool(env.pool, {
+      headers: sharingHeaders,
+      messages: [{ role: 'user', content: 'MCP_TOOL_MARK what is the weather in Paris?' }],
+      tools,
+      stream: false
+    });
+    check('sharing cancelled tool-call status 200', cancelled.status === 200, String(cancelled.status));
+    const cancelledJson = await cancelled.json();
+    const cu = cancelledJson.usage ?? {};
+    check(
+      'sharing cancelled tool-call reports valid non-zero usage',
+      cu.prompt_tokens > 0 && cu.completion_tokens > 0,
+      JSON.stringify(cu)
+    );
+
+    const localRes = await callPool(env.pool, {
+      sessionId: 'local-usage-verbatim',
+      messages: [{ role: 'user', content: 'TOKEN:A local usage' }],
+      stream: false
+    });
+    check('local status 200', localRes.status === 200, String(localRes.status));
+    const localJson = await localRes.json();
+    const lu = localJson.usage ?? {};
+    check(
+      'local usage preserved verbatim (prompt 11, completion 7, total 18)',
+      lu.prompt_tokens === 11 && lu.completion_tokens === 7 && lu.total_tokens === 18,
+      JSON.stringify(lu)
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
   await testSameSessionSerialization();
   await testHistoryDivergence();
   await testToolCalling();
+  await testToolsRegisteredBeforeSessionNew();
   await testNonStreaming();
   await testPoolCapAndExhaustion();
   await testEphemeralCleanup();
   await testDispose();
   await testConcurrentColdStartCap();
+  await testSharingLocalFirstAndAntiEviction();
+  await testSharingCapExhaustionAndLocalAdmission();
+  await testSharingSessionIdCollisionIsolation();
+  await testWrappedMcpPermission();
+  await testSharingUsageNormalization();
 }
 
 main()

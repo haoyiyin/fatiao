@@ -28,7 +28,7 @@ const LOGIN_HINT_KEY = 'login_hint'
 const PLAN_KEY = 'plan'
 const ACCOUNT_LABEL_KEY = 'accountLabel'
 
-let _codexProtocolVersion = '0.154.0'
+let _codexProtocolVersion = '0.170.0'
 export function setCodexProtocolVersion(version: string): void {
   if (typeof version === 'string' && version.trim()) _codexProtocolVersion = version.trim()
 }
@@ -524,6 +524,10 @@ export function createChatgptSiwcAdapter(opts?: {
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       const fallback = (): OAuthModelDef[] => markFallbackModelList([
+        { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-6-astra', name: 'GPT-6-Astra', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-5.6-luna', name: 'GPT-5.6-Luna', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
@@ -571,12 +575,15 @@ export function createChatgptSiwcAdapter(opts?: {
             seen.add(id);
             items.push({ model, idx });
           });
-          const hasPriority = items.some(({model}) => typeof model.priority === 'number');
+          const hasPriority = items.some(({model}) => typeof model.priority === 'number' && Number.isFinite(model.priority));
           if (hasPriority) {
+            // Upstream assigns smaller positive integers to higher-priority
+            // flagship models (e.g. gpt-6.3-astra=1, gpt-5.6-luna=12), so sort
+            // ascending; missing/non-numeric priority sorts last.
             items.sort((a, b) => {
-              const pa = typeof a.model.priority === 'number' ? a.model.priority : -Infinity;
-              const pb = typeof b.model.priority === 'number' ? b.model.priority : -Infinity;
-              if (pb !== pa) return pb - pa;
+              const pa = typeof a.model.priority === 'number' && Number.isFinite(a.model.priority) ? a.model.priority : Infinity;
+              const pb = typeof b.model.priority === 'number' && Number.isFinite(b.model.priority) ? b.model.priority : Infinity;
+              if (pa !== pb) return pa - pb;
               return a.idx - b.idx;
             });
           }

@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -311,4 +311,178 @@ eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
   eq(okRes.usage.input_tokens, 1)
   deep(seen2, [200])
 }
+// Merging consecutive tool/user messages (Issue #61)
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } },
+        { id: 'c2', type: 'function', function: { name: 'b', arguments: '{}' } },
+        { id: 'c3', type: 'function', function: { name: 'c', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'c1', content: 'r1' },
+      { role: 'tool', tool_call_id: 'c2', content: 'r2' },
+      { role: 'tool', tool_call_id: 'c3', content: 'r3' },
+    ],
+  }, 'claude-sonnet-5-5')
+  const userTurn = translated.messages[2]
+  eq(translated.messages.length, 3, 'parallel tool results produce ONE user message')
+  eq(userTurn.role, 'user')
+  eq(userTurn.content.length, 3, 'all 3 tool_result blocks in one user message')
+  deep(userTurn.content.map((b) => b.tool_use_id), ['c1', 'c2', 'c3'], 'tool_result order preserved')
+  ok(userTurn.content.every((b) => b.type === 'tool_result'), 'all blocks are tool_result')
+}
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } },
+        { id: 'c2', type: 'function', function: { name: 'b', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'c1', content: 'r1' },
+      { role: 'tool', tool_call_id: 'c2', content: 'r2' },
+      { role: 'user', content: 'follow up' },
+    ],
+  }, 'claude-sonnet-5-5')
+  const userTurn = translated.messages[2]
+  eq(translated.messages.length, 3, 'tool results + trailing user text merge into ONE user message')
+  eq(userTurn.role, 'user')
+  deep(userTurn.content.map((b) => b.type), ['tool_result', 'tool_result', 'text'], 'tool_result blocks precede trailing text')
+  eq(userTurn.content[2].text, 'follow up')
+}
+// DeepSeek thinking-mode assistant tool_use injection (Issue #61)
+for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, model)
+  const assistant = translated.messages[1]
+  eq(assistant.content[0].type, 'thinking', `${model}: thinking block prepended`)
+  eq(assistant.content[0].thinking, '')
+  ok(assistant.content.some((b) => b.type === 'tool_use'), `${model}: tool_use retained after thinking`)
+}
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, 'claude-sonnet-5-5')
+  const assistant = translated.messages[1]
+  ok(!assistant.content.some((b) => b.type === 'thinking'), 'non-DeepSeek model does not inject empty thinking block')
+}
+// assistant reasoning_content + tool_calls keeps single thinking block + cached signature
+{
+  clearThinkingSignatureCache()
+  const sessionKey = 'sess-think-sig'
+  cacheThinkingSignature(sessionKey, 'deep thought', 'sig-think-1')
+  const translated = translateOpenAIToAnthropic({
+    prompt_cache_key: sessionKey,
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', reasoning_content: 'deep thought', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, 'deepseek-flash')
+  const assistant = translated.messages[1]
+  const thinkBlocks = assistant.content.filter((b) => b.type === 'thinking')
+  eq(thinkBlocks.length, 1, 'no duplicate thinking block when reasoning_content present')
+  eq(thinkBlocks[0].thinking, 'deep thought')
+  eq(thinkBlocks[0].signature, 'sig-think-1', 'cached signature preserved')
+}
+// HTTP 400 preserves invalid_request code while carrying sanitized upstream reason
+{
+  let err
+  try {
+    await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+      responder: () => jsonRes({ error: { message: 'messages.2.content: field\n  required' } }, 400) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, '400 throws RelayDispatchError')
+  eq(err.code, 'invalid_request')
+  ok(err.message.startsWith('invalid_request:'), 'message carries invalid_request prefix')
+  ok(err.message.includes('messages.2.content'), 'message carries sanitized upstream detail')
+  ok(!/\n/.test(err.message), 'upstream detail whitespace collapsed')
+}
+
+// Codex Responses duplicate ghost tool calls: output_item.added/done keyed by id (fc_*) while
+// function_call_arguments.* carries item_id (fc_*), not call_id (call_*).
+const codexToolFrames = [
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":""}}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"msg\\":\\"hi\\"}"}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"msg\\":\\"hi\\"}"}}',
+  'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"msg\\":\\"hi\\"}"}],"usage":{"input_tokens":11,"output_tokens":6}}}',
+]
+{
+  const { result } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(codexToolFrames) })
+  const tcs = result.body.choices[0].message.tool_calls
+  eq(tcs.length, 1, 'codex non-stream OpenAI has exactly one tool call (no ghost duplicate)')
+  eq(tcs[0].id, 'call_1')
+  eq(tcs[0].function.name, 'ping')
+  eq(tcs[0].function.arguments, '{"msg":"hi"}')
+}
+{
+  const { result } = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(codexToolFrames) })
+  const toolBlocks = result.body.content.filter((b) => b.type === 'tool_use')
+  eq(toolBlocks.length, 1, 'codex non-stream Anthropic has exactly one tool_use block (no ghost duplicate)')
+  eq(toolBlocks[0].id, 'call_1')
+  eq(toolBlocks[0].name, 'ping')
+}
+// Parallel Codex Responses streaming: two items with distinct item ids vs call ids.
+const codexParallelFrames = [
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":""}}',
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":""}}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"a\\":1}"}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\\"b\\":2}"}',
+  'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\\"a\\":1}"}',
+  'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_2","arguments":"{\\"b\\":2}"}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"a\\":1}"}}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":"{\\"b\\":2}"}}',
+  'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r2","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"a\\":1}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":"{\\"b\\":2}"}],"usage":{"input_tokens":11,"output_tokens":6}}}',
+]
+{
+  const { chunks } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(codexParallelFrames) })
+  const parsed = chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  const deltaChunks = parsed.filter((ch) => Array.isArray(ch.choices?.[0]?.delta?.tool_calls))
+  const first = deltaChunks.flatMap((ch) => ch.choices[0].delta.tool_calls).filter((tc) => tc.function?.arguments === '{"a":1}')
+  const second = deltaChunks.flatMap((ch) => ch.choices[0].delta.tool_calls).filter((tc) => tc.function?.arguments === '{"b":2}')
+  eq(first.length, 1)
+  eq(first[0].index, 0, 'first parallel item uses tool index 0')
+  eq(second.length, 1)
+  eq(second[0].index, 1, 'second parallel item delta uses tool index 1 (not 0)')
+}
+{
+  const { chunks } = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: true, body: { ...anthReq, stream: true }, responder: () => sseRes(codexParallelFrames) })
+  const starts = chunks
+    .filter((c) => c.startsWith('event: content_block_start'))
+    .map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6)).content_block)
+    .filter((b) => b.type === 'tool_use')
+  eq(starts.length, 2, 'parallel codex stream emits exactly 2 tool_use blocks')
+  deep(starts.map((b) => b.id), ['call_1', 'call_2'])
+  deep(starts.map((b) => b.name), ['ping', 'pong'])
+  ok(starts.every((b) => b.name !== ''), 'no empty-name duplicate tool_use block')
+}
+// Anthropic client stream translated to openai-completions requests usage and propagates it in message_delta.
+{
+  const { chunks, result, seenBody } = await run({
+    vendor: 'anthropic', nativeApi: 'openai-completions', stream: true, body: { ...anthReq, stream: true },
+    responder: () => sseRes([
+      'data: {"id":"x","choices":[{"delta":{"content":"A"}}]}',
+      'data: {"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1}}',
+    ]),
+  })
+  deep(seenBody.stream_options, { include_usage: true }, 'anthropic->openai-completions streaming requests include_usage')
+  eq(result.usage.input_tokens, 4)
+  eq(result.usage.output_tokens, 1)
+  const messageDelta = chunks
+    .filter((c) => c.startsWith('event: message_delta'))
+    .map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6)))
+    .pop()
+  ok(messageDelta, 'message_delta emitted')
+  eq(messageDelta.usage.input_tokens, 4)
+  eq(messageDelta.usage.output_tokens, 1)
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

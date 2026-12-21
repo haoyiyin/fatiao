@@ -74,10 +74,13 @@ await check('isModelDowngraded: snapshots/aliases same, weaker models downgraded
   assert.equal(isModelDowngraded('gpt-6.3-astra', 'gpt-4o-mini'), true)
 })
 
-await check('inspectCodexHeadersForDowngrade detects faster model header only on mismatch', async () => {
+await check('inspectCodexHeadersForDowngrade ignores faster-model header on its own', async () => {
+  // Live-verified healthy responses carry both headers while serving the
+  // requested model, so headers alone must never classify as downgraded.
   const h1 = new Headers({ 'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna', 'x-codex-safety-buffering-enabled': '1' })
-  const r1 = inspectCodexHeadersForDowngrade('gpt-6.3-astra', h1)
-  assert.deepEqual(r1, { downgraded: true, actualModel: 'gpt-5.6-luna', reason: 'safety_buffering_faster_model' })
+  assert.equal(inspectCodexHeadersForDowngrade('gpt-6.3-astra', h1), null)
+  const h1b = new Headers({ 'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna' })
+  assert.equal(inspectCodexHeadersForDowngrade('gpt-6.3-astra', h1b), null, 'faster-model without enabled is also null')
   const h2 = new Headers({ 'x-codex-safety-buffering-faster-model': 'gpt-6.3-astra' })
   assert.equal(inspectCodexHeadersForDowngrade('gpt-6.3-astra', h2), null)
   assert.equal(inspectCodexHeadersForDowngrade('gpt-6.3-astra', new Headers()), null)
@@ -91,20 +94,25 @@ await check('extractEngineIdsFromText handles string, array, nested, partial JSO
   assert.doesNotThrow(() => extractEngineIdsFromText('not json {{'))
 })
 
-await check('inspector stream is pass-through and emits one observation (header priority)', async () => {
-  const chunks = ['data: {"type":"response.completed","response":{"model":"gpt-6.3-astra"}}\n\n']
-  const { obs, out } = await pipeThroughInspector(chunks, {
-    requestedModel: 'gpt-6.3-astra',
-    headers: new Headers({ 'x-codex-safety-buffering-faster-model': 'gpt-5.4-mini' }),
-    source: 'passive',
-  })
-  assert.equal(out, chunks.join(''), 'bytes forwarded untouched')
-  assert.equal(obs.length, 1)
-  assert.equal(obs[0].kind, 'downgraded')
-  assert.equal(obs[0].actualModel, 'gpt-5.4-mini')
-  assert.equal(obs[0].reason, 'safety_buffering_faster_model')
-  assert.equal(obs[0].source, 'passive')
-  assert.ok(obs[0].observedAt)
+await check('inspector stream is pass-through and emits healthy despite faster-model header', async () => {
+  for (const requestedModel of ['gpt-6-astra', 'gpt-6.3-astra']) {
+    const chunks = [`data: {"type":"response.created","response":{"model":"${requestedModel}"}}\n\n`,
+      `data: {"type":"response.completed","response":{"model":"${requestedModel}"}}\n\n`]
+    const { obs, out } = await pipeThroughInspector(chunks, {
+      requestedModel,
+      headers: new Headers({
+        'x-codex-safety-buffering-enabled': 'true',
+        'x-codex-safety-buffering-faster-model': 'gpt-6-luna',
+      }),
+      source: 'passive',
+    })
+    assert.equal(out, chunks.join(''), 'bytes forwarded untouched')
+    assert.equal(obs.length, 1)
+    assert.equal(obs[0].kind, 'healthy', `${requestedModel}: faster-model header must not downgrade`)
+    assert.equal(obs[0].actualModel, requestedModel)
+    assert.equal(obs[0].source, 'passive')
+    assert.ok(obs[0].observedAt)
+  }
 })
 
 await check('inspector stream detects engine_ids across split chunks and response.model fallback', async () => {
@@ -147,16 +155,20 @@ function probeResponse(sseText, headers = {}) {
   return new Response(sseText, { status: 200, headers: { 'content-type': 'text/event-stream', ...headers } })
 }
 
-await check('active probe request shape + hard header downgrade', async () => {
+await check('active probe request shape + faster-model header is not a downgrade', async () => {
   let captured
   const result = await runChatgptDowngradeProbe({
     requestedModel: 'gpt-6.3-astra',
     forwardRequest: async (req) => {
       captured = req
       return probeResponse(
+        'data: {"type":"response.created","response":{"model":"gpt-6.3-astra"}}\n\n' +
         'data: {"type":"response.output_text.delta","delta":"1059"}\n\n' +
         'data: {"type":"response.completed","response":{"model":"gpt-6.3-astra","usage":{"output_tokens_details":{"reasoning_tokens":300}}}}\n\n',
-        { 'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna' },
+        {
+          'x-codex-safety-buffering-enabled': 'true',
+          'x-codex-safety-buffering-faster-model': 'gpt-6-luna',
+        },
       )
     },
   })
@@ -169,9 +181,9 @@ await check('active probe request shape + hard header downgrade', async () => {
   assert.equal(body.store, false)
   assert.equal(body.reasoning.effort, 'high')
   assert.ok(body.include.includes('reasoning.encrypted_content'))
-  assert.equal(result.downgraded, true)
-  assert.equal(result.actualModel, 'gpt-5.6-luna')
-  assert.equal(result.reason, 'safety_buffering_faster_model')
+  assert.equal(result.downgraded, false, 'faster-model header with matching model + deep reasoning + 1059 is healthy')
+  assert.equal(result.actualModel, 'gpt-6.3-astra')
+  assert.equal(result.reasoningTokens, 300)
 })
 
 await check('active probe hard engine_ids + response.model mismatch', async () => {

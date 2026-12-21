@@ -239,7 +239,13 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
     const role = str(m.role) || 'user'
     if (role === 'system' || role === 'developer') { systemParts.push(contentToText(m.content)); continue }
     if (role === 'tool') {
-      messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: str(m.tool_call_id) || 'tool', content: contentToText(m.content) }] })
+      const toolResultBlock: Record<string, unknown> = { type: 'tool_result', tool_use_id: str(m.tool_call_id) || 'tool', content: contentToText(m.content) }
+      const last = messages[messages.length - 1]
+      if (last && last.role === 'user' && Array.isArray(last.content)) {
+        last.content.push(toolResultBlock)
+      } else {
+        messages.push({ role: 'user', content: [toolResultBlock] })
+      }
       continue
     }
     const blocks: Record<string, unknown>[] = []
@@ -285,8 +291,21 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
       try { input = JSON.parse(str(fn.arguments) || '{}') } catch { input = {} }
       blocks.push({ type: 'tool_use', id: str(tc.id) || `toolu_${randomUUID()}`, name: str(fn.name), input })
     }
+    if (role === 'assistant' && blocks.some((b) => b.type === 'tool_use') && !blocks.some((b) => b.type === 'thinking') && /deepseek/i.test(upstreamModelId)) {
+      blocks.unshift({ type: 'thinking', thinking: '' })
+    }
     if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
-    messages.push({ role: role === 'assistant' ? 'assistant' : 'user', content: blocks })
+    const nextRole = role === 'assistant' ? 'assistant' : 'user'
+    if (nextRole === 'user') {
+      const last = messages[messages.length - 1]
+      if (last && last.role === 'user' && Array.isArray(last.content)) {
+        last.content.push(...blocks)
+      } else {
+        messages.push({ role: 'user', content: blocks })
+      }
+    } else {
+      messages.push({ role: 'assistant', content: blocks })
+    }
   }
   const out: Record<string, unknown> = {
     model: upstreamModelId,
@@ -501,8 +520,19 @@ function aggregateResponses(completed: Record<string, unknown>, streamed: Partia
     if (item.type === 'function_call') {
       const id = str(item.call_id ?? item.id)
       const name = str(item.name); const args = typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {})
-      const existing = out.toolCalls.find((t) => t.id === id)
-      if (existing) { if (name) existing.name = name; if (args && args !== '{}') existing.arguments = args }
+      const rawItemId = str(item.id)
+      const matching = out.toolCalls.filter((t) => t.id === id || (rawItemId && t.id === rawItemId))
+      if (matching.length) {
+        const existing = matching[0]
+        existing.id = id
+        if (name) existing.name = name
+        if (args && args !== '{}') existing.arguments = args
+        for (const dup of matching.slice(1)) {
+          if (!existing.name && dup.name) existing.name = dup.name
+          if ((!existing.arguments || existing.arguments === '{}') && dup.arguments) existing.arguments = dup.arguments
+          out.toolCalls.splice(out.toolCalls.indexOf(dup), 1)
+        }
+      }
       else if (name || args) out.toolCalls.push({ id, name, arguments: args || '{}' })
     } else if (item.type === 'message') {
       for (const c of arr(item.content)) { const part = rec(c); if (part.type === 'output_text' || typeof part.text === 'string') out.text = out.text || str(part.text) }
@@ -591,6 +621,11 @@ function buildUpstreamBody(opts: RelayDispatchOptions, wantStream: boolean): Rec
   if (vendor === 'anthropic' && nativeApi === 'anthropic-messages') {
     return { ...requestBody, model: upstreamModelId, stream: wantStream }
   }
+  if (vendor === 'anthropic' && nativeApi === 'openai-completions') {
+    const b: Record<string, unknown> = { ...translateAnthropicToOpenAI(requestBody, upstreamModelId), stream: wantStream }
+    if (wantStream) b.stream_options = { include_usage: true }
+    return b
+  }
   if (vendor === 'openai') return { ...translateOpenAIToAnthropic(requestBody, upstreamModelId), stream: wantStream }
   return { ...translateAnthropicToOpenAI(requestBody, upstreamModelId), stream: wantStream }
 }
@@ -633,6 +668,7 @@ type StreamState = {
   agg: Partial<ResponsesAggregate>
   aggTools: Map<string, { id: string; name: string; arguments: string }>
   blockByItem: Map<string, number>
+  respItemToCallId: Map<string, string>
 }
 
 export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<RelayDispatchResult> {
@@ -687,8 +723,9 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     if (res.status === 429) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('busy', 'busy') }
     if (res.status === 400) {
       const errText = await readPrefixBounded(res, 2048)
-      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', 'provider_unavailable')
-      throw new RelayDispatchError('invalid_request', 'invalid_request')
+      const detail = sanitizeOAuthError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
+      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable')
+      throw new RelayDispatchError('invalid_request', detail ? `invalid_request: ${detail}` : 'invalid_request')
     }
     if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('provider_unavailable', 'provider_unavailable') }
     if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`) }
@@ -715,7 +752,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     // Streaming upstream.
     const relaySessionKey = deriveRelaySessionKey(opts.requestBody)
     const relayThinkingByIndex = new Map<number, string>()
-    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map() }
+    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map(), respItemToCallId: new Map() }
     const emit = (frame: string) => { if (opts.onChunk) opts.onChunk(frame) }
     const emitChat = (delta: Record<string, unknown>, finish: string | null, usage?: RelayUsage) => {
       const chunk: Record<string, unknown> = usage
@@ -862,43 +899,73 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       } else if (type === 'response.output_item.added') {
         const item = rec(json.item)
         if (item.type === 'function_call') {
-          const id = str(item.call_id ?? item.id); const name = str(item.name)
-          state.aggTools.set(id, { id, name, arguments: str(item.arguments) })
+          const callId = str(item.call_id ?? item.id)
+          const rawItemId = str(item.id)
+          if (rawItemId && callId) state.respItemToCallId.set(rawItemId, callId)
+          if (rawItemId && rawItemId !== callId) {
+            const placeholder = state.aggTools.get(rawItemId)
+            if (placeholder) {
+              const existing = state.aggTools.get(callId)
+              if (existing) {
+                existing.arguments = (placeholder.arguments ?? '') + (existing.arguments ?? '')
+                if (!existing.name && placeholder.name) existing.name = placeholder.name
+              } else {
+                state.aggTools.set(callId, { id: callId, name: placeholder.name, arguments: placeholder.arguments ?? '' })
+              }
+              state.aggTools.delete(rawItemId)
+            }
+          }
+          const name = str(item.name)
+          const existing = state.aggTools.get(callId)
+          if (existing) {
+            existing.id = callId
+            if (name) existing.name = name
+            if (str(item.arguments)) existing.arguments = str(item.arguments)
+          } else {
+            state.aggTools.set(callId, { id: callId, name, arguments: str(item.arguments) })
+          }
           if (wantStream && opts.vendor === 'openai') {
             if (!state.started) { emitChat({ role: 'assistant', content: '' }, null); state.started = true }
             const ti = state.nextToolIndex++
-            state.toolIndexByKey.set(`resp:${id}`, ti)
-            emitChat({ tool_calls: [{ index: ti, id, type: 'function', function: { name, arguments: '' } }] }, null)
+            state.toolIndexByKey.set(`resp:${callId}`, ti)
+            emitChat({ tool_calls: [{ index: ti, id: callId, type: 'function', function: { name, arguments: '' } }] }, null)
           } else if (wantStream) {
-            anthBlockStart(`tool:${id}`, { type: 'tool_use', id, name, input: {} })
+            anthBlockStart(`tool:${callId}`, { type: 'tool_use', id: callId, name, input: {} })
           }
         } else if (item.type === 'reasoning') {
           // no-op; deltas follow
         }
       } else if (type === 'response.function_call_arguments.delta') {
-        const itemId = str(json.item_id ?? json.call_id ?? json.id)
-        const entry = state.aggTools.get(itemId) ?? [...state.aggTools.values()].find((t) => t.id === itemId)
+        const rawId = str(json.item_id ?? json.call_id ?? json.id)
+        const callId = state.respItemToCallId.get(rawId) ?? (str(json.call_id) || rawId)
+        const entry = state.aggTools.get(callId) ?? [...state.aggTools.values()].find((t) => t.id === callId)
         if (entry) entry.arguments = (entry.arguments ?? '') + delta
-        else state.aggTools.set(itemId, { id: itemId, name: '', arguments: delta })
+        else state.aggTools.set(callId, { id: callId, name: '', arguments: delta })
         if (wantStream && opts.vendor === 'openai') {
-          const ti = state.toolIndexByKey.get(`resp:${itemId}`) ?? 0
+          const ti = state.toolIndexByKey.get(`resp:${callId}`) ?? 0
           emitChat({ tool_calls: [{ index: ti, function: { arguments: delta } }] }, null)
         } else if (wantStream) {
-          const idx = anthBlockStart(`tool:${itemId}`, { type: 'tool_use', id: itemId, name: entry?.name ?? '', input: {} })
+          const idx = anthBlockStart(`tool:${callId}`, { type: 'tool_use', id: callId, name: entry?.name ?? '', input: {} })
           anthEvent('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: delta } })
         }
       } else if (type === 'response.function_call_arguments.done') {
-        const itemId = str(json.item_id ?? json.call_id ?? '')
-        const entry = state.aggTools.get(itemId)
+        const rawId = str(json.item_id ?? json.call_id ?? json.id)
+        const callId = state.respItemToCallId.get(rawId) ?? (str(json.call_id) || rawId)
+        const entry = state.aggTools.get(callId)
         if (entry) { if (str(json.arguments)) entry.arguments = str(json.arguments); if (str(json.name)) entry.name = str(json.name) }
       } else if (type === 'response.output_item.done') {
         const item = rec(json.item)
         if (item.type === 'function_call') {
-          const id = str(item.call_id ?? item.id)
-          const entry = state.aggTools.get(id) ?? { id, name: str(item.name), arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}) }
+          const callId = str(item.call_id ?? item.id)
+          const rawItemId = str(item.id)
+          if (rawItemId && callId) state.respItemToCallId.set(rawItemId, callId)
+          const stale = rawItemId && rawItemId !== callId ? state.aggTools.get(rawItemId) : undefined
+          const entry = state.aggTools.get(callId) ?? stale ?? { id: callId, name: str(item.name), arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}) }
+          entry.id = callId
           if (str(item.name)) entry.name = str(item.name)
           if (typeof item.arguments === 'string' && item.arguments) entry.arguments = item.arguments
-          state.aggTools.set(id, entry)
+          if (rawItemId && rawItemId !== callId) state.aggTools.delete(rawItemId)
+          state.aggTools.set(callId, entry)
         }
       } else if (type === 'response.completed' || type === 'response.done') {
         const agg = aggregateResponses(json, { ...state.agg, toolCalls: [...state.aggTools.values()] })

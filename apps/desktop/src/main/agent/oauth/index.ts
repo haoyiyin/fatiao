@@ -24,13 +24,14 @@ import type {
 import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin } from './providers/fatiaoai'
 import { SharingManager, type SharingManagerDeps } from './sharing/sharingManager'
+import { isEligibleProviderId } from './sharing/modelMatcher'
 import { getSharingSettings } from '../../settings/store'
 import type { FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/shared'
-import { setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
+import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
 import { runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
-import { setOmpPassClientVersion } from './providers/ompPass'
+import { getOmpPassClientVersion, setOmpPassClientVersion } from './providers/ompPass'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
 import {
   applyAddOAuthCustomModel,
@@ -58,7 +59,8 @@ let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
 
 function createSharingManagerForHost(): SharingManager {
-  const mgr = new SharingManager({
+  let mgr: SharingManager
+  mgr = new SharingManager({
     dataRoot: _dataRoot ?? '',
     credentialStore: _credStore as never,
     getAccessToken: async () => getFreshFatiaoAiAccessToken(_credStore as never, { dataRoot: _dataRoot }),
@@ -72,6 +74,7 @@ function createSharingManagerForHost(): SharingManager {
       return merged.effectiveModels
     },
     getCredential: async (providerId) => _credStore?.read(providerId),
+    getLocalInFlightCount: (providerId) => _gateway?.getInFlightCount(providerId) ?? 0,
     callAdapter: async (providerId, args) => {
       const adapter = getOAuthAdapter(providerId)
       if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
@@ -82,7 +85,9 @@ function createSharingManagerForHost(): SharingManager {
         try { cred = await refreshInFlight(adapter, { dataRoot: _dataRoot ?? '', signal: args.signal }, cred) } catch {}
       }
       let current: OAuthStoredCredential = cred
-      const doForward = (c: OAuthStoredCredential) => adapter.forwardRequest({ dataRoot: _dataRoot ?? '', signal: args.signal, getCredential: async () => c, forceRefresh: async (used: string) => forceRefreshForAdapter(adapter, used), onResponse: async () => {} }, { method: 'POST', path: args.path, search: '', headers: { 'content-type': 'application/json' }, body: args.body })
+      const headers: Record<string, string> = { 'content-type': 'application/json' }
+      if (providerId === 'google-antigravity-acp') headers['x-fatiao-sharing'] = '1'
+      const doForward = (c: OAuthStoredCredential) => adapter.forwardRequest({ dataRoot: _dataRoot ?? '', signal: args.signal, getCredential: async () => c, forceRefresh: async (used: string) => forceRefreshForAdapter(adapter, used), onResponse: async () => {} }, { method: 'POST', path: args.path, search: '', headers, body: args.body })
       return doForward(current)
     },
     refreshCredentialOnce: async (providerId, used) => {
@@ -97,8 +102,21 @@ function createSharingManagerForHost(): SharingManager {
     refreshFatiaoQuota: async () => { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) },
     emitEvent: (payload) => _sendEvent?.(payload),
     onProtocolConfig: (cfg) => {
-      if (cfg.codexClientVersion) setCodexProtocolVersion(cfg.codexClientVersion)
-      if (cfg.ompClientVersion) setOmpPassClientVersion(cfg.ompClientVersion)
+      let changed = false
+      if (cfg.codexClientVersion && cfg.codexClientVersion !== getCodexProtocolVersion()) {
+        setCodexProtocolVersion(cfg.codexClientVersion)
+        _discoveredModelsCache.delete('chatgpt-api')
+        changed = true
+      }
+      if (cfg.ompClientVersion && cfg.ompClientVersion !== getOmpPassClientVersion()) {
+        setOmpPassClientVersion(cfg.ompClientVersion)
+        _discoveredModelsCache.delete('omp-pass')
+        changed = true
+      }
+      if (changed) {
+        notifyOAuthProvidersChanged()
+        void mgr.resyncProviders().catch(() => {})
+      }
     },
     onPassiveResponse: async (providerId, res) => {
       const adapter = getOAuthAdapter(providerId)
@@ -200,6 +218,9 @@ const _discoveredModelsCache = new Map<string, { models: OAuthModelDef[]; fetche
 
 /** Signature of the model list last applied to ModelRuntime, per provider. */
 const _lastAppliedModelsSig = new Map<string, string>()
+
+/** Last emitted exhausted-quota fingerprint per provider, used to trigger sharing sync on change. */
+const _lastQuotaBackoffFingerprint = new Map<string, string>()
 
 function modelsSignature(models: readonly OAuthModelDef[]): string {
   return JSON.stringify(
@@ -324,6 +345,19 @@ export async function initOAuthHost(): Promise<void> {
       },
       onSnapshotUpdated: (snap) => {
         _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
+        if (_sharingManager && isEligibleProviderId(snap.providerId)) {
+          _sharingManager.evaluateQuotaBackoff(snap.providerId, snap)
+          const nextFp = (Array.isArray(snap.windows) ? snap.windows : [])
+            .filter((w) => !w.aside && ((Number.isFinite(Number(w.used)) && Number(w.used) >= 95) || w.status === 'rejected'))
+            .map((w) => `${w.pool ?? ''}:${w.id}`)
+            .sort()
+            .join('|')
+          const prev = _lastQuotaBackoffFingerprint.get(snap.providerId)
+          _lastQuotaBackoffFingerprint.set(snap.providerId, nextFp)
+          if (_sharingManager.isConnected() && nextFp !== prev && (prev !== undefined || nextFp !== '')) {
+            void _sharingManager.sync().catch(() => {})
+          }
+        }
       },
       onPassiveQuota: (snap) => {
         // duplicate removed
@@ -541,6 +575,8 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
 
 /** Per-phase ceiling for `/models` network calls (refresh + discovery are sequential cross-region HTTPS). */
 const OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS = 12_000
+/** Antigravity ACP cold-starts `agy models` (~10-15s); allow 30s with headroom to fall back. */
+const OAUTH_ACP_LIST_MODELS_PHASE_TIMEOUT_MS = 30_000
 
 /**
  * Run one network phase under its own abort budget linked to the caller's signal.
@@ -631,6 +667,8 @@ export async function discoverProviderModels(
   }
 
   const parentSignal = opts?.signal
+  const listPhaseTimeoutMs =
+    adapter.id === 'google-antigravity-acp' ? OAUTH_ACP_LIST_MODELS_PHASE_TIMEOUT_MS : OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS
   const dataRoot = _dataRoot ?? ''
   let cred = oauthCred
   let didRefresh = false
@@ -648,7 +686,7 @@ export async function discoverProviderModels(
   }
   let models: OAuthModelDef[] = []
   try {
-    models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+    models = (await withOperationTimeout(parentSignal, listPhaseTimeoutMs, (signal) =>
       adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
   } catch (err) {
     // A token that looked fresh locally can still be rejected upstream (401).
@@ -658,7 +696,7 @@ export async function discoverProviderModels(
         cred = await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_TIMEOUT_MS, (signal) =>
           refreshInFlight(adapter, { dataRoot, signal }, cred))
         didRefresh = true
-        models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+        models = (await withOperationTimeout(parentSignal, listPhaseTimeoutMs, (signal) =>
           adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
       } catch {
         models = []
@@ -880,6 +918,7 @@ export async function disposeOAuthHost(): Promise<void> {
   _quotaService = null
   _pollingActive = false
   _lastAppliedModelsSig.clear()
+  _lastQuotaBackoffFingerprint.clear()
   invalidateOAuthModelsCache()
   clearOAuthAdapters()
   clearRefreshSingleFlight()
