@@ -813,8 +813,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const prefixMatches = isPrefix(entry.sentMessageDigests, digests);
 
         if (!prefixMatches || toolsChanged || modelChanged) {
+          // agy >= 1.6.1 queries MCP tools/list synchronously during
+          // session/new; tools must be registered on the bridge BEFORE the
+          // session is opened or the agent caches an empty tool list.
+          entry.bridge.setTools(tools ?? []);
           await openAcpSession(entry, { model, tools, signal: turnAbort.signal });
-          if (tools) entry.bridge.setTools(tools);
           entry.currentToolsDigest = toolsDigest;
           const historyText = buildPromptText(messages);
           const promptText = tools && tools.length > 0

@@ -165,13 +165,26 @@ async function handleRpc(msg) {
       currentSessionId = '';
       respond(id, {});
       return;
-    case 'session/new':
+    case 'session/new': {
       mcpServers = Array.isArray(params && params.mcpServers) ? params.mcpServers : [];
       sessionSeq += 1;
       currentSessionId = 'acp-sess-' + sessionSeq;
       log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId);
+      // Real agy >= 1.6.1 discovers client MCP tools by querying tools/list
+      // during session/new, before the session/new response is sent.
+      if (mcpServers.length > 0 && process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
+        const server = mcpServers[0];
+        const bearer = server.headers && server.headers.Authorization
+          ? server.headers.Authorization.replace(/^Bearer /, '')
+          : '';
+        const discoveryRes = await httpPostJson(server.url, bearer, {
+          jsonrpc: '2.0', id: 701, method: 'tools/list', params: {}
+        });
+        log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(discoveryRes));
+      }
       respond(id, { sessionId: currentSessionId });
       return;
+    }
     case 'session/set_model': {
       if (!requireSessionId(id, method, params)) return;
       const modelId = params && typeof params.modelId === 'string' ? params.modelId.trim() : '';
@@ -651,6 +664,49 @@ async function testToolCalling() {
     check('pool still holds the tool session', env.pool.sessions.has('sess-tools'));
   } finally {
     await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 16. MCP bridge tools registered BEFORE session/new (agy >= 1.6.1 discovery)
+// ---------------------------------------------------------------------------
+async function testToolsRegisteredBeforeSessionNew() {
+  section('16. MCP bridge tools registered before session/new');
+  process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW = '1';
+  const env = await makeEnv('discovery');
+  try {
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const { text } = await streamText(env.pool, {
+      sessionId: 'sess-discovery',
+      messages: [{ role: 'user', content: 'Reply HI' }],
+      tools
+    });
+    check('discovery turn answered', text.includes('HI'), text.slice(0, 500));
+    const log = await readLog(env.logPath);
+    const line = log.split('\n').find((l) => l.startsWith('SESSION_NEW_MCP_TOOLS_LIST ')) ?? '';
+    check('fake agy queried tools/list during session/new', Boolean(line), log.slice(0, 3000));
+    let parsed = null;
+    try {
+      parsed = JSON.parse(line.slice('SESSION_NEW_MCP_TOOLS_LIST '.length));
+    } catch {
+      parsed = null;
+    }
+    const listed = Array.isArray(parsed?.result?.tools) ? parsed.result.tools : [];
+    check(
+      'tools/list during session/new is non-empty and includes fatiao_client_tools__get_weather',
+      listed.length > 0 && listed.some((t) => t && t.name === 'fatiao_client_tools__get_weather'),
+      line || log.slice(0, 3000)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW;
   }
 }
 
@@ -1230,6 +1286,7 @@ async function main() {
   await testSameSessionSerialization();
   await testHistoryDivergence();
   await testToolCalling();
+  await testToolsRegisteredBeforeSessionNew();
   await testNonStreaming();
   await testPoolCapAndExhaustion();
   await testEphemeralCleanup();
