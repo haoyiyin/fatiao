@@ -904,11 +904,17 @@ export class SharingManager {
       !(m.adapterId === 'chatgpt-api' && chatgptDowngraded),
     )
     if (!candidates.length) return { busy: false }
+    // Prefer direct HTTP API adapters over the local ACP subprocess adapter
+    // (`google-antigravity-acp`). The ACP adapter is used for Antigravity-exclusive
+    // models and as overflow capacity once direct HTTP adapters are busy, paused,
+    // downgraded, or in quota cooldown.
+    const transportTier = (m: SharableModelMapping): number =>
+      m.adapterId === 'google-antigravity-acp' ? 1 : 0
     const rank = (m: SharableModelMapping): number => {
       if (vendor === 'openai') return m.nativeApi === 'openai-completions' ? 0 : m.nativeApi === 'openai-responses' ? 1 : 2
       return m.nativeApi === 'anthropic-messages' ? 0 : m.nativeApi === 'openai-completions' ? 1 : 2
     }
-    const sorted = [...candidates].sort((a, b) => rank(a) - rank(b))
+    const sorted = [...candidates].sort((a, b) => (transportTier(a) - transportTier(b)) || (rank(a) - rank(b)))
     let busyMessage: string | undefined
     let busyReason: string | undefined
     let busyAdapterId: string | undefined
