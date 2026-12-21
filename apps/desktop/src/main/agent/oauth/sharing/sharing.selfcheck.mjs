@@ -1831,4 +1831,211 @@ try {
   }
 }
 
+// ── sharing stability: cancellation hygiene, orphaned in-flight abort, heartbeat write guard ──
+{
+  const stabilityTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-stability-'))
+  try {
+    // 1. platform.cancel with a non-Abort upstream failure after abort reports cancelled
+    {
+      const frames = []
+      const activeSettings = { enabled: true, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
+      let callStarted = false
+      let callSignal = null
+      const cancelMgr = new SharingManager({
+        dataRoot: stabilityTmp,
+        credentialStore: {
+          read: async () => undefined,
+          modify: async (_id, fn) => fn(undefined),
+          delete: async () => {},
+        },
+        origin: 'https://fatiaoai.example',
+        getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+        listProviders: async () => [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' }],
+        listAdapterModels: async () => [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }],
+        getCredential: async () => ({ access: 'tok' }),
+        callAdapter: async (_providerId, { signal }) => {
+          callSignal = signal
+          callStarted = true
+          await new Promise((resolve) => {
+            if (signal.aborted) resolve(undefined)
+            else signal.addEventListener('abort', () => resolve(undefined), { once: true })
+          })
+          // Upstream adapter surfaces a non-Abort 502 failure after cancellation.
+          return new Response('{}', { status: 502, headers: { 'content-type': 'application/json' } })
+        },
+        fetchFn: async (url) => {
+          const u = String(url)
+          if (u.includes('/v2/provider/desktop/status')) {
+            return new Response(JSON.stringify({ sharableModels: ['claude-sonnet-4.6'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          if (u.includes('/v2/provider/desktop/sync')) {
+            return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+        },
+        getSettings: () => activeSettings,
+        setSettings: (partial) => { Object.assign(activeSettings, partial); return activeSettings },
+        nowFn: () => Date.now(),
+      })
+      cancelMgr.ws = { readyState: 1, send: (raw) => frames.push(JSON.parse(raw)) }
+      cancelMgr.wsOpened = true
+      await cancelMgr.fetchServerStatus(true)
+
+      const warnings = []
+      const originalWarn = console.warn
+      console.warn = (...args) => { warnings.push(args.map((v) => String(v)).join(' ')) }
+      try {
+        const dispatch = cancelMgr.handlePlatformRequest({
+          request_id: 'req-cancel-stability',
+          vendor: 'openai',
+          model_id: 'claude-sonnet-4.6',
+          body: { model: 'claude-sonnet-4.6', messages: [], stream: false },
+        })
+        await waitFor(() => callStarted === true)
+        eq(cancelMgr.getInFlightCount(), 1, 'dispatch registered in flight before cancel')
+        eq((cancelMgr.inFlightByProvider.get('deepseek-oauth') ?? 0), 1, 'in-flight provider slot occupied before cancel')
+        await cancelMgr.handlePlatformMessage(JSON.stringify({ type: 'platform.cancel', request_id: 'req-cancel-stability' }))
+        eq(callSignal?.aborted, true, 'platform.cancel aborts active dispatch signal')
+        await dispatch
+      } finally {
+        console.warn = originalWarn
+      }
+      const cancelErr = frames.find((f) => f.type === 'provider.error' && f.request_id === 'req-cancel-stability')
+      eq(cancelErr?.code, 'cancelled', 'cancelled dispatch reports code cancelled, not upstream_error')
+      ok(cancelErr?.code !== 'upstream_error', 'cancelled dispatch never misreported as upstream_error')
+      eq(cancelErr?.detail?.adapter_id, 'deepseek-oauth')
+      eq(cancelErr?.detail?.native_api, 'anthropic-messages')
+      eq(cancelErr?.detail?.error_class, 'cancelled')
+      eq(cancelErr?.detail?.retryable, false)
+      eq(warnings.some((w) => w.includes('relay dispatch failed')), false, 'cancelled dispatch does not log relay dispatch failed warning')
+      eq(cancelMgr.getInFlightCount(), 0, 'cancelled dispatch removed from inFlight')
+      eq((cancelMgr.inFlightByProvider.get('deepseek-oauth') ?? 0), 0, 'cancelled dispatch releases inFlightByProvider slot')
+    }
+
+    class StabilityFakeWs {
+      static instances = []
+      constructor(url, opts) {
+        this.url = url
+        this.opts = opts
+        this.readyState = 0
+        this.sent = []
+        this.listeners = new Map()
+        this.closed = false
+        StabilityFakeWs.instances.push(this)
+      }
+      addEventListener(type, fn) {
+        const list = this.listeners.get(type) ?? []
+        list.push(fn)
+        this.listeners.set(type, list)
+      }
+      emit(type, ev) {
+        for (const fn of this.listeners.get(type) ?? []) fn(ev)
+      }
+      send(raw) { this.sent.push(JSON.parse(raw)) }
+      close() { this.closed = true; this.readyState = 3 }
+      open() { this.readyState = 1; this.emit('open', {}) }
+      serverClose() { this.readyState = 3; this.emit('close', { code: 1006 }) }
+    }
+
+    const makeFakeWsManager = (callAdapter) => {
+      StabilityFakeWs.instances = []
+      const fakeSettings = { enabled: true, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
+      return new SharingManager({
+        dataRoot: stabilityTmp,
+        credentialStore: {
+          read: async () => ({ type: 'api_key', key: 'node-secret' }),
+          modify: async (_id, fn) => fn(undefined),
+          delete: async () => {},
+        },
+        origin: 'https://fatiaoai.example',
+        getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+        WebSocketCtor: StabilityFakeWs,
+        backoffMs: [60000],
+        listProviders: async () => [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' }],
+        listAdapterModels: async () => [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }],
+        getCredential: async () => ({ access: 'tok' }),
+        callAdapter,
+        fetchFn: async (url) => {
+          const u = String(url)
+          if (u.includes('/v2/provider/desktop/status')) {
+            return new Response(JSON.stringify({ sharableModels: ['claude-sonnet-4.6'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          if (u.includes('/v2/provider/desktop/sync')) {
+            return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+        },
+        getSettings: () => fakeSettings,
+        setSettings: (partial) => { Object.assign(fakeSettings, partial); return fakeSettings },
+        nowFn: () => Date.now(),
+      })
+    }
+
+    // 2. unexpected WebSocket close aborts orphaned in-flight dispatches immediately
+    {
+      let started = false
+      let dispatchSignal = null
+      const fakeMgr = makeFakeWsManager(async (_providerId, { signal }) => {
+        dispatchSignal = signal
+        started = true
+        await new Promise((resolve) => {
+          if (signal.aborted) resolve(undefined)
+          else signal.addEventListener('abort', () => resolve(undefined), { once: true })
+        })
+        throw new Error('aborted adapter failure')
+      })
+      await fakeMgr.fetchServerStatus(true)
+      await fakeMgr.connect()
+      const fakeWs = StabilityFakeWs.instances[0]
+      ok(fakeWs, 'fake websocket constructed for close test')
+      fakeWs.open()
+      eq(fakeMgr.isConnected(), true, 'fake websocket open marks manager connected')
+      const dispatch = fakeMgr.handlePlatformRequest({
+        request_id: 'req-close-abort',
+        vendor: 'openai',
+        model_id: 'claude-sonnet-4.6',
+        body: { model: 'claude-sonnet-4.6', messages: [], stream: false },
+      })
+      await waitFor(() => started === true)
+      eq(fakeMgr.getInFlightCount(), 1, 'dispatch in flight before unexpected close')
+      eq((fakeMgr.inFlightByProvider.get('deepseek-oauth') ?? 0), 1, 'provider slot occupied before unexpected close')
+      fakeWs.serverClose()
+      eq(dispatchSignal?.aborted, true, 'unexpected WS close immediately aborts in-flight dispatch signal')
+      eq(fakeMgr.isConnected(), false, 'unexpected WS close marks manager disconnected')
+      await dispatch
+      eq(fakeMgr.getInFlightCount(), 0, 'orphaned dispatch removed from inFlight after close')
+      eq((fakeMgr.inFlightByProvider.get('deepseek-oauth') ?? 0), 0, 'unexpected WS close releases inFlightByProvider slot')
+      eq(fakeWs.sent.some((f) => f.type === 'provider.error' && f.request_id === 'req-close-abort'), false, 'no provider.error sent on closed socket after orphaned abort')
+      if (fakeMgr.reconnectTimer) { clearTimeout(fakeMgr.reconnectTimer); fakeMgr.reconnectTimer = null }
+    }
+
+    // 3. failed ws.send during sendHeartbeat closes stale socket and schedules reconnect
+    {
+      const fakeMgr = makeFakeWsManager(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+      await fakeMgr.fetchServerStatus(true)
+      await fakeMgr.connect()
+      const fakeWs = StabilityFakeWs.instances[0]
+      ok(fakeWs, 'fake websocket constructed for heartbeat test')
+      fakeWs.open()
+      eq(fakeMgr.isConnected(), true, 'connected before heartbeat write failure')
+      const orphan = new AbortController()
+      fakeMgr.inFlight.set('req-hb-orphan', orphan)
+      fakeMgr.inFlightByProvider.set('deepseek-oauth', 1)
+      fakeMgr.heartbeatTimer = setInterval(() => {}, 60_000)
+      fakeMgr.heartbeatTimer.unref?.()
+      fakeWs.send = () => { throw new Error('socket write failed') }
+      fakeMgr.sendHeartbeat(true)
+      eq(fakeWs.closed, true, 'failed heartbeat write closes stale socket')
+      eq(fakeMgr.ws, null, 'failed heartbeat write clears stale ws reference')
+      eq(fakeMgr.isConnected(), false, 'failed heartbeat write marks manager disconnected')
+      eq(fakeMgr.heartbeatTimer, null, 'failed heartbeat write stops heartbeat timer')
+      eq(orphan.signal.aborted, true, 'failed heartbeat write aborts orphaned in-flight controllers')
+      ok(fakeMgr.reconnectTimer !== null, 'failed heartbeat write schedules reconnect')
+      if (fakeMgr.reconnectTimer) { clearTimeout(fakeMgr.reconnectTimer); fakeMgr.reconnectTimer = null }
+    }
+  } finally {
+    rmSync(stabilityTmp, { recursive: true, force: true })
+  }
+}
+
 console.log(`sharing.selfcheck: ${n} assertions passed`)
