@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict'
 import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, parseAntigravityModelsOutput, ANTIGRAVITY_FALLBACK_MODELS, compareSemver, MIN_AGY_VERSION } from './antigravityUsage.js'
 import { createAntigravityAcpAdapter } from './antigravityAcp.ts'
+import { isFallbackModelList } from './shared.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
@@ -970,6 +971,225 @@ await test('antigravityAcp: multi-session forwardRequest isolation via argsOverr
   }
 })
 
+
+// === Issue #56: interactive single-process login (agy >= 1.6.1) + legacy fallback ===
+function makeInMemStore() {
+  const inMemStore = {
+    store: {},
+    read: async (id) => inMemStore.store[id],
+    modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] },
+    delete: async (id) => { delete inMemStore.store[id] },
+  }
+  return inMemStore
+}
+
+function makeInteractiveFakeSpawn({ promptExitCode = 0, successText = 'Success: logged in\n' } = {}) {
+  const spawnedArgs = []
+  const receivedStdin = []
+  let loginProc = null
+  const fakeSpawn = (_cmd, args) => {
+    spawnedArgs.push([...args])
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.pid = 4242
+    proc.kill = () => {}
+    if (args[0] === '--version') {
+      setTimeout(() => {
+        proc.stdout.emit('data', Buffer.from('agy 1.6.1\n'))
+        proc.emit('close', 0)
+      }, 5)
+      return proc
+    }
+    if (args[0] === 'acp' && args[1] === '--login') {
+      const stdin = new EventEmitter()
+      stdin.writable = true
+      stdin.destroyed = false
+      stdin.writableEnded = false
+      let input = ''
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
+        stdin.writable = false
+        stdin.writableEnded = true
+        proc.stdout.emit('data', Buffer.from(successText))
+        proc.emit('close', promptExitCode)
+      }
+      stdin.write = (chunk) => {
+        input += String(chunk)
+        receivedStdin.push(String(chunk))
+        if (input.includes('\n')) {
+          setTimeout(finish, 5)
+        }
+        return true
+      }
+      stdin.end = () => {
+        stdin.writableEnded = true
+      }
+      proc.stdin = stdin
+      loginProc = proc
+      setTimeout(() => {
+        proc.stdout.emit(
+          'data',
+          Buffer.from('Open this URL to sign in: https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz\n')
+        )
+      }, 5)
+      return proc
+    }
+    // Any --code call in an interactive test is unexpected: fail loudly.
+    setTimeout(() => {
+      proc.stderr.emit('data', Buffer.from('unexpected args: ' + args.join(' ') + '\n'))
+      proc.emit('close', 1)
+    }, 5)
+    return proc
+  }
+  return { fakeSpawn, spawnedArgs, receivedStdin, getLoginProc: () => loginProc }
+}
+
+for (const scenario of [
+  {
+    label: 'callback URL ?code=',
+    promptValue: 'https://localhost:1234/callback?code=4%2Ftest_code&scope=email%20profile',
+    expectedCode: '4/test_code',
+  },
+  {
+    label: 'callback URL #code=',
+    promptValue: 'https://localhost:1234/callback#code=4%2Ffrag_code&state=abc',
+    expectedCode: '4/frag_code',
+  },
+  {
+    label: 'raw code',
+    promptValue: '  4/raw_code  ',
+    expectedCode: '4/raw_code',
+  },
+]) {
+  await test(`antigravityAcp: interactive agy 1.6.1 login via stdin (${scenario.label})`, async () => {
+    const { fakeSpawn, spawnedArgs, receivedStdin } = makeInteractiveFakeSpawn()
+    const store = makeInMemStore()
+    const adapter = createAntigravityAcpAdapter({
+      agyPath,
+      credentialStore: store,
+      spawn: fakeSpawn,
+      killTree: async () => {},
+    })
+    const notices = []
+    const openedUrls = []
+    try {
+      await adapter.login({
+        dataRoot: TEST_TMPDIR,
+        signal: new AbortController().signal,
+        prompt: async () => scenario.promptValue,
+        notify: (ev) => notices.push(ev),
+        openExternal: async (url) => { openedUrls.push(url); return true },
+      })
+      assert.ok(notices.some((n) => n && n.type === 'auth_url' && n.url.includes('accounts.google.com')), 'must notify auth_url')
+      assert.deepStrictEqual(openedUrls, [notices.find((n) => n && n.type === 'auth_url').url])
+      assert.ok(spawnedArgs.some((a) => a[0] === 'acp' && a[1] === '--login'), 'must spawn acp --login')
+      assert.ok(!spawnedArgs.some((a) => a[0] === 'acp' && a[1] === '--code'), 'interactive login must NOT spawn acp --code')
+      assert.ok(receivedStdin.length >= 1, 'must write code to login process stdin')
+      assert.strictEqual(receivedStdin.join(''), `${scenario.expectedCode}\n`, 'must submit extracted raw code')
+      assert.ok(await store.read('google-antigravity-acp'), 'login must persist connection metadata')
+    } finally {
+      await adapter.dispose().catch(() => {})
+    }
+  })
+}
+
+await test('antigravityAcp: cancellation during promptForCode kills running agy acp --login process', async () => {
+  const { fakeSpawn, spawnedArgs } = makeInteractiveFakeSpawn()
+  const killedPids = []
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    credentialStore: makeInMemStore(),
+    spawn: fakeSpawn,
+    killTree: async (pid) => { killedPids.push(pid) },
+  })
+  const controller = new AbortController()
+  try {
+    await assert.rejects(
+      () => adapter.login({
+        dataRoot: TEST_TMPDIR,
+        signal: controller.signal,
+        prompt: (req) => new Promise((_resolve, reject) => {
+          const abort = () => reject(req.signal.reason instanceof Error ? req.signal.reason : new Error('aborted'))
+          if (req.signal.aborted) { abort(); return }
+          req.signal.addEventListener('abort', abort, { once: true })
+          setTimeout(() => controller.abort(new Error('Login cancelled by user')), 10)
+        }),
+        notify: () => {},
+      }),
+      /cancel/i
+    )
+    assert.ok(spawnedArgs.some((a) => a[0] === 'acp' && a[1] === '--login'), 'must have spawned acp --login')
+    assert.ok(killedPids.includes(4242), `must kill running login process tree, killed=${JSON.stringify(killedPids)}`)
+  } finally {
+    await adapter.dispose().catch(() => {})
+  }
+})
+
+await test('antigravityAcp: legacy two-step fallback when acp --login exits 0 immediately', async () => {
+  const calls = []
+  const fakeSpawn = (_cmd, args) => {
+    calls.push([...args])
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    proc.pid = 5151
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.6.0\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'acp' && args[1] === '--login') {
+        proc.stdout.emit('data', Buffer.from('https://accounts.google.com/o/oauth2/auth?x=1\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'acp' && args[1] === '--code') {
+        proc.stdout.emit('data', Buffer.from('token received\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const store = makeInMemStore()
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    credentialStore: store,
+    spawn: fakeSpawn,
+    killTree: async () => {},
+  })
+  try {
+    await adapter.login({
+      dataRoot: TEST_TMPDIR,
+      signal: new AbortController().signal,
+      prompt: async () => 'https://localhost/cb?code=4%2Flegacy_code&scope=x',
+      notify: () => {},
+    })
+    assert.ok(calls.some((a) => a[0] === 'acp' && a[1] === '--login'), 'must attempt acp --login')
+    const codeCall = calls.find((a) => a[0] === 'acp' && a[1] === '--code')
+    assert.ok(codeCall, 'legacy fallback must spawn acp --code')
+    assert.strictEqual(codeCall[2], '4/legacy_code', 'fallback must pass extracted code')
+    assert.ok(await store.read('google-antigravity-acp'), 'legacy fallback must persist metadata')
+  } finally {
+    await adapter.dispose().catch(() => {})
+  }
+})
+
+await test('antigravityAcp selfcheck: listModels fallback is marked via markFallbackModelList', async () => {
+  const adapter = createAntigravityAcpAdapter({
+    agyPath: path.join(TEST_TMPDIR, 'missing-agy-fallback-mark'),
+    spawn: () => { throw new Error('spawn should not be called for missing path') },
+    killTree: async () => {},
+  })
+  try {
+    const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.strictEqual(isFallbackModelList(models), true, 'offline fallback must be marked')
+  } finally {
+    await adapter.dispose().catch(() => {})
+  }
+})
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
