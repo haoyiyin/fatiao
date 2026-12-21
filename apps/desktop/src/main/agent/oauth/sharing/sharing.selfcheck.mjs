@@ -1760,7 +1760,7 @@ try {
     listAdapterModels: async () => [{ id: 'gpt-5.5', api: 'openai-completions' }],
     getCredential: async () => ({ access: 'tok' }),
     callAdapter: async () => {
-      throw new Error('upstream failed\nAuthorization: Bearer sk-secret fatiao_node_SECRET123')
+      throw new Error('upstream failed\nAuthorization: Bearer sk-secret fatiao_node_SECRET123 fatiaoai_SecretKey123456')
     },
     fetchFn: async (url) => {
       const u = String(url)
@@ -1805,7 +1805,7 @@ try {
     ok(typeof secretErr.message === 'string' && secretErr.message.length > 0 && secretErr.message.length <= 200, 'sanitized provider.error message bounded to 200 chars')
     ok(!/[\r\n]/.test(secretErr.message), 'provider.error message is single-line')
     const serializedErr = JSON.stringify(secretErr)
-    ok(!serializedErr.includes('sk-secret') && !serializedErr.includes('fatiao_node_'), 'provider.error strips sensitive strings')
+    ok(!serializedErr.includes('sk-secret') && !serializedErr.includes('fatiao_node_') && !serializedErr.includes('fatiaoai_'), 'provider.error strips sensitive strings')
     eq(secretErr.detail?.adapter_id, 'chatgpt-api', 'dispatch error detail adapter_id')
     eq(secretErr.detail?.native_api, 'openai-completions', 'dispatch error detail native_api')
     eq(secretErr.detail?.error_class, 'network_error', 'dispatch error detail error_class')

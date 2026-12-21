@@ -111,6 +111,7 @@ function sanitizeForWire(input: string): string {
   let out = sanitizeOAuthError(input)
   out = out
     .replace(/fatiao_node_[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/fatiaoai_[A-Za-z0-9_-]+/g, '[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]+/g, '[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
   return out.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
