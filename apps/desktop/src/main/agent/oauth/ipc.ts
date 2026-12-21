@@ -33,6 +33,10 @@ import {
   sharingTransferToBalance,
   sharingSetProviderLimits,
   sharingRecheckChatgptDowngrade,
+  sharingListGiftCards,
+  sharingCreateGiftCard,
+  sharingDeleteGiftCard,
+  fatiaoAiRedeemGiftCard,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -52,6 +56,9 @@ function success<T>(value: T): Ok<T> {
 }
 function failure(message: string): Err {
   return { ok: false, message }
+}
+function scrubGiftCardCodes(message: string): string {
+  return message.replace(/FTGC-[A-Za-z0-9-]+/gi, '[REDACTED]')
 }
 
 // ── per-provider login controller tracking ──
@@ -416,6 +423,40 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
     try {
       return success(await sharingRecheckChatgptDowngrade())
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingListGiftCards', async (e): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      return success(await sharingListGiftCards())
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:sharingCreateGiftCard', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        amountUsd: z.string().min(1),
+        note: z.string().max(120).optional(),
+        idempotencyKey: z.string().min(1).max(128).optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingCreateGiftCard(parsed.data))
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:sharingDeleteGiftCard', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ id: z.string().min(1).max(64) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingDeleteGiftCard(parsed.data))
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:fatiaoaiRedeemGiftCard', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ code: z.string().min(1).max(64) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await fatiaoAiRedeemGiftCard(parsed.data))
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
   })
 
   ipcMain.handle('modelAuth:oauthRestoreModel', async (e, params: unknown): Promise<Result<unknown>> => {

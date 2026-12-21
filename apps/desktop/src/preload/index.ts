@@ -252,6 +252,14 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingSetProviderLimits', params),
   modelAuthSharingRecheckChatgptDowngrade: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingRecheckChatgptDowngrade'),
+  modelAuthSharingListGiftCards: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingListGiftCards'),
+  modelAuthSharingCreateGiftCard: (params: { amountUsd: string; note?: string; idempotencyKey?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingCreateGiftCard', params),
+  modelAuthSharingDeleteGiftCard: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingDeleteGiftCard', params),
+  modelAuthFatiaoAiRedeemGiftCard: (params: { code: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiRedeemGiftCard', params),
   modelAuthListModels: (
     providerId?: string,
     keep?: { providerId: string; modelId: string },

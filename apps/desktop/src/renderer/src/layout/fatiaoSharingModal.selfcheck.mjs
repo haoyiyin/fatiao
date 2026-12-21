@@ -119,6 +119,32 @@ function baseSnapshot(overrides = {}) {
 let currentSnapshot = baseSnapshot()
 let payoutHandler = async () => ({ ok: true, value: baseSnapshot() })
 let transferHandler = async () => ({ ok: true, value: baseSnapshot() })
+let createGiftCardHandler = async (params) => ({
+  ok: true,
+  value: {
+    giftCard: {
+      id: 'gc-new',
+      code: 'FTGC-AAAA-BBBB-CCCC-DDDD',
+      codePrefix: 'FTGC-AAAA',
+      amountUnits: '500000000',
+      amountUsd: params.amountUsd,
+      status: 'active',
+      note: params.note ?? null,
+      createdAt: '2026-02-01T10:00:00.000Z',
+      redeemedAt: null,
+      voidedAt: null,
+    },
+  },
+})
+let deleteGiftCardHandler = async () => ({
+  ok: true,
+  value: { status: baseSnapshot() },
+})
+const copiedTexts = []
+Object.defineProperty(globalThis, 'navigator', {
+  value: { clipboard: { writeText: async (text) => { copiedTexts.push(text) } } },
+  configurable: true,
+})
 
 globalThis.window = {
   api: {
@@ -133,6 +159,18 @@ globalThis.window = {
     modelAuthSharingTransferToBalance: async (params) => {
       calls.push({ method: 'modelAuthSharingTransferToBalance', params })
       return transferHandler(params)
+    },
+    modelAuthSharingCreateGiftCard: async (params) => {
+      calls.push({ method: 'modelAuthSharingCreateGiftCard', params })
+      return createGiftCardHandler(params)
+    },
+    modelAuthSharingDeleteGiftCard: async (params) => {
+      calls.push({ method: 'modelAuthSharingDeleteGiftCard', params })
+      return deleteGiftCardHandler(params)
+    },
+    modelAuthFatiaoAiRedeemGiftCard: async (params) => {
+      calls.push({ method: 'modelAuthFatiaoAiRedeemGiftCard', params })
+      return { ok: true }
     },
     modelAuthOAuthOpenExternal: (url) => {
       calls.push({ method: 'modelAuthOAuthOpenExternal', url })
@@ -564,6 +602,340 @@ try {
     modalProps.every((k) => !k.startsWith('data-ft-sharing-limits'))
       && !texts(tree).join(' ').includes(t('en', 'oauth.sharing.limitsTitle')),
     JSON.stringify(modalProps.filter((k) => k.startsWith('data-ft-sharing-limits'))))
+
+  // ── Lane B2: gift cards tab (third tab) ────────────────────────────────
+  console.log('\n[12] gift cards — normalization + 3 tabs')
+  const giftSnapshotBase = baseSnapshot({
+    earnings: {
+      ...baseSnapshot().earnings,
+      availableUsd: '5.00000000',
+      availableUnits: '500000000',
+      minGiftCardUnits: '1000000',
+      minGiftCardUsd: '0.01000000',
+      maxActiveGiftCards: 50,
+      activeGiftCardCount: 2,
+    },
+    giftCards: [
+      {
+        id: 'gc-active',
+        code: 'FTGC-ACTIVE-CODE-0001',
+        codePrefix: 'FTGC-ACTI',
+        amountUnits: '200000000',
+        amountUsd: '2.00000000',
+        status: 'active',
+        note: 'for bob',
+        createdAt: '2026-02-01T10:00:00.000Z',
+        redeemedAt: null,
+        voidedAt: null,
+      },
+      {
+        id: 'gc-redeemed',
+        code: 'FTGC-SECRET-REDEEMED',
+        codePrefix: 'FTGC-REDE',
+        amountUnits: '100000000',
+        amountUsd: '1.00000000',
+        status: 'redeemed',
+        note: null,
+        createdAt: '2026-01-30T10:00:00.000Z',
+        redeemedAt: '2026-01-31T10:00:00.000Z',
+        voidedAt: null,
+      },
+      {
+        id: 'gc-voided',
+        code: 'FTGC-SECRET-VOIDED',
+        codePrefix: 'FTGC-VOID',
+        amountUnits: '300000000',
+        amountUsd: '3.00000000',
+        status: 'voided',
+        note: 'cancelled',
+        createdAt: '2026-01-29T10:00:00.000Z',
+        redeemedAt: null,
+        voidedAt: '2026-01-30T10:00:00.000Z',
+      },
+    ],
+  })
+  const giftNorm = normalizeSharingSnapshot({ ok: true, value: giftSnapshotBase })
+  const snakeGiftNorm = normalizeSharingSnapshot({
+    ok: true,
+    value: {
+      ...giftSnapshotBase,
+      giftCards: undefined,
+      earnings: {
+        ...giftSnapshotBase.earnings,
+        min_gift_card_units: '1000000',
+        min_gift_card_usd: '0.01000000',
+        max_active_gift_cards: 50,
+        active_gift_card_count: 2,
+      },
+      gift_cards: [
+        {
+          id: 'gc-snake',
+          code: 'FTGC-SNAKE-CODE',
+          code_prefix: 'FTGC-SNAK',
+          amount_units: '100000000',
+          amount_usd: '1.00000000',
+          status: 'redeemed',
+          created_at: '2026-01-30T10:00:00.000Z',
+          redeemed_at: '2026-01-31T10:00:00.000Z',
+          voided_at: null,
+        },
+      ],
+    },
+  })
+  check('normalize preserves gift card summary limits/count',
+    giftNorm?.earnings?.minGiftCardUnits === '1000000' &&
+      giftNorm?.earnings?.minGiftCardUsd === '0.01000000' &&
+      giftNorm?.earnings?.maxActiveGiftCards === 50 &&
+      giftNorm?.earnings?.activeGiftCardCount === 2 &&
+      snakeGiftNorm?.earnings?.minGiftCardUnits === '1000000' &&
+      snakeGiftNorm?.earnings?.maxActiveGiftCards === 50 &&
+      snakeGiftNorm?.earnings?.activeGiftCardCount === 2,
+    JSON.stringify({ gift: giftNorm?.earnings, snake: snakeGiftNorm?.earnings }))
+  check('normalize gift cards keeps active code, strips redeemed/voided code, normalizes snake_case',
+    giftNorm?.giftCards?.length === 3 &&
+      giftNorm.giftCards[0].status === 'active' &&
+      giftNorm.giftCards[0].code === 'FTGC-ACTIVE-CODE-0001' &&
+      giftNorm.giftCards[1].status === 'redeemed' &&
+      giftNorm.giftCards[1].code === null &&
+      giftNorm.giftCards[1].amountUnits === '100000000' &&
+      giftNorm.giftCards[1].amountUsd === '1.00000000' &&
+      giftNorm.giftCards[1].redeemedAt === '2026-01-31T10:00:00.000Z' &&
+      giftNorm.giftCards[2].status === 'voided' &&
+      giftNorm.giftCards[2].code === null &&
+      giftNorm.giftCards[2].voidedAt === '2026-01-30T10:00:00.000Z' &&
+      snakeGiftNorm?.giftCards?.length === 1 &&
+      snakeGiftNorm.giftCards[0].code === null &&
+      snakeGiftNorm.giftCards[0].codePrefix === 'FTGC-SNAK' &&
+      snakeGiftNorm.giftCards[0].amountUnits === '100000000' &&
+      snakeGiftNorm.giftCards[0].amountUsd === '1.00000000' &&
+      snakeGiftNorm.giftCards[0].createdAt === '2026-01-30T10:00:00.000Z' &&
+      snakeGiftNorm.giftCards[0].redeemedAt === '2026-01-31T10:00:00.000Z',
+    JSON.stringify({ gift: giftNorm?.giftCards, snake: snakeGiftNorm?.giftCards }))
+
+  currentSnapshot = giftSnapshotBase
+  statusUpdates = []; calls.length = 0; copiedTexts.length = 0
+  tree = await mount()
+  check('renders all three sharing tabs',
+    byProp(tree, 'data-ft-sharing-tab', 'withdraw').length === 1 &&
+      byProp(tree, 'data-ft-sharing-tab', 'transfer').length === 1 &&
+      byProp(tree, 'data-ft-sharing-tab', 'giftCards').length === 1)
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  check('giftCards pane renders hint and active count X / 50',
+    byProp(tree, 'data-ft-sharing-pane', 'giftCards').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-hint', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-active-count', '1').length === 1 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join('').includes('2 / 50'),
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0] ?? { children: [] })).join('')))
+
+  console.log('\n[13] gift cards — validation + max fill + create/copy')
+  check('gift card submit disabled initially', byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '0.005' } })
+  tree = render()
+  check('amount < $0.01 rejected and submit disabled',
+    byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 1 &&
+      texts(tree).join(' ').includes('$0.01') &&
+      byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '5.01' } })
+  tree = render()
+  check('amount > available rejected and submit disabled',
+    byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 1 &&
+      texts(tree).join(' ').includes('$5.00') &&
+      byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-giftcard-max', '1')[0].props.onClick()
+  tree = render()
+  check('gift card Max fills availableUnits as 5.00',
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value === '5.00',
+    String(byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value))
+  check('valid gift card amount enables submit', byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === false)
+  check('note input has maxLength 120', byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0]?.props.maxLength === 120)
+  byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0].props.onChange({ target: { value: 'for alice' } })
+  tree = render()
+  const snapshotAfterCreate = {
+    ...giftSnapshotBase,
+    earnings: { ...giftSnapshotBase.earnings, availableUsd: '0.00000000', availableUnits: '0', activeGiftCardCount: 3 },
+    giftCards: [
+      ...giftNorm.giftCards,
+      {
+        id: 'gc-new',
+        code: 'FTGC-AAAA-BBBB-CCCC-DDDD',
+        codePrefix: 'FTGC-AAAA',
+        amountUnits: '500000000',
+        amountUsd: '5.00000000',
+        status: 'active',
+        note: 'for alice',
+        createdAt: '2026-02-01T10:00:00.000Z',
+        redeemedAt: null,
+        voidedAt: null,
+      },
+    ],
+  }
+  createGiftCardHandler = async (params) => ({
+    ok: true,
+    value: {
+      giftCard: {
+        id: 'gc-new',
+        code: 'FTGC-AAAA-BBBB-CCCC-DDDD',
+        codePrefix: 'FTGC-AAAA',
+        amountUnits: '500000000',
+        amountUsd: '5.00000000',
+        status: 'active',
+        note: params.note ?? null,
+        createdAt: '2026-02-01T10:00:00.000Z',
+        redeemedAt: null,
+        voidedAt: null,
+      },
+      status: snapshotAfterCreate,
+    },
+  })
+  statusUpdates = []; calls.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterCreate }))
+  const createCall = calls.filter((c) => c.method === 'modelAuthSharingCreateGiftCard').at(-1)
+  check('create gift card calls API with exact amountUsd + note + idempotencyKey',
+    createCall?.params?.amountUsd === '5.00' &&
+      createCall?.params?.note === 'for alice' &&
+      typeof createCall?.params?.idempotencyKey === 'string' &&
+      createCall.params.idempotencyKey.startsWith('fatiao-sharing-giftcard-'),
+    JSON.stringify(createCall?.params))
+  check('created highlight shows full code and copy button',
+    byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 1 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-created-code', '1')[0])).join('') === 'FTGC-AAAA-BBBB-CCCC-DDDD' &&
+      byProp(tree, 'data-ft-sharing-giftcard-copy', 'created').length === 1,
+    texts(tree).join(' '))
+  check('gift card inputs reset after create', byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value === '' && byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0]?.props.value === '')
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-copy', 'created')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterCreate }))
+  check('created copy button writes full code to clipboard and shows copied indicator',
+    copiedTexts.includes('FTGC-AAAA-BBBB-CCCC-DDDD') &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-copy', 'created')[0])).join('') === t('en', 'oauth.sharing.giftCardCopied'),
+    JSON.stringify({ copiedTexts, label: texts(walk(byProp(tree, 'data-ft-sharing-giftcard-copy', 'created')[0] ?? { children: [] })).join('') }))
+
+  console.log('\n[14] gift cards — list rows, code privacy, inline delete confirmation')
+  const activeRow = byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active')[0]
+  const redeemedRow = byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-redeemed')[0]
+  const voidedRow = byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-voided')[0]
+  const newRow = byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-new')[0]
+  check('gift card list renders active/redeemed/voided/new rows',
+    byProp(tree, 'data-ft-sharing-giftcard-list', '1').length === 1 &&
+      !!activeRow && !!redeemedRow && !!voidedRow && !!newRow)
+  check('active row shows full code, copy button, delete button, amount/note/status/time',
+    !!activeRow &&
+      texts(walk(activeRow)).join(' ').includes('FTGC-ACTIVE-CODE-0001') &&
+      byProp(walk(activeRow), 'data-ft-sharing-giftcard-copy', 'gc-active').length === 1 &&
+      byProp(walk(activeRow), 'data-ft-sharing-giftcard-delete', 'gc-active').length === 1 &&
+      texts(walk(activeRow)).join(' ').includes('$2.00') &&
+      texts(walk(activeRow)).join(' ').includes('for bob') &&
+      texts(walk(activeRow)).join(' ').includes(t('en', 'oauth.sharing.giftCardStatusActive')),
+    JSON.stringify(activeRow ? texts(walk(activeRow)).join(' ') : null))
+  check('redeemed row shows codePrefix only, localized status, no full code/copy/delete',
+    !!redeemedRow &&
+      texts(walk(redeemedRow)).join(' ').includes('FTGC-REDE') &&
+      !texts(walk(redeemedRow)).join(' ').includes('FTGC-SECRET-REDEEMED') &&
+      texts(walk(redeemedRow)).join(' ').includes(t('en', 'oauth.sharing.giftCardStatusRedeemed')) &&
+      byProp(walk(redeemedRow), 'data-ft-sharing-giftcard-copy', 'gc-redeemed').length === 0 &&
+      byProp(walk(redeemedRow), 'data-ft-sharing-giftcard-delete', 'gc-redeemed').length === 0,
+    JSON.stringify(redeemedRow ? texts(walk(redeemedRow)).join(' ') : null))
+  check('voided row shows codePrefix only, localized status, no full code/copy/delete',
+    !!voidedRow &&
+      texts(walk(voidedRow)).join(' ').includes('FTGC-VOID') &&
+      !texts(walk(voidedRow)).join(' ').includes('FTGC-SECRET-VOIDED') &&
+      texts(walk(voidedRow)).join(' ').includes(t('en', 'oauth.sharing.giftCardStatusVoided')) &&
+      byProp(walk(voidedRow), 'data-ft-sharing-giftcard-copy', 'gc-voided').length === 0 &&
+      byProp(walk(voidedRow), 'data-ft-sharing-giftcard-delete', 'gc-voided').length === 0,
+    JSON.stringify(voidedRow ? texts(walk(voidedRow)).join(' ') : null))
+  // inline delete confirmation + cancel + confirm
+  byProp(walk(newRow), 'data-ft-sharing-giftcard-delete', 'gc-new')[0].props.onClick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterCreate }))
+  check('delete opens inline confirmation row with confirm/cancel buttons',
+    byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-new').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-new')[0]?.props.disabled === false &&
+      byProp(tree, 'data-ft-sharing-giftcard-delete-cancel', 'gc-new').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-delete-prompt', 'gc-new').length === 1,
+    texts(tree).join(' '))
+  byProp(tree, 'data-ft-sharing-giftcard-delete-cancel', 'gc-new')[0].props.onClick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterCreate }))
+  check('cancel closes inline delete confirmation without calling API',
+    byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-new').length === 0 &&
+      !calls.some((c) => c.method === 'modelAuthSharingDeleteGiftCard'),
+    JSON.stringify(calls.filter((c) => c.method === 'modelAuthSharingDeleteGiftCard')))
+  byProp(tree, 'data-ft-sharing-giftcard-delete', 'gc-new')[0].props.onClick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterCreate }))
+  const snapshotAfterDelete = {
+    ...giftSnapshotBase,
+    earnings: { ...giftSnapshotBase.earnings, availableUsd: '5.00000000', availableUnits: '500000000', activeGiftCardCount: 2 },
+  }
+  deleteGiftCardHandler = async () => ({ ok: true, value: { status: snapshotAfterDelete } })
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-new')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterDelete }))
+  const deleteCall = calls.filter((c) => c.method === 'modelAuthSharingDeleteGiftCard').at(-1)
+  check('confirm delete calls modelAuthSharingDeleteGiftCard with card id',
+    deleteCall?.params?.id === 'gc-new', JSON.stringify(deleteCall?.params))
+  check('delete clears created banner and shows localized refund success',
+    byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 0 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.giftCardDeleteSuccess')) &&
+      true)
+  // active count limit blocks submit
+  currentSnapshot = baseSnapshot({
+    earnings: { ...baseSnapshot().earnings, availableUsd: '5.00000000', availableUnits: '500000000', maxActiveGiftCards: 1, activeGiftCardCount: 1 },
+    giftCards: [{ id: 'gc-limit', code: 'FTGC-LIMIT', codePrefix: 'FTGC-LIMI', amountUnits: '100000000', amountUsd: '1.00000000', status: 'active', note: null, createdAt: '2026-02-01', redeemedAt: null, voidedAt: null }],
+  })
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-sharing-giftcard-max', '1')[0].props.onClick()
+  tree = render()
+  check('active count >= max disables create submit', byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true && byProp(tree, 'data-ft-sharing-giftcard-limit', '1').length === 1)
+  // active count falls back to 50 max when unset
+  currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, availableUsd: '5.00000000', availableUnits: '500000000' }, giftCards: [] })
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  check('active count falls back to max 50 when maxActiveGiftCards unset',
+    texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join('') === t('en', 'oauth.sharing.giftCardsActiveCount', { count: '0', max: '50' }),
+    texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join(''))
+
+  console.log('\n[15] gift card i18n — zh/en + 7 locale packs genuinely translated')
+  const giftSharingKeys = [
+    'tabGiftCards', 'giftCardsHint', 'giftCardsActiveCount', 'giftCardAmountLabel', 'giftCardNoteLabel',
+    'giftCardNotePlaceholder', 'giftCardSubmit', 'giftCardCreating', 'giftCardAmountTooSmall',
+    'giftCardAmountExceeds', 'giftCardCreatedTitle', 'giftCardCreatedHint', 'giftCardCopy', 'giftCardCopied',
+    'giftCardListTitle', 'giftCardListEmpty', 'giftCardStatusActive', 'giftCardStatusRedeemed',
+    'giftCardStatusVoided', 'giftCardDelete', 'giftCardDeleting', 'giftCardDeleteConfirmPrompt',
+    'giftCardDeleteConfirm', 'giftCardDeleteCancel', 'giftCardDeleteSuccess', 'giftCardDeleteFailed',
+    'giftCardCreateSuccess', 'giftCardLimitReached',
+  ].map((k) => `oauth.sharing.${k}`)
+  const tokensOf = (value) => JSON.stringify([...String(value).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+  const packPaths = Object.fromEntries(['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((loc) => [
+    loc,
+    join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json'),
+  ]))
+  for (const key of giftSharingKeys) {
+    const zhVal = t('zh', key)
+    const enVal = t('en', key)
+    check(`${key} exists in zh/en with distinct copy`, MESSAGE_KEYS.has(key) && !!zhVal && zhVal !== key && !!enVal && enVal !== key, JSON.stringify({ zhVal, enVal }))
+    for (const loc of Object.keys(packPaths)) {
+      const pack = JSON.parse(readFileSync(packPaths[loc], 'utf8'))[loc]
+      const value = pack[key]
+      check(`locale-${loc} translates ${key} (non-English, placeholders match zh)`,
+        typeof value === 'string' && value.length > 0 && value !== enVal && tokensOf(value) === tokensOf(zhVal),
+        JSON.stringify({ value, enVal, zhVal }))
+    }
+  }
+  const giftCss = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
+  const giftCssBlock = giftCss.slice(giftCss.indexOf('.ft-sharing-giftcard-count'), giftCss.indexOf('/* ── Blocking approval card'))
+  check('gift card sharing CSS uses tokens only (no box-shadow/hex/rgb/rgba)',
+    giftCssBlock.length > 0 &&
+      !/box-shadow\s*:/.test(giftCssBlock) &&
+      !/#[0-9a-fA-F]{3,6}\b/.test(giftCssBlock) &&
+      !/rgba?\(/.test(giftCssBlock) &&
+      !/border-radius\s*:\s*[^;]*\d+px/.test(giftCssBlock),
+    giftCssBlock.slice(0, 200))
 
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)

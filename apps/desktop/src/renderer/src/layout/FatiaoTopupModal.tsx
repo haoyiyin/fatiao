@@ -76,6 +76,32 @@ function readUsd(value: unknown): string | null {
   return Number.isFinite(n) ? formatUsdAmount(n) : null
 }
 
+function displayUsd(value: unknown, fallback = '$0.00'): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return formatUsdAmount(value)
+  const text = readText(value)
+  if (!text) return fallback
+  const n = Number(text.replace(/^\$/, ''))
+  if (Number.isFinite(n)) return formatUsdAmount(n)
+  return fallback
+}
+
+const GIFT_CARD_ERROR_CODES = [
+  'E_INVALID_GIFT_CARD_CODE',
+  'E_GIFT_CARD_NOT_FOUND',
+  'E_GIFT_CARD_VOIDED',
+  'E_GIFT_CARD_ALREADY_REDEEMED',
+  'E_ACCOUNT_SUSPENDED',
+  'E_RATE_LIMITED',
+] as const
+
+export function parseGiftCardErrorCode(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || !raw) return null
+  for (const code of GIFT_CARD_ERROR_CODES) {
+    if (raw.includes(code)) return code
+  }
+  return null
+}
+
 /** The host may wrap a status in `{ ok, value: {...} }` or send it bare. */
 function projectStatusEvent(raw: unknown): StatusEventView {
   const outer = asRecord(raw)
@@ -117,6 +143,9 @@ export function FatiaoTopupModal({
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null)
   const [creditedUsd, setCreditedUsd] = useState<string | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const [giftCardCode, setGiftCardCode] = useState('')
+  const [giftCardBusy, setGiftCardBusy] = useState(false)
+  const [giftCardStatus, setGiftCardStatus] = useState<{ kind: 'succeeded' | 'error'; text: string } | null>(null)
   // Late async answers must not overwrite a newer phase or a closed modal.
   const openRef = useRef(open)
   const phaseRef = useRef<SteamTopupPhase>(phase)
@@ -177,6 +206,12 @@ export function FatiaoTopupModal({
       openRef.current = false
     }
   }, [open, loadPacks])
+
+  useEffect(() => {
+    setGiftCardCode('')
+    setGiftCardBusy(false)
+    setGiftCardStatus(null)
+  }, [open])
 
   // Closing / unmounting while an order is still live must release the host's
   // 5-minute lockout. `succeeded` and `cancelled` are the only terminal states.
@@ -420,6 +455,72 @@ export function FatiaoTopupModal({
     onClose()
   }, [onClose])
 
+  const giftCardErrorMessage = useCallback(
+    (raw: unknown): string => {
+      const outer = asRecord(raw)
+      const inner = asRecord(outer?.value)
+      const codeText = readText(outer?.fatiaoCode) ?? readText(inner?.fatiaoCode)
+      const messageText =
+        readText(outer?.message) ?? readText(inner?.message) ?? readText(outer?.error) ?? readText(inner?.error)
+      const code = (codeText && (GIFT_CARD_ERROR_CODES as readonly string[]).includes(codeText) ? codeText : null)
+        ?? parseGiftCardErrorCode(codeText ?? '')
+        ?? parseGiftCardErrorCode(messageText ?? '')
+      if (code) return t(locale, `oauth.fatiao.topup.giftCard.error.${code}`)
+      return t(locale, 'oauth.fatiao.topup.giftCard.error.generic')
+    },
+    [locale],
+  )
+
+  const handleRedeemGiftCard = useCallback(async () => {
+    const code = giftCardCode.trim()
+    if (!code || giftCardBusy) return
+    setGiftCardBusy(true)
+    setGiftCardStatus(null)
+    const redeem = window.api?.modelAuthFatiaoAiRedeemGiftCard
+    if (typeof redeem !== 'function') {
+      if (openRef.current) {
+        setGiftCardBusy(false)
+        setGiftCardStatus({ kind: 'error', text: t(locale, 'oauth.fatiao.topup.giftCard.error.generic') })
+      }
+      return
+    }
+    try {
+      const raw = await redeem({ code })
+      if (!openRef.current) return
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        setGiftCardStatus({ kind: 'error', text: giftCardErrorMessage(raw) })
+        return
+      }
+      const value = asRecord(outer?.value) ?? asRecord(raw)
+      const redemption = asRecord(value?.redemption) ?? asRecord(value?.redemptionInfo)
+      const balance = asRecord(value?.balance) ?? asRecord(value?.wallet)
+      const amount = displayUsd(
+        redemption?.amountUsd ?? redemption?.amount_usd ?? value?.amountUsd ?? value?.amount_usd,
+      )
+      const newBalance = displayUsd(
+        balance?.availableUsd ?? balance?.available_usd ?? value?.balanceUsd ?? value?.balance_usd,
+        '-',
+      )
+      setGiftCardCode('')
+      setGiftCardStatus({
+        kind: 'succeeded',
+        text: t(locale, 'oauth.fatiao.topup.giftCard.succeeded', { amount, balance: newBalance }),
+      })
+      onCompleted()
+    } catch (error) {
+      if (!openRef.current) return
+      const message = error instanceof Error ? error.message : String(error)
+      const code = parseGiftCardErrorCode(message)
+      setGiftCardStatus({
+        kind: 'error',
+        text: code ? t(locale, `oauth.fatiao.topup.giftCard.error.${code}`) : t(locale, 'oauth.fatiao.topup.giftCard.error.generic'),
+      })
+    } finally {
+      if (openRef.current) setGiftCardBusy(false)
+    }
+  }, [giftCardBusy, giftCardCode, giftCardErrorMessage, locale, onCompleted])
+
   const balanceDisplay = balanceView
     ? formatUsdAmount(balanceView.availableUsd)
     : t(locale, 'oauth.quota.unavailable')
@@ -586,6 +687,47 @@ export function FatiaoTopupModal({
             )}
           </div>
         )}
+
+        <div className="ft-topup-giftcard" data-ft-topup-giftcard="1">
+          <div className="ft-topup-giftcard-title">{t(locale, 'oauth.fatiao.topup.giftCard.title')}</div>
+          <div className="ft-topup-giftcard-desc">{t(locale, 'oauth.fatiao.topup.giftCard.description')}</div>
+          <label className="ft-topup-giftcard-field">
+            <span>{t(locale, 'oauth.fatiao.topup.giftCard.codeLabel')}</span>
+            <span className="ft-topup-giftcard-row">
+              <input
+                type="text"
+                className="ft-topup-giftcard-input"
+                data-ft-topup-giftcard-code="1"
+                value={giftCardCode}
+                placeholder="FTGC-XXXX-XXXX-XXXX-XXXX"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setGiftCardCode(e.target.value)}
+              />
+              <button
+                type="button"
+                className="ft-oauth-btn ft-oauth-btn-primary"
+                data-ft-topup-giftcard-submit="1"
+                disabled={!giftCardCode.trim() || giftCardBusy}
+                onClick={() => { void handleRedeemGiftCard() }}
+              >
+                {giftCardBusy
+                  ? t(locale, 'oauth.fatiao.topup.giftCard.redeeming')
+                  : t(locale, 'oauth.fatiao.topup.giftCard.submit')}
+              </button>
+            </span>
+          </label>
+          {giftCardStatus && (
+            <div
+              className={`ft-topup-giftcard-status ft-topup-giftcard-status--${giftCardStatus.kind}`}
+              data-ft-topup-giftcard-status={giftCardStatus.kind}
+              role={giftCardStatus.kind === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+            >
+              {giftCardStatus.text}
+            </div>
+          )}
+        </div>
       </div>
     </Modal>
   )

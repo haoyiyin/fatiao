@@ -267,6 +267,13 @@ const MODELS = {
 const received = []
 let wsAuth = ''
 let payoutBody = null, transferBody = null, syncBodies = []
+let giftCardCreateBody = null
+let giftCardDeletePath = null
+let giftCardListCalls = 0
+let giftCardStatus = 'active'
+const giftCardId = '123e4567-e89b-12d3-a456-426614174000'
+const giftCardCode = 'FTGC-AAAA-BBBB-CCCC-DDDD'
+const giftCardItem = () => ({ id: giftCardId, code: giftCardStatus === 'active' ? giftCardCode : null, codePrefix: 'FTGC-AAAA', amountUnits: '1000000', amountUsd: '0.01000000', status: giftCardStatus, note: null, createdAt: '2026-01-01T00:00:00Z', redeemedAt: null, voidedAt: giftCardStatus === 'voided' ? '2026-01-02T00:00:00Z' : null })
 const statusUrls = []
 let payoutHistoryRequests = 0
 let failPayouts = false
@@ -282,7 +289,20 @@ const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (url.pathname === '/v2/provider/desktop/status') {
       statusUrls.push(req.url)
-      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true }, transfers: [] })
+      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true, minGiftCardUnits: '1000000', minGiftCardUsd: '0.01000000', maxActiveGiftCards: 50, activeGiftCardCount: giftCardStatus === 'active' ? 1 : 0 }, giftCards: [giftCardItem()], transfers: [] })
+    }
+    if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') {
+      giftCardListCalls++
+      return json({ giftCards: [giftCardItem()], activeCount: giftCardStatus === 'active' ? 1 : 0, maxActive: 50, minAmountUnits: '1000000', minAmountUsd: '0.01000000' })
+    }
+    if (url.pathname === '/v2/provider/gift-cards' && req.method === 'POST') {
+      giftCardCreateBody = JSON.parse(body)
+      return json({ giftCard: giftCardItem(), replayed: false, earnings: { settledUsd: '20', committedUsd: '0', availableUsd: '12.49', availableUnits: '1249000000' } }, 201)
+    }
+    if (url.pathname.startsWith('/v2/provider/gift-cards/') && req.method === 'DELETE') {
+      giftCardDeletePath = url.pathname
+      giftCardStatus = 'voided'
+      return json({ giftCard: giftCardItem(), refundedUnits: '1000000', refundedUsd: '0.01000000', replayed: false, earnings: { settledUsd: '20', committedUsd: '0', availableUsd: '12.5', availableUnits: '1250000000' } })
     }
     if (url.pathname === '/v2/provider/desktop/sync') {
       const parsed = JSON.parse(body || '{}')
@@ -395,6 +415,22 @@ const mgr = new SharingManager({
 try {
   const st0 = await mgr.getStatus()
   eq(st0.state, 'paused'); eq(st0.providers.length, 7)
+  ok(st0.giftCards?.[0]?.code === giftCardCode, 'active gift card code is preserved')
+  eq(st0.earnings?.minGiftCardUnits, '1000000')
+  eq(st0.earnings?.maxActiveGiftCards, 50)
+  eq(st0.earnings?.activeGiftCardCount, 1)
+  const listed = await mgr.listGiftCards()
+  eq(listed.activeCount, 1)
+  eq(listed.minAmountUnits, '1000000')
+  ok(giftCardListCalls >= 1)
+  const created = await mgr.createGiftCard({ amountUsd: '0.01', note: ' hello ', idempotencyKey: 'gift-idem' })
+  deep(giftCardCreateBody, { amountUnits: '1000000', idempotencyKey: 'gift-idem', note: 'hello' })
+  eq(created.giftCard.id, giftCardId)
+  await assert.rejects(() => mgr.createGiftCard({ amountUsd: '0.00999999' }), /Invalid gift card amount/)
+  const deleted = await mgr.deleteGiftCard({ id: giftCardId })
+  eq(giftCardDeletePath, `/v2/provider/gift-cards/${giftCardId}`)
+  eq(deleted.refundedUnits, '1000000')
+  ok(deleted.status.giftCards?.[0]?.code == null, 'voided card does not expose plaintext code')
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
   ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)

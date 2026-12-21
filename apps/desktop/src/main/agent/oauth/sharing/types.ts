@@ -70,6 +70,35 @@ export type FatiaoSharingProviderItem = {
   downgrade?: ChatgptDowngradeStatus
 }
 
+export type FatiaoSharingGiftCardStatus = 'active' | 'redeemed' | 'voided'
+
+export type FatiaoSharingGiftCardItem = {
+  id: string
+  code?: string | null
+  codePrefix: string
+  amountUnits: string
+  amountUsd: string
+  status: FatiaoSharingGiftCardStatus
+  note: string | null
+  createdAt: string
+  redeemedAt: string | null
+  voidedAt: string | null
+}
+
+export type FatiaoGiftCardRedeemResult = {
+  redemption: {
+    id: string
+    codePrefix: string
+    amountUnits: string
+    amountUsd: string
+    redeemedAt: string
+  }
+  balance: {
+    availableUnits: string
+    availableUsd: string
+  }
+}
+
 export type FatiaoSharingEarningsSummary = {
   settledUsd: string
   committedUsd: string
@@ -79,6 +108,10 @@ export type FatiaoSharingEarningsSummary = {
   minPayoutUsd: string
   bscPayoutsEnabled: boolean
   shareBps: number
+  minGiftCardUnits?: string
+  minGiftCardUsd?: string
+  maxActiveGiftCards?: number
+  activeGiftCardCount?: number
 }
 
 export type FatiaoSharingPayoutItem = {
@@ -111,6 +144,7 @@ export type FatiaoSharingStatusSnapshot = {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  giftCards?: FatiaoSharingGiftCardItem[]
   chatgptDowngrade?: ChatgptDowngradeStatus
   error?: string
 }

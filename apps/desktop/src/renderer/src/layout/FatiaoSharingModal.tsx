@@ -95,6 +95,55 @@ export function normalizeChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus 
   return out
 }
 
+function readOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
+
+function normalizeGiftCardStatus(value: unknown, redeemedAt: string | null, voidedAt: string | null): FatiaoSharingGiftCardStatus {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (text === 'active' || text === 'redeemed' || text === 'voided') return text
+  if (voidedAt) return 'voided'
+  if (redeemedAt) return 'redeemed'
+  return 'active'
+}
+
+export function normalizeGiftCardItem(raw: unknown): FatiaoSharingGiftCardItem | null {
+  const rec = asRecord(raw)
+  if (!rec) return null
+  const id = readText(rec.id)
+  if (!id) return null
+  const createdAt = readText(rec.createdAt ?? rec.created_at) ?? ''
+  const redeemedAt = readText(rec.redeemedAt ?? rec.redeemed_at)
+  const voidedAt = readText(rec.voidedAt ?? rec.voided_at)
+  const status = normalizeGiftCardStatus(rec.status, redeemedAt, voidedAt)
+  const code = status === 'active' ? readText(rec.code) : null
+  return {
+    id,
+    code,
+    codePrefix: readText(rec.codePrefix ?? rec.code_prefix) ?? '',
+    amountUnits: readText(rec.amountUnits ?? rec.amount_units) ?? '',
+    amountUsd: usdText(rec.amountUsd ?? rec.amount_usd),
+    status,
+    note: readText(rec.note),
+    createdAt,
+    redeemedAt,
+    voidedAt,
+  }
+}
+
+function normalizeGiftCards(raw: unknown): FatiaoSharingGiftCardItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry) => {
+    const item = normalizeGiftCardItem(entry)
+    return item ? [item] : []
+  })
+}
+
 /**
  * The host may wrap a snapshot in `{ ok, value: { status, ... } }` (action
  * responses), `{ ok, value }` / `{ ok, status }`, or send it bare. Requiring
@@ -155,6 +204,16 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
         shareBps: readNumber(earningsRaw.shareBps),
       }
     : null
+  if (earnings && earningsRaw) {
+    const minGiftCardUnits = readText(earningsRaw.minGiftCardUnits ?? earningsRaw.min_gift_card_units)
+    if (minGiftCardUnits) earnings.minGiftCardUnits = minGiftCardUnits
+    const minGiftCardUsdRaw = earningsRaw.minGiftCardUsd ?? earningsRaw.min_gift_card_usd
+    if (readText(minGiftCardUsdRaw) !== null) earnings.minGiftCardUsd = usdText(minGiftCardUsdRaw)
+    const maxActiveGiftCards = readOptionalNumber(earningsRaw.maxActiveGiftCards ?? earningsRaw.max_active_gift_cards)
+    if (maxActiveGiftCards !== undefined) earnings.maxActiveGiftCards = maxActiveGiftCards
+    const activeGiftCardCount = readOptionalNumber(earningsRaw.activeGiftCardCount ?? earningsRaw.active_gift_card_count)
+    if (activeGiftCardCount !== undefined) earnings.activeGiftCardCount = activeGiftCardCount
+  }
 
   const payoutsRaw = Array.isArray(inner.payouts) ? inner.payouts : []
   const transfersRaw = Array.isArray(inner.transfers) ? inner.transfers : []
@@ -196,8 +255,49 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     }),
     error: readText(inner.error) ?? readText(outer.error) ?? undefined,
   }
+  const giftCardsRaw = inner.giftCards ?? inner.gift_cards ?? outer.giftCards ?? outer.gift_cards
+  if (Array.isArray(giftCardsRaw)) snapshot.giftCards = normalizeGiftCards(giftCardsRaw)
   if (chatgptDowngrade) snapshot.chatgptDowngrade = chatgptDowngrade
   return snapshot
+}
+
+function extractCreatedGiftCard(raw: unknown): FatiaoSharingGiftCardItem | null {
+  const outer = asRecord(raw)
+  const value = asRecord(outer?.value) ?? outer
+  const candidates: unknown[] = [
+    value?.giftCard,
+    value?.gift_card,
+    value?.item,
+    outer?.giftCard,
+    outer?.gift_card,
+    value,
+  ]
+  for (const candidate of candidates) {
+    const item = normalizeGiftCardItem(candidate)
+    if (item && item.status === 'active' && item.code) return item
+  }
+  const snapshot = normalizeSharingSnapshot(raw)
+  const cards = snapshot?.giftCards ?? []
+  for (let i = cards.length - 1; i >= 0; i--) {
+    const item = cards[i]
+    if (item.status === 'active' && item.code) return item
+  }
+  return null
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    const clipboard = (globalThis as {
+      navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } }
+    }).navigator?.clipboard
+    if (typeof clipboard?.writeText === 'function') {
+      await clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    /* clipboard unavailable or denied */
+  }
+  return false
 }
 
 /** Two-state derivation shared with the section's provider rows. */
@@ -268,8 +368,8 @@ function formatUsdText(value: string): string {
   return units === null ? '$0.00' : formatUsdFromUnits(units)
 }
 
-function historyAmountText(amountUsd: string, amountUnits = ''): string {
-  const parsed = parseUsdToUnits(amountUsd)
+function historyAmountText(amountUsd: string | null | undefined, amountUnits = ''): string {
+  const parsed = typeof amountUsd === 'string' ? parseUsdToUnits(amountUsd) : null
   if (parsed !== null) return formatUsdFromUnits(parsed)
   const units = parseUnitsString(amountUnits)
   return units === null ? '$0.00' : formatUsdFromUnits(units)
@@ -300,7 +400,7 @@ function makeIdempotencyKey(prefix: string): string {
   return `${prefix}-${suffix}`
 }
 
-type SharingTab = 'withdraw' | 'transfer'
+type SharingTab = 'withdraw' | 'transfer' | 'giftCards'
 
 export function FatiaoSharingModal({
   open,
@@ -318,6 +418,13 @@ export function FatiaoSharingModal({
   const [busy, setBusy] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [successText, setSuccessText] = useState<string | null>(null)
+  const [giftCardAmount, setGiftCardAmount] = useState('')
+  const [giftCardNote, setGiftCardNote] = useState('')
+  const [giftCardBusy, setGiftCardBusy] = useState(false)
+  const [createdCard, setCreatedCard] = useState<FatiaoSharingGiftCardItem | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingGiftCardId, setDeletingGiftCardId] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const openRef = useRef(open)
   openRef.current = open
 
@@ -331,6 +438,13 @@ export function FatiaoSharingModal({
     setBusy(false)
     setErrorText(null)
     setSuccessText(null)
+    setGiftCardAmount('')
+    setGiftCardNote('')
+    setGiftCardBusy(false)
+    setCreatedCard(null)
+    setConfirmDeleteId(null)
+    setDeletingGiftCardId(null)
+    setCopiedId(null)
   }, [open])
 
   const earnings = status?.earnings ?? null
@@ -371,6 +485,36 @@ export function FatiaoSharingModal({
 
   const withdrawReady = bscEnabled && addressValid && withdrawUnits !== null && withdrawUnits > 0n && !withdrawAmountError
   const transferReady = transferConfirmed && transferUnits !== null && transferUnits > 0n && !transferAmountError
+
+  const giftCards = status?.giftCards ?? []
+  const activeGiftCardCount =
+    earnings?.activeGiftCardCount ?? giftCards.filter((card) => card.status === 'active').length
+  const maxActiveGiftCards = earnings?.maxActiveGiftCards ?? 50
+  const minGiftCardUnits = (() => {
+    const configured =
+      parseUnitsString(earnings?.minGiftCardUnits) ??
+      parseUsdToUnits(earnings?.minGiftCardUsd ?? '')
+    return configured !== null && configured > 1_000_000n ? configured : 1_000_000n
+  })()
+  const giftCardAmountUnits = parseUsdToUnits(giftCardAmount)
+  const giftCardLimitReached = activeGiftCardCount >= maxActiveGiftCards
+  const giftCardAmountError = ((): string | null => {
+    if (giftCardBusy) return null
+    if (!giftCardAmount.trim()) return null
+    if (giftCardAmountUnits === null || giftCardAmountUnits <= 0n || giftCardAmountUnits < minGiftCardUnits) {
+      return t(locale, 'oauth.sharing.giftCardAmountTooSmall', { amount: formatUsdFromUnits(minGiftCardUnits) })
+    }
+    if (giftCardAmountUnits > availableUnits) {
+      return t(locale, 'oauth.sharing.giftCardAmountExceeds', { amount: formatUsdFromUnits(availableUnits) })
+    }
+    return null
+  })()
+  const giftCardReady =
+    giftCardAmountUnits !== null &&
+    giftCardAmountUnits >= minGiftCardUnits &&
+    giftCardAmountUnits <= availableUnits &&
+    !giftCardAmountError &&
+    !giftCardLimitReached
 
   const refreshStatus = useCallback(async (): Promise<FatiaoSharingStatusSnapshot | null> => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
@@ -468,6 +612,80 @@ export function FatiaoSharingModal({
     }
   }
 
+  const handleCreateGiftCard = async () => {
+    if (!giftCardReady || giftCardBusy) return
+    if (typeof window.api.modelAuthSharingCreateGiftCard !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+      return
+    }
+    setGiftCardBusy(true)
+    setErrorText(null)
+    setSuccessText(null)
+    setCopiedId(null)
+    try {
+      const note = giftCardNote.trim()
+      const raw = await window.api.modelAuthSharingCreateGiftCard({
+        amountUsd: giftCardAmount.trim().replace(/^\$/, ''),
+        note,
+        idempotencyKey: makeIdempotencyKey('fatiao-sharing-giftcard'),
+      })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        if (openRef.current) setErrorText(resultError(raw))
+        return
+      }
+      const created = extractCreatedGiftCard(raw)
+      await applyResult(raw)
+      if (openRef.current) {
+        if (created) setCreatedCard(created)
+        setGiftCardAmount('')
+        setGiftCardNote('')
+        setSuccessText(t(locale, 'oauth.sharing.giftCardCreateSuccess'))
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+    } finally {
+      if (openRef.current) setGiftCardBusy(false)
+    }
+  }
+
+  const handleDeleteGiftCard = async (card: FatiaoSharingGiftCardItem) => {
+    if (deletingGiftCardId) return
+    if (typeof window.api.modelAuthSharingDeleteGiftCard !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.giftCardDeleteFailed'))
+      return
+    }
+    setDeletingGiftCardId(card.id)
+    setErrorText(null)
+    setSuccessText(null)
+    try {
+      const raw = await window.api.modelAuthSharingDeleteGiftCard({ id: card.id })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        if (openRef.current) setErrorText(resultError(raw))
+        return
+      }
+      await applyResult(raw)
+      if (openRef.current) {
+        setCreatedCard((prev) => (prev && prev.id === card.id ? null : prev))
+        if (createdCard?.id === card.id) setCreatedCard(null)
+        setConfirmDeleteId(null)
+        setSuccessText(t(locale, 'oauth.sharing.giftCardDeleteSuccess'))
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.giftCardDeleteFailed'))
+    } finally {
+      if (openRef.current) setDeletingGiftCardId(null)
+    }
+  }
+
+  const handleCopy = async (id: string, code: string | null | undefined) => {
+    if (!code) return
+    if (await copyTextToClipboard(code)) {
+      if (openRef.current) setCopiedId(id)
+    }
+  }
+
   if (!open) return null
 
   const payouts = status?.payouts ?? []
@@ -536,6 +754,16 @@ export function FatiaoSharingModal({
             onClick={() => { setTab('transfer'); setErrorText(null); setSuccessText(null) }}
           >
             {t(locale, 'oauth.sharing.tabTransfer')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'giftCards'}
+            className={`ft-sharing-tab${tab === 'giftCards' ? ' ft-sharing-tab--active' : ''}`}
+            data-ft-sharing-tab="giftCards"
+            onClick={() => { setTab('giftCards'); setErrorText(null); setSuccessText(null); setConfirmDeleteId(null) }}
+          >
+            {t(locale, 'oauth.sharing.tabGiftCards')}
           </button>
         </div>
 
@@ -609,7 +837,7 @@ export function FatiaoSharingModal({
               ))}
             </div>
           </div>
-        ) : (
+        ) : tab === 'transfer' ? (
           <div className="ft-sharing-pane" data-ft-sharing-pane="transfer">
             <div className="ft-sharing-warning" role="alert" data-ft-sharing-transfer-warning="1">
               {t(locale, 'oauth.sharing.transferWarning')}
@@ -665,6 +893,182 @@ export function FatiaoSharingModal({
                   <span title={transfer.createdAt}>{formatHistoryTimestamp(transfer.createdAt, locale)}</span>
                 </div>
               ))}
+            </div>
+          </div>
+        ) : (
+          <div className="ft-sharing-pane" data-ft-sharing-pane="giftCards">
+            <div className="ft-sharing-hint" data-ft-sharing-giftcard-hint="1">
+              {t(locale, 'oauth.sharing.giftCardsHint')}
+            </div>
+            <div className="ft-sharing-giftcard-count" data-ft-sharing-giftcard-active-count="1">
+              {t(locale, 'oauth.sharing.giftCardsActiveCount', {
+                count: String(activeGiftCardCount),
+                max: String(maxActiveGiftCards),
+              })}
+            </div>
+            <label className="ft-sharing-field">
+              <span>{t(locale, 'oauth.sharing.giftCardAmountLabel')}</span>
+              <span className="ft-sharing-amount-row">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className="ft-sharing-input"
+                  data-ft-sharing-giftcard-amount="1"
+                  value={giftCardAmount}
+                  placeholder={t(locale, 'oauth.sharing.amountPlaceholder')}
+                  onChange={(e) => setGiftCardAmount(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="ft-oauth-btn ft-oauth-btn-ghost"
+                  data-ft-sharing-giftcard-max="1"
+                  onClick={() => setGiftCardAmount(unitsToInputUsd(availableUnits))}
+                >
+                  {t(locale, 'oauth.sharing.maxAmount')}
+                </button>
+              </span>
+            </label>
+            {giftCardAmountError && (
+              <div className="ft-sharing-field-error" data-ft-sharing-giftcard-amount-error="1">
+                {giftCardAmountError}
+              </div>
+            )}
+            <label className="ft-sharing-field">
+              <span>{t(locale, 'oauth.sharing.giftCardNoteLabel')}</span>
+              <input
+                type="text"
+                className="ft-sharing-input"
+                data-ft-sharing-giftcard-note="1"
+                maxLength={120}
+                value={giftCardNote}
+                placeholder={t(locale, 'oauth.sharing.giftCardNotePlaceholder')}
+                onChange={(e) => setGiftCardNote(e.target.value)}
+              />
+            </label>
+            {giftCardLimitReached && (
+              <div className="ft-sharing-field-error" data-ft-sharing-giftcard-limit="1">
+                {t(locale, 'oauth.sharing.giftCardLimitReached', { max: String(maxActiveGiftCards) })}
+              </div>
+            )}
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
+              data-ft-sharing-giftcard-submit="1"
+              disabled={!giftCardReady || giftCardBusy}
+              onClick={() => { void handleCreateGiftCard() }}
+            >
+              {giftCardBusy ? t(locale, 'oauth.sharing.giftCardCreating') : t(locale, 'oauth.sharing.giftCardSubmit')}
+            </button>
+
+            {createdCard && createdCard.code && (
+              <div className="ft-sharing-giftcard-created" data-ft-sharing-giftcard-created="1">
+                <div className="ft-sharing-giftcard-created-title">
+                  {t(locale, 'oauth.sharing.giftCardCreatedTitle')}
+                </div>
+                <div className="ft-sharing-giftcard-created-hint">
+                  {t(locale, 'oauth.sharing.giftCardCreatedHint')}
+                </div>
+                <div className="ft-sharing-giftcard-created-row">
+                  <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-created-code="1">
+                    {createdCard.code}
+                  </code>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-copy="created"
+                    onClick={() => { void handleCopy('created', createdCard.code) }}
+                  >
+                    {copiedId === 'created'
+                      ? t(locale, 'oauth.sharing.giftCardCopied')
+                      : t(locale, 'oauth.sharing.giftCardCopy')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="ft-sharing-history" data-ft-sharing-giftcard-list="1">
+              <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.giftCardListTitle')}</div>
+              {giftCards.length === 0 ? (
+                <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.giftCardListEmpty')}</div>
+              ) : giftCards.map((card) => {
+                const statusKey =
+                  card.status === 'redeemed'
+                    ? 'oauth.sharing.giftCardStatusRedeemed'
+                    : card.status === 'voided'
+                      ? 'oauth.sharing.giftCardStatusVoided'
+                      : 'oauth.sharing.giftCardStatusActive'
+                const showFullCode = card.status === 'active' && !!card.code
+                const confirming = confirmDeleteId === card.id
+                return (
+                  <div key={card.id} className="ft-sharing-giftcard-row" data-ft-sharing-giftcard-row={card.id}>
+                    <div className="ft-sharing-giftcard-row-main">
+                      <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-code={card.id}>
+                        {showFullCode ? card.code : card.codePrefix}
+                      </code>
+                      <span className="ft-sharing-giftcard-amount">
+                        {historyAmountText(card.amountUsd, card.amountUnits)}
+                      </span>
+                      <span className="ft-sharing-giftcard-status" data-ft-sharing-giftcard-status={card.status}>
+                        {t(locale, statusKey)}
+                      </span>
+                    </div>
+                    {card.note && <div className="ft-sharing-giftcard-note">{card.note}</div>}
+                    <div className="ft-sharing-giftcard-row-meta">
+                      <span title={card.createdAt}>{formatHistoryTimestamp(card.createdAt, locale)}</span>
+                      {showFullCode && (
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-giftcard-copy={card.id}
+                          onClick={() => { void handleCopy(card.id, card.code) }}
+                        >
+                          {copiedId === card.id
+                            ? t(locale, 'oauth.sharing.giftCardCopied')
+                            : t(locale, 'oauth.sharing.giftCardCopy')}
+                        </button>
+                      )}
+                      {card.status === 'active' && !confirming && (
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-giftcard-delete={card.id}
+                          onClick={() => setConfirmDeleteId(card.id)}
+                        >
+                          {t(locale, 'oauth.sharing.giftCardDelete')}
+                        </button>
+                      )}
+                    </div>
+                    {card.status === 'active' && confirming && (
+                      <div className="ft-sharing-giftcard-confirm">
+                        <span data-ft-sharing-giftcard-delete-prompt={card.id}>
+                          {t(locale, 'oauth.sharing.giftCardDeleteConfirmPrompt', {
+                            amount: historyAmountText(card.amountUsd, card.amountUnits),
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-primary"
+                          data-ft-sharing-giftcard-delete-confirm={card.id}
+                          disabled={deletingGiftCardId === card.id}
+                          onClick={() => { void handleDeleteGiftCard(card) }}
+                        >
+                          {deletingGiftCardId === card.id
+                            ? t(locale, 'oauth.sharing.giftCardDeleting')
+                            : t(locale, 'oauth.sharing.giftCardDeleteConfirm')}
+                        </button>
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-giftcard-delete-cancel={card.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          {t(locale, 'oauth.sharing.giftCardDeleteCancel')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}
