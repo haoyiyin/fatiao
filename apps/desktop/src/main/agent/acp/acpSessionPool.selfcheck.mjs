@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createAcpSessionPool, extractFatiaoSessionKey } from './acpSessionPool.ts';
-import { buildIsolatedAcpEnv } from './acpClient.ts';
+import { AcpStdioClient, buildIsolatedAcpEnv } from './acpClient.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -211,6 +211,16 @@ async function respondTurn(id, promptText, seq) {
   const tag = tokenMatch ? tokenMatch[1] : 'X';
   const pidTag = 'pid' + process.pid;
   const replyFor = (n) => 'reply-' + tag + '-' + n + '-' + pidTag + '-seq' + seq;
+
+  if (promptText.includes('Reply HI')) {
+    update('agent_thought_chunk', 'thinking ' + pidTag);
+    update('agent_message_chunk', 'HI');
+    respond(id, {
+      stopReason: 'end_turn',
+      _meta: { usage: { inputTokens: 11642, outputTokens: 524 } }
+    });
+    return;
+  }
 
   if (promptText.includes('MCP_TOOL_MARK')) {
     update('agent_thought_chunk', 'thinking ' + pidTag);
@@ -1040,6 +1050,180 @@ async function testSharingSessionIdCollisionIsolation() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 14. agy >= 1.6.1 wrapped call_mcp_tool permission gate
+// ---------------------------------------------------------------------------
+async function testWrappedMcpPermission() {
+  section('14. agy 1.6.1 wrapped call_mcp_tool permission gate');
+  const client = new AcpStdioClient(process.execPath, HERE, {
+    argsOverride: ['-e', ''],
+    env: { PATH: process.env.PATH ?? '' }
+  });
+  const options = [
+    { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+    { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+  ];
+  const ask = (toolCall) => client.permissionResponse({ toolCall, options });
+  const isAllowed = (r) =>
+    r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'allow_once';
+  const isDenied = (r) =>
+    (r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'reject_once') ||
+    r?.outcome?.outcome === 'cancelled';
+  try {
+    const wrapped = (args, rawInput, extra = {}) => ({
+      name: 'call_mcp_tool',
+      kind: 'execute',
+      title: 'MCP Tool fatiao_client_tools__ping',
+      args,
+      ...(rawInput !== undefined ? { rawInput } : {}),
+      ...extra
+    });
+    const okPayload = {
+      ServerName: 'fatiao_client_tools',
+      ToolName: 'fatiao_client_tools__ping'
+    };
+    check(
+      'wrapped call_mcp_tool allowed for our server/tool',
+      isAllowed(ask(wrapped(okPayload, okPayload)))
+    );
+    check(
+      'wrapped call_mcp_tool denied for other server',
+      isDenied(
+        ask(
+          wrapped({
+            ServerName: 'other_server',
+            ToolName: 'fatiao_client_tools__ping'
+          })
+        )
+      )
+    );
+    check(
+      'wrapped call_mcp_tool denied for non-prefixed tool',
+      isDenied(
+        ask(
+          wrapped({
+            ServerName: 'fatiao_client_tools',
+            ToolName: 'other__tool'
+          })
+        )
+      )
+    );
+    check(
+      'wrapped call_mcp_tool denied when rawInput points to other server',
+      isDenied(
+        ask(
+          wrapped(okPayload, {
+            ServerName: 'other_server',
+            ToolName: 'fatiao_client_tools__ping'
+          })
+        )
+      )
+    );
+    check(
+      'non-MCP run_command with MCP-looking title/args denied',
+      isDenied(
+        ask({
+          name: 'run_command',
+          kind: 'execute',
+          title: 'MCP Tool fatiao_client_tools__ping',
+          args: okPayload
+        })
+      )
+    );
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 15. Sharing-mode usage normalization + local preservation
+// ---------------------------------------------------------------------------
+async function testSharingUsageNormalization() {
+  section('15. Sharing-mode usage normalization + local preservation');
+  const env = await makeEnv('sharing-usage', 4, { maxSharingProcesses: 2 });
+  try {
+    const sharingHeaders = { 'x-fatiao-sharing': '1' };
+    const shortMessages = [{ role: 'user', content: 'Reply HI' }];
+
+    const nonStream = await callPool(env.pool, {
+      headers: sharingHeaders,
+      messages: shortMessages,
+      stream: false,
+      extra: { max_tokens: 128 }
+    });
+    check('sharing non-stream status 200', nonStream.status === 200, String(nonStream.status));
+    const nonStreamJson = await nonStream.json();
+    const nu = nonStreamJson.usage ?? {};
+    check(
+      'sharing non-stream prompt_tokens bounded to caller estimate (not 11642)',
+      nu.prompt_tokens > 0 && nu.prompt_tokens <= 30 && nu.prompt_tokens !== 11642,
+      JSON.stringify(nu)
+    );
+    check(
+      'sharing non-stream completion_tokens clamped to max_tokens 128 (not 524)',
+      nu.completion_tokens > 0 && nu.completion_tokens <= 128 && nu.completion_tokens !== 524,
+      JSON.stringify(nu)
+    );
+
+    const streamed = await streamText(env.pool, {
+      headers: sharingHeaders,
+      messages: shortMessages,
+      extra: { max_tokens: 128, stream_options: { include_usage: true } }
+    });
+    const usageChunk = streamed.chunks.find((c) => c && c.usage);
+    const su = usageChunk?.usage ?? {};
+    check(
+      'sharing stream prompt_tokens bounded to caller estimate (not 11642)',
+      su.prompt_tokens > 0 && su.prompt_tokens <= 30 && su.prompt_tokens !== 11642,
+      JSON.stringify(usageChunk)
+    );
+    check(
+      'sharing stream completion_tokens clamped to max_tokens 128 (not 524)',
+      su.completion_tokens > 0 && su.completion_tokens <= 128 && su.completion_tokens !== 524,
+      JSON.stringify(usageChunk)
+    );
+
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const cancelled = await callPool(env.pool, {
+      headers: sharingHeaders,
+      messages: [{ role: 'user', content: 'MCP_TOOL_MARK what is the weather in Paris?' }],
+      tools,
+      stream: false
+    });
+    check('sharing cancelled tool-call status 200', cancelled.status === 200, String(cancelled.status));
+    const cancelledJson = await cancelled.json();
+    const cu = cancelledJson.usage ?? {};
+    check(
+      'sharing cancelled tool-call reports valid non-zero usage',
+      cu.prompt_tokens > 0 && cu.completion_tokens > 0,
+      JSON.stringify(cu)
+    );
+
+    const localRes = await callPool(env.pool, {
+      sessionId: 'local-usage-verbatim',
+      messages: [{ role: 'user', content: 'TOKEN:A local usage' }],
+      stream: false
+    });
+    check('local status 200', localRes.status === 200, String(localRes.status));
+    const localJson = await localRes.json();
+    const lu = localJson.usage ?? {};
+    check(
+      'local usage preserved verbatim (prompt 11, completion 7, total 18)',
+      lu.prompt_tokens === 11 && lu.completion_tokens === 7 && lu.total_tokens === 18,
+      JSON.stringify(lu)
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -1054,6 +1238,8 @@ async function main() {
   await testSharingLocalFirstAndAntiEviction();
   await testSharingCapExhaustionAndLocalAdmission();
   await testSharingSessionIdCollisionIsolation();
+  await testWrappedMcpPermission();
+  await testSharingUsageNormalization();
 }
 
 main()

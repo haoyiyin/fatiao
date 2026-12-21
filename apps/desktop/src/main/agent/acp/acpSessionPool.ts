@@ -235,6 +235,86 @@ function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+type TurnOutcome = {
+  reasoning: string;
+  content: string;
+  toolCalls: CapturedToolCall[];
+  usage: Record<string, number> | null;
+  cancelled: boolean;
+  error?: Error;
+};
+
+/**
+ * Conservative UTF-8 caller-token estimate. ASCII counts at 1/4 token
+ * (ceiled) and non-ASCII code points at 1 token each, so it is mathematically
+ * guaranteed <= Buffer.byteLength(text, 'utf8') and can never exceed
+ * FatiaoAI's byte-based `inputBound`.
+ */
+export function estimateCallerTokens(text: string): number {
+  let asciiCount = 0;
+  let nonAsciiCount = 0;
+  for (const ch of text) {
+    if (ch.codePointAt(0)! <= 0x7f) asciiCount += 1;
+    else nonAsciiCount += 1;
+  }
+  return text.length === 0 ? 0 : Math.max(1, Math.ceil(asciiCount / 4) + nonAsciiCount);
+}
+
+/**
+ * Normalize ACP usage for sharing-mode requests only. Antigravity reports its
+ * hidden ~11.5k agent scaffolding as input tokens and may report raw hidden
+ * output tokens; both are bounded by what the caller actually sent/received
+ * (and the requested max_tokens cap) so sharing fairness/quota checks stay
+ * caller-based and cancelled turns still report non-zero usage.
+ */
+function normalizeSharingUsage(args: {
+  promptText: string;
+  tools?: OpenAIToolDef[];
+  body?: any;
+  outcome: TurnOutcome;
+}): Record<string, number> | null {
+  const { promptText, tools, body, outcome } = args;
+  const hasRealOutput =
+    Boolean(outcome.content) ||
+    Boolean(outcome.reasoning) ||
+    outcome.toolCalls.length > 0 ||
+    outcome.usage !== null;
+  if (!hasRealOutput) return null;
+
+  const callerInputText =
+    promptText + (tools && tools.length > 0 ? `\n${JSON.stringify(tools)}` : '');
+  const estInput = Math.max(1, estimateCallerTokens(callerInputText));
+
+  const deliveredOutputText =
+    outcome.reasoning +
+    outcome.content +
+    (outcome.toolCalls.length > 0 ? JSON.stringify(outcome.toolCalls) : '');
+  const estOutput =
+    deliveredOutputText.length > 0 ? estimateCallerTokens(deliveredOutputText) : 0;
+
+  const rawMaxTokens = num(body?.max_completion_tokens) ?? num(body?.max_tokens);
+  const maxOutputCap =
+    rawMaxTokens !== undefined && rawMaxTokens > 0 ? Math.floor(rawMaxTokens) : undefined;
+
+  const promptTokens =
+    outcome.usage && outcome.usage.prompt_tokens > 0
+      ? Math.min(outcome.usage.prompt_tokens, estInput)
+      : estInput;
+
+  let rawOut =
+    (outcome.usage?.completion_tokens ?? 0) > 0
+      ? outcome.usage!.completion_tokens
+      : estOutput;
+  if (maxOutputCap !== undefined) rawOut = Math.min(rawOut, maxOutputCap);
+  const completionTokens = Math.max(rawOut, deliveredOutputText.length > 0 ? 1 : 0);
+
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens
+  };
+}
+
 export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const {
     dataRoot,
@@ -508,15 +588,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
   };
 
-  type TurnOutcome = {
-    reasoning: string;
-    content: string;
-    toolCalls: CapturedToolCall[];
-    usage: Record<string, number> | null;
-    cancelled: boolean;
-    error?: Error;
-  };
-
   const runTurn = async (
     entry: PoolEntry,
     args: {
@@ -582,7 +653,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             ? update.sessionUpdate
             : '';
       const text = textFromChunk(params);
-      if (updateType === 'agent_thought_chunk' || updateType === 'agent_thought') {
+      if (updateType === 'usage_update') {
+        const u = usageFromPromptResult(update) ?? usageFromPromptResult(params);
+        if (u) outcome.usage = u;
+      } else if (updateType === 'agent_thought_chunk' || updateType === 'agent_thought') {
         outcome.reasoning += text;
         if (text) args.onReasoning?.(text);
       } else if (
@@ -608,7 +682,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     );
     promptPromise.then(
       (result: any) => {
-        outcome.usage = usageFromPromptResult(result);
+        const u = usageFromPromptResult(result);
+        if (u) outcome.usage = u;
         finish();
       },
       (error: unknown) => {
@@ -748,7 +823,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
           if (outcome.error) return promptErrorResponse(outcome.error);
           if (!outcome.cancelled) entry.sentMessageDigests = digests;
-          return respond(outcome, model, wantsStream, includeUsage);
+          const usage = isSharing
+            ? normalizeSharingUsage({ promptText, tools, body, outcome })
+            : outcome.usage;
+          return respond(outcome, model, wantsStream, includeUsage, usage);
         }
 
         entry.bridge.setTools(tools ?? []);
@@ -766,7 +844,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
         if (outcome.error) return promptErrorResponse(outcome.error);
         if (!outcome.cancelled) entry.sentMessageDigests = digests;
-        return respond(outcome, model, wantsStream, includeUsage);
+        const usage = isSharing
+          ? normalizeSharingUsage({ promptText, tools, body, outcome })
+          : outcome.usage;
+        return respond(outcome, model, wantsStream, includeUsage, usage);
       } finally {
         ctx.signal.removeEventListener('abort', onCtxAbort);
         entry.busy = false;
@@ -782,7 +863,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       outcome: TurnOutcome,
       respModel: string,
       stream: boolean,
-      withUsage: boolean
+      withUsage: boolean,
+      usage: Record<string, number> | null = outcome.usage
     ): Response => {
       const completionId = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
@@ -807,11 +889,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             })}\n\n`
           );
         };
-        if (stream) {
-          // Replay the collected deltas: runTurn already awaited the agent, so
-          // the stream emits the same chunk sequence now (see runTurn note).
-          if (outcome.reasoning) sseChunk({ reasoning_content: outcome.reasoning }, null);
-        }
         const readable = new ReadableStream<Uint8Array>({
           start(controller) {
             streamController = controller;
@@ -832,7 +909,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             } else {
               sseChunk({}, 'stop');
             }
-            if (withUsage && outcome.usage) {
+            if (withUsage && usage) {
               send(
                 `data: ${JSON.stringify({
                   id: completionId,
@@ -840,7 +917,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   created,
                   model: respModel,
                   choices: [],
-                  usage: outcome.usage
+                  usage
                 })}\n\n`
               );
             }
@@ -886,7 +963,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               finish_reason: outcome.toolCalls.length > 0 ? 'tool_calls' : 'stop'
             }
           ],
-          usage: outcome.usage ?? {
+          usage: usage ?? {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0

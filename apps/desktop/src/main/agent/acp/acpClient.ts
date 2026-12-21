@@ -332,13 +332,14 @@ export class AcpStdioClient {
       const v = toolCall?.[key];
       if (typeof v === 'string' && v.length > 0) candidates.push(v);
     }
-    const isMcpTool = candidates.some(
-      (v) =>
-        v.startsWith(prefix) ||
-        v === this.allowedMcpServerName ||
-        v.startsWith(`${this.allowedMcpServerName}/`) ||
-        v.startsWith(`${this.allowedMcpServerName}:`)
-    );
+    const isMcpTool =
+      candidates.some(
+        (v) =>
+          v.startsWith(prefix) ||
+          v === this.allowedMcpServerName ||
+          v.startsWith(`${this.allowedMcpServerName}/`) ||
+          v.startsWith(`${this.allowedMcpServerName}:`)
+      ) || this.isWrappedMcpToolAllowed(toolCall, prefix);
 
     if (isMcpTool) {
       const allow = options.find(isAllowedTool);
@@ -355,6 +356,38 @@ export class AcpStdioClient {
       return { outcome: { outcome: 'selected', optionId: denyId } };
     }
     return { outcome: { outcome: 'cancelled' } };
+  }
+
+  /**
+   * agy >= 1.6.1 wraps MCP calls in a generic `call_mcp_tool` toolCall whose
+   * structured `args`/`rawInput` identify the target server and tool. Only
+   * accept an exact structured match for our MCP server, and reject if either
+   * payload points elsewhere (no substring/title heuristics).
+   */
+  private isWrappedMcpToolAllowed(toolCall: any, prefix: string): boolean {
+    if (!toolCall || typeof toolCall !== 'object' || toolCall.name !== 'call_mcp_tool') {
+      return false;
+    }
+    const isPlainObject = (v: unknown): v is Record<string, any> => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+      const proto = Object.getPrototypeOf(v);
+      return proto === Object.prototype || proto === null;
+    };
+    const payloads = [toolCall.args, toolCall.rawInput].filter(isPlainObject);
+    if (payloads.length === 0) return false;
+    let anyAllowed = false;
+    for (const payload of payloads) {
+      const serverName = payload.ServerName ?? payload.serverName ?? payload.server_name;
+      const toolName = payload.ToolName ?? payload.toolName ?? payload.tool_name;
+      const specifiesTarget = serverName !== undefined || toolName !== undefined;
+      const allowed =
+        serverName === this.allowedMcpServerName &&
+        typeof toolName === 'string' &&
+        toolName.startsWith(prefix);
+      if (specifiesTarget && !allowed) return false;
+      if (allowed) anyAllowed = true;
+    }
+    return anyAllowed;
   }
 
   private clearPendingTimers(pending: PendingRequest): void {
