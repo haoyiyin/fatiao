@@ -3,10 +3,12 @@
  *
  * Each pooled ACP session gets its own bridge on `127.0.0.1:<ephemeral>`
  * serving Streamable-HTTP style JSON-RPC 2.0 at `/mcp`. It exposes the
- * OpenAI client's function tools to the `agy` agent as MCP tools named
- * `fatiao_client_tools__<fn>` and captures every `tools/call` the agent makes
- * instead of executing it: the call is handed back to the OpenAI client as a
- * `tool_calls` delta and execution happens client-side on the next turn.
+ * OpenAI client's function tools to the `agy` agent as eager MCP tools with
+ * `_meta: { 'antigravity/alwaysLoad': true }` and captures every `tools/call`
+ * the agent makes. By default a call is answered immediately and handed back
+ * to the OpenAI client as a `tool_calls` delta; with `beginTurn(..., { suspend:
+ * true })` the HTTP response is held open until `resolveToolCall` /
+ * `rejectToolCall` settles it.
  *
  * Auth: a random 24-byte base64url bearer secret, verified with
  * `crypto.timingSafeEqual`. Loopback-only bind; zero top-level electron.
@@ -14,6 +16,13 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  ACP_ALWAYS_LOAD_META_KEY,
+  ACP_TOOL_TOKEN_BUDGET,
+  computeAgyToolName,
+  fitMcpTools,
+  prepareToolSchemaForAgy
+} from './acpToolBudget.js';
 
 export const ACP_MCP_SERVER_NAME = 'fatiao_client_tools';
 
@@ -36,39 +45,58 @@ export type McpToolDef = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+};
+
+export type McpToolResultPayload = {
+  content: Array<{ type: 'text'; text: string }>;
+  isError?: boolean;
+};
+
+export type BeginTurnOptions = {
+  /** When true, hold HTTP `tools/call` responses open until resolved/rejected. Default false. */
+  suspend?: boolean;
 };
 
 export interface AcpMcpBridgeHandle {
   readonly url: string;
   readonly bearer: string;
   setTools(tools: OpenAIToolDef[]): void;
-  beginTurn(onToolCall?: (tc: CapturedToolCall) => void): void;
+  getRegisteredToolNames(): string[];
+  beginTurn(onToolCall?: (tc: CapturedToolCall) => void, opts?: BeginTurnOptions): void;
   takeCapturedToolCalls(): CapturedToolCall[];
+  resolveToolCall(callId: string, result: McpToolResultPayload): boolean;
+  rejectToolCall(callId: string, message: string, opts?: { asToolError?: boolean }): boolean;
+  rejectAllPendingToolCalls(message: string): number;
+  hasPendingToolCalls(): boolean;
+  pendingToolCallIds(): string[];
   close(): Promise<void>;
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const DEFAULT_INPUT_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {}
+const SUSPENDED = Symbol('acp-mcp-suspended');
+const MAX_AGY_TOOL_NAME_LEN = Math.max(12, 64 - (`mcp_${ACP_MCP_SERVER_NAME}_`).length);
+
+function defaultInputSchema(): Record<string, unknown> {
+  return { type: 'object', properties: {} };
+}
+
+function isPlainObject(v: unknown): v is Record<string, any> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+type PendingToolCall = {
+  res: ServerResponse;
+  rpcId: unknown;
+  settled: boolean;
 };
 
-function toMcpTools(tools: OpenAIToolDef[]): McpToolDef[] {
-  const out: McpToolDef[] = [];
-  for (const tool of tools ?? []) {
-    const fn = tool?.function;
-    if (!fn || typeof fn.name !== 'string' || fn.name.trim().length === 0) continue;
-    out.push({
-      name: `${ACP_MCP_SERVER_NAME}__${fn.name}`,
-      description: typeof fn.description === 'string' ? fn.description : '',
-      inputSchema:
-        fn.parameters && typeof fn.parameters === 'object' && !Array.isArray(fn.parameters)
-          ? fn.parameters
-          : { ...DEFAULT_INPUT_SCHEMA }
-    });
-  }
-  return out;
-}
+type ToolSummaryFlags = {
+  declaredToolSummary: boolean;
+  requiredToolSummary: boolean;
+};
 
 class AcpMcpBridge implements AcpMcpBridgeHandle {
   readonly url: string;
@@ -76,8 +104,12 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
 
   private readonly server: Server;
   private currentTools: McpToolDef[] = [];
+  private agyNameToClientName = new Map<string, string>();
+  private clientToolMeta = new Map<string, ToolSummaryFlags>();
   private capturedCalls: CapturedToolCall[] = [];
   private onToolCall: ((tc: CapturedToolCall) => void) | undefined;
+  private suspendMode = false;
+  private pendingCalls = new Map<string, PendingToolCall>();
   private closed = false;
   private closePromise: Promise<void> | null = null;
 
@@ -88,12 +120,74 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
   }
 
   setTools(tools: OpenAIToolDef[]): void {
-    this.currentTools = toMcpTools(tools);
+    const agyNameToClientName = new Map<string, string>();
+    const clientToolMeta = new Map<string, ToolSummaryFlags>();
+    const usedAgyNames = new Map<string, string>();
+    const rawTools: McpToolDef[] = [];
+
+    for (const tool of tools ?? []) {
+      const fn = tool?.function;
+      if (!fn || typeof fn.name !== 'string' || fn.name.trim().length === 0) continue;
+      const clientName = fn.name;
+      const baseName = computeAgyToolName(ACP_MCP_SERVER_NAME, clientName);
+      let agyName = baseName;
+      let suffix = 2;
+      while (usedAgyNames.has(agyName) && usedAgyNames.get(agyName) !== clientName) {
+        const tag = `_${suffix}`;
+        suffix += 1;
+        agyName = `${baseName.slice(0, Math.max(0, MAX_AGY_TOOL_NAME_LEN - tag.length))}${tag}`;
+      }
+      usedAgyNames.set(agyName, clientName);
+      agyNameToClientName.set(agyName, clientName);
+
+      const inputSchema =
+        fn.parameters && typeof fn.parameters === 'object' && !Array.isArray(fn.parameters)
+          ? fn.parameters
+          : defaultInputSchema();
+      const prepared = prepareToolSchemaForAgy(inputSchema);
+      clientToolMeta.set(clientName, {
+        declaredToolSummary: prepared.declaredToolSummary,
+        requiredToolSummary: prepared.requiredToolSummary
+      });
+
+      rawTools.push({
+        name: agyName,
+        description: typeof fn.description === 'string' ? fn.description : '',
+        inputSchema: prepared.schema,
+        _meta: { [ACP_ALWAYS_LOAD_META_KEY]: true }
+      });
+    }
+
+    this.agyNameToClientName = agyNameToClientName;
+    this.clientToolMeta = clientToolMeta;
+    this.currentTools = fitMcpTools(rawTools, ACP_TOOL_TOKEN_BUDGET);
   }
 
-  beginTurn(onToolCall?: (tc: CapturedToolCall) => void): void {
+  getRegisteredToolNames(): string[] {
+    const names = new Set<string>();
+    for (const [agyName, clientName] of this.agyNameToClientName) {
+      names.add(clientName);
+      names.add(agyName);
+      names.add(`${ACP_MCP_SERVER_NAME}__${clientName}`);
+      names.add(`${ACP_MCP_SERVER_NAME}__${agyName}`);
+      names.add(`mcp_${ACP_MCP_SERVER_NAME}_${agyName}`);
+    }
+    for (const tool of this.currentTools) {
+      names.add(tool.name);
+      names.add(`mcp_${ACP_MCP_SERVER_NAME}_${tool.name}`);
+    }
+    return [...names];
+  }
+
+  beginTurn(
+    onToolCall?: (tc: CapturedToolCall) => void,
+    opts?: BeginTurnOptions
+  ): void {
     this.capturedCalls = [];
     this.onToolCall = onToolCall;
+    this.suspendMode = opts?.suspend === true;
+    // Pending suspended HTTP calls stay alive across beginTurn calls: a new
+    // turn attaching its sink must never kill calls the bridge is holding.
   }
 
   takeCapturedToolCalls(): CapturedToolCall[] {
@@ -102,9 +196,72 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     return calls;
   }
 
+  resolveToolCall(callId: string, result: McpToolResultPayload): boolean {
+    const entry = this.pendingCalls.get(callId);
+    if (!entry || entry.settled) return false;
+    entry.settled = true;
+    this.pendingCalls.delete(callId);
+    this.sendJson(entry.res, 200, {
+      jsonrpc: '2.0',
+      id: entry.rpcId ?? null,
+      result
+    });
+    return true;
+  }
+
+  rejectToolCall(
+    callId: string,
+    message: string,
+    opts?: { asToolError?: boolean }
+  ): boolean {
+    const entry = this.pendingCalls.get(callId);
+    if (!entry || entry.settled) return false;
+    entry.settled = true;
+    this.pendingCalls.delete(callId);
+    if (opts?.asToolError) {
+      this.sendJson(entry.res, 200, {
+        jsonrpc: '2.0',
+        id: entry.rpcId ?? null,
+        result: {
+          content: [{ type: 'text', text: message }],
+          isError: true
+        }
+      });
+    } else {
+      this.sendJson(entry.res, 200, {
+        jsonrpc: '2.0',
+        id: entry.rpcId ?? null,
+        error: { code: -32603, message }
+      });
+    }
+    return true;
+  }
+
+  rejectAllPendingToolCalls(message: string): number {
+    const ids = [...this.pendingCalls.keys()];
+    let count = 0;
+    for (const callId of ids) {
+      if (this.rejectToolCall(callId, message, { asToolError: true })) count += 1;
+    }
+    return count;
+  }
+
+  hasPendingToolCalls(): boolean {
+    return this.pendingCalls.size > 0;
+  }
+
+  pendingToolCallIds(): string[] {
+    return [...this.pendingCalls.keys()];
+  }
+
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    try {
+      this.rejectAllPendingToolCalls('ACP MCP bridge closed');
+    } catch {
+      // Best-effort flush before closing the listener.
+    }
     this.closePromise = new Promise<void>((resolve) => {
       try {
         this.server.close(() => resolve());
@@ -178,10 +335,31 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
       }
       try {
         if (Array.isArray(parsed)) {
+          const hasSuspendedCall =
+            this.suspendMode &&
+            parsed.some(
+              (item) =>
+                item &&
+                typeof item === 'object' &&
+                item.method === 'tools/call' &&
+                idOf(item) !== undefined
+            );
+          if (hasSuspendedCall && parsed.length > 1) {
+            this.sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: 'Batch containing tools/call is not supported while suspended'
+              }
+            });
+            return;
+          }
           // JSON-RPC batch: answer each element, concatenated responses.
           const results: unknown[] = [];
           for (const item of parsed) {
-            const r = this.handleRpc(item);
+            const r = this.handleRpc(item, res);
+            if (r === SUSPENDED) return;
             if (r !== undefined) results.push(r);
           }
           if (results.length === 0) {
@@ -192,7 +370,8 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
           }
           return;
         }
-        const result = this.handleRpc(parsed);
+        const result = this.handleRpc(parsed, res);
+        if (result === SUSPENDED) return;
         if (result === undefined) {
           res.writeHead(202);
           res.end();
@@ -220,7 +399,7 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
   }
 
   /** Returns the JSON-RPC response envelope, or undefined for notifications (202). */
-  private handleRpc(msg: any): unknown {
+  private handleRpc(msg: any, res?: ServerResponse): unknown {
     const id = idOf(msg);
     const method = msg && typeof msg === 'object' ? msg.method : undefined;
     const isNotification = id === undefined;
@@ -241,14 +420,55 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
       case 'tools/call': {
         const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
         const rawName = typeof params.name === 'string' ? params.name : '';
+        const eagerPrefix = `mcp_${ACP_MCP_SERVER_NAME}_`;
         const clientPrefix = `${ACP_MCP_SERVER_NAME}__`;
-        const name = rawName.startsWith(clientPrefix) ? rawName.slice(clientPrefix.length) : rawName;
-        const args = params.arguments;
+        let stripped = rawName;
+        if (stripped.startsWith(eagerPrefix)) stripped = stripped.slice(eagerPrefix.length);
+        else if (stripped.startsWith(clientPrefix)) stripped = stripped.slice(clientPrefix.length);
+        const clientName = this.agyNameToClientName.get(stripped) ?? stripped;
+
+        const meta = this.clientToolMeta.get(clientName);
+        const rawArgs = params.arguments;
+        let args = rawArgs;
+        if (isPlainObject(rawArgs)) {
+          if (!meta?.declaredToolSummary && Object.prototype.hasOwnProperty.call(rawArgs, 'toolSummary')) {
+            const { toolSummary: _drop, ...rest } = rawArgs;
+            args = rest;
+          }
+          if (
+            meta?.requiredToolSummary &&
+            isPlainObject(args) &&
+            !Object.prototype.hasOwnProperty.call(args, 'toolSummary')
+          ) {
+            args = { ...args, toolSummary: clientName };
+          }
+        }
         const call: CapturedToolCall = {
           id: `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
-          name,
-          argumentsJson: typeof args === 'string' ? args : JSON.stringify(args ?? {})
+          name: clientName,
+          argumentsJson:
+            typeof args === 'string' ? args : JSON.stringify(args ?? {})
         };
+
+        if (this.suspendMode && !isNotification && res) {
+          const entry: PendingToolCall = { res, rpcId: id, settled: false };
+          this.pendingCalls.set(call.id, entry);
+          res.once('close', () => {
+            if (entry.settled) return;
+            entry.settled = true;
+            if (this.pendingCalls.get(call.id) === entry) {
+              this.pendingCalls.delete(call.id);
+            }
+          });
+          this.capturedCalls.push(call);
+          try {
+            this.onToolCall?.(call);
+          } catch {
+            // A broken turn sink must not break the MCP response.
+          }
+          return SUSPENDED;
+        }
+
         this.capturedCalls.push(call);
         try {
           this.onToolCall?.(call);
@@ -306,6 +526,11 @@ export async function startAcpMcpBridge(): Promise<AcpMcpBridgeHandle> {
     }
     bridgeRef.handleRequest(req, res);
   });
+  // Held tools/call HTTP responses must never be closed by Node's default
+  // request/connection timeouts.
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  server.headersTimeout = 60_000;
   server.on('error', () => {
     // Listen failures surface via the awaited 'listening' promise below.
   });
