@@ -22,11 +22,11 @@ import type {
   WorkerOAuthProviderConfig,
 } from './types'
 import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
-import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin } from './providers/fatiaoai'
+import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin, redeemFatiaoAiGiftCard } from './providers/fatiaoai'
 import { SharingManager, type SharingManagerDeps } from './sharing/sharingManager'
 import { isEligibleProviderId } from './sharing/modelMatcher'
 import { getSharingSettings } from '../../settings/store'
-import type { FatiaoSharingStatusSnapshot } from './sharing/types'
+import type { FatiaoGiftCardRedeemResult, FatiaoSharingGiftCardItem, FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/shared'
 import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
@@ -198,6 +198,33 @@ export async function sharingRequestPayout(params: { amountUsd: string; destinat
 export async function sharingTransferToBalance(params: { amountUsd: string; idempotencyKey?: string }) {
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.transferToBalance(params)
+}
+export async function sharingListGiftCards(): Promise<{
+  giftCards: FatiaoSharingGiftCardItem[]
+  activeCount: number
+  maxActive: number
+  minAmountUnits: string
+  minAmountUsd: string
+  status: FatiaoSharingStatusSnapshot
+}> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.listGiftCards()
+}
+export async function sharingCreateGiftCard(params: { amountUsd: string; note?: string; idempotencyKey?: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.createGiftCard(params)
+}
+export async function sharingDeleteGiftCard(params: { id: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.deleteGiftCard(params)
+}
+export async function fatiaoAiRedeemGiftCard(params: { code: string }): Promise<FatiaoGiftCardRedeemResult> {
+  const result = await redeemFatiaoAiGiftCard(_credStore, { code: params.code, dataRoot: _dataRoot })
+  try { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) } catch {}
+  if (_sharingManager) {
+    try { await _sharingManager.getStatus({ refresh: true }) } catch {}
+  }
+  return result
 }
 export async function pauseSharingForSuspend(): Promise<void> { await _sharingManager?.pauseForSuspend().catch(() => {}) }
 export async function resumeSharingAfterSuspend(): Promise<void> { await _sharingManager?.resumeFromSuspend().catch(() => {}) }
