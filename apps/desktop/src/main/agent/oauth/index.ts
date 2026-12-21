@@ -58,11 +58,13 @@ let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
+let _appVersion: string | undefined
 
 function createSharingManagerForHost(): SharingManager {
   let mgr: SharingManager
   mgr = new SharingManager({
     dataRoot: _dataRoot ?? '',
+    clientVersion: _appVersion,
     credentialStore: _credStore as never,
     getAccessToken: async () => getFreshFatiaoAiAccessToken(_credStore as never, { dataRoot: _dataRoot }),
     listProviders: async () => listOAuthProviderStatuses().then((rows) => rows.map((r) => ({ providerId: r.providerId, displayName: r.displayName, signedIn: r.signedIn, defaultApi: getOAuthAdapter(r.providerId)?.defaultApi }))),
@@ -296,10 +298,11 @@ function toApiType(api: unknown): OAuthApiType {
 
 export function configureOAuthHost(
   dataRoot: string,
-  opts?: { sendEvent?: (payload: unknown) => void; credentialStore?: FatiaoCredentialStore },
+  opts?: { sendEvent?: (payload: unknown) => void; credentialStore?: FatiaoCredentialStore; appVersion?: string },
 ): void {
   _dataRoot = dataRoot
   _sendEvent = opts?.sendEvent
+  _appVersion = opts?.appVersion
   _credStore = opts?.credentialStore ?? createCredentialStore(dataRoot)
   setOAuthCredentialStore(_credStore)
   ensureBuiltinOAuthAdaptersRegistered()
@@ -938,5 +941,6 @@ export async function disposeOAuthHost(): Promise<void> {
   setOAuthCredentialStore(undefined)
   _credStore = undefined
   _sendEvent = undefined
+  _appVersion = undefined
   _initPromise = null
 }

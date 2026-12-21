@@ -926,6 +926,7 @@ function bootstrap(): void {
         }
       },
       credentialStore: getCredentialStore(dataRoot),
+      appVersion: app.getVersion(),
     })
     void initOAuthHost().catch((err) => console.warn('[oauth] host init failed:', err))
     // MCP: create the host for THIS data root and start reading <dataRoot>/agent/

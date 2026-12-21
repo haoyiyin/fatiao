@@ -342,6 +342,8 @@ const origin = `http://127.0.0.1:${server.address().port}`
 let quotaRefreshed = 0
 const mgr = new SharingManager({
   dataRoot: tmp,
+  clientVersion: '1.2.3-test',
+  clientPlatform: 'test-linux-x64',
   credentialStore: {
     read: async (id) => store.get(id),
     modify: async (id, fn) => { const next = await fn(store.get(id)); if (next) store.set(id, next); return next },
@@ -451,6 +453,9 @@ try {
   eq(hello.protocol_version, '1')
   ok(hello.node_public_id.startsWith('fpn_desktop_'), 'hello uses canonical fpn_desktop node_public_id')
   eq(hello.node_public_id, `fpn_desktop_${settings.deviceId}`)
+  eq(hello.client_version, '1.2.3-test', 'provider.hello carries client_version')
+  eq(hello.client_platform, 'test-linux-x64', 'provider.hello carries client_platform')
+  ok(hello.client_version.length <= 64 && hello.client_platform.length <= 64, 'hello client metadata is bounded to 64 chars')
   eq(wsAuth, 'Bearer fatiao_node_SECRET123')
   await waitFor(() => received.some((m) => m.type === 'provider.heartbeat'))
   const hb = received.find((m) => m.type === 'provider.heartbeat')
@@ -494,6 +499,11 @@ try {
   const before = received.filter((m) => m.type === 'provider.response').length
   await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-paused', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
   await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-paused'))
+  const pausedErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-paused')
+  eq(pausedErr.code, 'provider_unavailable')
+  eq(pausedErr.message, 'no matching provider mapping')
+  eq(pausedErr.detail?.error_class, 'no_mapping')
+  eq(pausedErr.detail?.retryable, true)
   eq(received.filter((m) => m.type === 'provider.response').length, before)
 
   // unpausing one provider while master off turns master on, others paused
@@ -540,6 +550,9 @@ try {
   const concErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-conc-2')
   eq(concErr.code, 'busy')
   eq(concErr.message, 'provider concurrency limit reached')
+  eq(concErr.detail?.error_class, 'provider_concurrency')
+  eq(concErr.detail?.adapter_id, 'deepseek-oauth')
+  eq(concErr.detail?.retryable, true)
   releaseGate()
   claudeGate = null
   await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-conc-1'))
@@ -553,6 +566,9 @@ try {
   const rpmErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-rpm-2')
   eq(rpmErr.code, 'busy')
   eq(rpmErr.message, 'provider rpm limit reached')
+  eq(rpmErr.detail?.error_class, 'provider_rpm')
+  eq(rpmErr.detail?.adapter_id, 'deepseek-oauth')
+  eq(rpmErr.detail?.retryable, true)
 
   // ── passive quota >= 95% backs off provider until reset ──
   await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 3, maxRpm: 20 })
@@ -570,6 +586,9 @@ try {
   await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-quota-2'))
   const quotaErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-quota-2')
   eq(quotaErr.code, 'busy')
+  eq(quotaErr.detail?.error_class, 'quota_exhausted')
+  eq(quotaErr.detail?.adapter_id, 'deepseek-oauth')
+  eq(quotaErr.detail?.retryable, true)
   passiveResponder = null
 
   // ── ChatGPT downgrade: auto-pause, lockout, passive recovery, manual probe ──
@@ -654,9 +673,22 @@ try {
   for (let i = 1; i <= 3; i++) {
     await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: `req-403-${i}`, vendor: 'openai', model_id: 'model-m1', body: { model: 'model-m1', messages: [], stream: false } }))
     await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === `req-403-${i}`))
+    if (i === 1) {
+      const err403 = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-403-1')
+      eq(err403.detail?.adapter_id, 'google-antigravity-acp', '403 detail carries adapter_id')
+      eq(err403.detail?.native_api, 'openai-completions', '403 detail carries native_api')
+      eq(err403.detail?.upstream_status, 403, '403 detail carries upstream_status')
+      eq(err403.detail?.error_class, 'oauth_forbidden', '403 detail carries error_class')
+      eq(err403.detail?.retryable, false, '403 detail carries retryable')
+    }
     if (i < 3) eq(settings.pausedProviders['google-antigravity-acp'] !== true, true, 'not paused before 3rd 403')
   }
   await waitFor(() => settings.pausedProviders['google-antigravity-acp'] === true)
+  await waitFor(() => received.some((m) => m.type === 'provider.event' && m.event_type === 'provider_auto_paused'))
+  const autoPausedEvent = received.find((m) => m.type === 'provider.event' && m.event_type === 'provider_auto_paused')
+  eq(autoPausedEvent.severity, 'warn', 'auto-pause event severity warn')
+  eq(autoPausedEvent.reason, 'upstream_403_breaker', 'auto-pause event reason')
+  eq(autoPausedEvent.meta?.adapter_id, 'google-antigravity-acp', 'auto-pause event meta adapter_id')
   const st403 = await mgr.getStatus()
   const anti403 = st403.providers.find((p) => p.providerId === 'google-antigravity-acp')
   eq(anti403.paused, true)
@@ -1097,6 +1129,7 @@ try {
     nowFn: () => grokNow,
   })
   grokMgr.ws = { readyState: 1, send: (raw) => grokFrames.push(JSON.parse(raw)) }
+  grokMgr.wsOpened = true
   try {
     await grokMgr.fetchServerStatus(true)
     await grokMgr.sync()
@@ -1168,6 +1201,7 @@ try {
     const rateErr = await request('grok-429', 'openai', false)
     eq(rateErr?.type, 'provider.error')
     eq(rateErr.code, 'busy')
+    ok(grokFrames.some((f) => f.type === 'provider.event' && f.event_type === 'provider_cooldown' && f.severity === 'warn' && f.reason === 'rate_limited' && f.meta?.adapter_id === 'grok-oauth' && f.meta?.cooldown_sec === 30), '429 cooldown emits provider.event frame')
     ok(passiveSnapshots.some((snap) => snap.providerId === 'grok-oauth' && snap.source === 'passive' && snap.windows.some((w) => w.status === 'rejected')), 'grok 429 triggers onPassiveResponse rate-limit snapshot')
     const callsBeforeCooldown = grokResponsesCalls
     const cooldownErr = await request('grok-cooldown', 'openai', false)
@@ -1698,6 +1732,102 @@ try {
     ok(resignedItem?.matchedModels.includes('minimax-m4'), 're-signed provider exposes minimax-m4 again')
   } finally {
     rmSync(recoveryTmp, { recursive: true, force: true })
+  }
+}
+
+// ── D1: pre-dispatch errors, secret redaction, and quota_exhausted lifecycle event ──
+{
+  const diagTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-diag-'))
+  const diagFrames = []
+  const diagSettings = {
+    enabled: true,
+    pausedProviders: {},
+    maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+    providerLimits: {},
+  }
+  const diagMgr = new SharingManager({
+    dataRoot: diagTmp,
+    clientVersion: '9.9.9',
+    clientPlatform: 'test-platform',
+    credentialStore: {
+      read: async () => undefined,
+      modify: async (_id, fn) => fn(undefined),
+      delete: async () => {},
+    },
+    origin: 'https://fatiaoai.example',
+    getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+    listProviders: async () => [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-completions' }],
+    listAdapterModels: async () => [{ id: 'gpt-5.5', api: 'openai-completions' }],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async () => {
+      throw new Error('upstream failed\nAuthorization: Bearer sk-secret fatiao_node_SECRET123')
+    },
+    fetchFn: async (url) => {
+      const u = String(url)
+      if (u.includes('/v2/provider/desktop/status')) {
+        return new Response(JSON.stringify({ sharableModels: ['gpt-5.5'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.includes('/v2/provider/desktop/sync')) {
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    },
+    getSettings: () => diagSettings,
+    setSettings: (partial) => { Object.assign(diagSettings, partial); return diagSettings },
+    nowFn: () => Date.now(),
+  })
+  diagMgr.ws = { readyState: 1, send: (raw) => diagFrames.push(JSON.parse(raw)) }
+  diagMgr.wsOpened = true
+  try {
+    await diagMgr.fetchServerStatus(true)
+    diagSettings.enabled = false
+    await diagMgr.handlePlatformRequest({ request_id: 'diag-disabled', vendor: 'openai', model_id: 'gpt-5.5', body: { model: 'gpt-5.5', messages: [], stream: false } })
+    const disabledErr = diagFrames.find((f) => f.type === 'provider.error' && f.request_id === 'diag-disabled')
+    eq(disabledErr?.code, 'provider_unavailable')
+    eq(disabledErr?.message, 'sharing disabled')
+    eq(disabledErr?.detail?.error_class, 'disabled')
+    eq(disabledErr?.detail?.retryable, true)
+
+    diagSettings.enabled = true
+    diagMgr.draining = true
+    await diagMgr.handlePlatformRequest({ request_id: 'diag-draining', vendor: 'openai', model_id: 'gpt-5.5', body: { model: 'gpt-5.5', messages: [], stream: false } })
+    const drainingErr = diagFrames.find((f) => f.type === 'provider.error' && f.request_id === 'diag-draining')
+    eq(drainingErr?.code, 'provider_unavailable')
+    eq(drainingErr?.message, 'node draining')
+    eq(drainingErr?.detail?.error_class, 'draining')
+    eq(drainingErr?.detail?.retryable, true)
+    diagMgr.draining = false
+
+    await diagMgr.handlePlatformRequest({ request_id: 'diag-secret', vendor: 'openai', model_id: 'gpt-5.5', body: { model: 'gpt-5.5', messages: [], stream: false } })
+    await waitFor(() => diagFrames.some((f) => f.type === 'provider.error' && f.request_id === 'diag-secret'))
+    const secretErr = diagFrames.find((f) => f.type === 'provider.error' && f.request_id === 'diag-secret')
+    eq(secretErr?.code, 'upstream_error')
+    ok(typeof secretErr.message === 'string' && secretErr.message.length > 0 && secretErr.message.length <= 200, 'sanitized provider.error message bounded to 200 chars')
+    ok(!/[\r\n]/.test(secretErr.message), 'provider.error message is single-line')
+    const serializedErr = JSON.stringify(secretErr)
+    ok(!serializedErr.includes('sk-secret') && !serializedErr.includes('fatiao_node_'), 'provider.error strips sensitive strings')
+    eq(secretErr.detail?.adapter_id, 'chatgpt-api', 'dispatch error detail adapter_id')
+    eq(secretErr.detail?.native_api, 'openai-completions', 'dispatch error detail native_api')
+    eq(secretErr.detail?.error_class, 'network_error', 'dispatch error detail error_class')
+    eq(secretErr.detail?.retryable, true, 'dispatch error detail retryable')
+
+    const resetAt = new Date(Date.now() + 3600_000).toISOString()
+    const quotaSnap = {
+      providerId: 'chatgpt-api',
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'w', name: '5h', used: 96, status: 'rejected', resetsAt: resetAt, pool: 'GPT pool' }],
+    }
+    diagMgr.evaluateQuotaBackoff('chatgpt-api', quotaSnap)
+    diagMgr.evaluateQuotaBackoff('chatgpt-api', quotaSnap)
+    const quotaEvents = diagFrames.filter((f) => f.type === 'provider.event' && f.event_type === 'quota_exhausted')
+    eq(quotaEvents.length, 1, 'quota_exhausted emitted once on first backoff entry')
+    eq(quotaEvents[0].severity, 'warn', 'quota_exhausted severity warn')
+    eq(quotaEvents[0].reason, 'quota_threshold', 'quota_exhausted reason quota_threshold')
+    eq(quotaEvents[0].meta?.adapter_id, 'chatgpt-api', 'quota_exhausted meta adapter_id')
+    eq(quotaEvents[0].meta?.pool, 'GPT pool', 'quota_exhausted meta pool')
+  } finally {
+    rmSync(diagTmp, { recursive: true, force: true })
   }
 }
 
