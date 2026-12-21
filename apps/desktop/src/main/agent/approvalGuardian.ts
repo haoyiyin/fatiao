@@ -5,10 +5,10 @@
  * selfchecks can import it. Model resolution mirrors refineOnceLlm.ts.
  */
 import type { AssistantMessage } from '@earendil-works/pi-ai'
-import { assistantMessageText } from './followUps'
-import { createRunModelRuntime, ensureCustomProvidersRegistered, resolveLegacyRunOverride } from './modelAuth'
-import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
-import { resolveModel } from './resolveModel'
+import type * as FollowUpsModule from './followUps'
+import type * as ModelAuthModule from './modelAuth'
+import type * as LlmConfigModule from './llmConfig'
+import type * as ResolveModelModule from './resolveModel'
 
 export type GuardianVerdict = 'approve' | 'deny' | 'escalate'
 
@@ -205,9 +205,16 @@ function buildUserPrompt(input: GuardianInput, toolName: string, args: unknown):
   }
   lines.push('')
   const argsObj = args && typeof args === 'object' ? (args as Record<string, unknown>) : null
-  const command = argsObj && typeof argsObj['command'] === 'string'
-    ? (argsObj['command'] as string)
-    : typeof args === 'string' ? args : undefined
+  const command =
+    argsObj && typeof argsObj['command'] === 'string'
+      ? (argsObj['command'] as string)
+      : argsObj && typeof argsObj['cmd'] === 'string'
+        ? (argsObj['cmd'] as string)
+        : argsObj && typeof argsObj['script'] === 'string'
+          ? (argsObj['script'] as string)
+          : typeof args === 'string'
+            ? args
+            : undefined
   if (isShellTool(toolName) && command !== undefined) {
     lines.push('<command>')
     lines.push(cap(stripShellComments(command), 4000))
@@ -231,10 +238,12 @@ function buildUserPrompt(input: GuardianInput, toolName: string, args: unknown):
 }
 
 async function resolveGuardianModel(input: GuardianInput): Promise<{
-  runtime: Awaited<ReturnType<typeof createRunModelRuntime>>
-  model: ReturnType<typeof resolveModel>
+  runtime: Awaited<ReturnType<typeof ModelAuthModule.createRunModelRuntime>>
+  model: ReturnType<typeof ResolveModelModule.resolveModel>
 } | null> {
   try {
+    const [{ createRunModelRuntime, ensureCustomProvidersRegistered, resolveLegacyRunOverride }, { resolveLlmConfig, resolveLlmDataRoot }, { resolveModel }] =
+      await Promise.all([import('./modelAuth'), import('./llmConfig'), import('./resolveModel')])
     let override: { providerId: string; modelId: string } | undefined
     const pinned =
       input.modelOverride &&
@@ -301,6 +310,7 @@ export async function evaluateWithGuardian(input: GuardianInput): Promise<Guardi
     return { verdict: 'escalate', reason: 'guardian model unavailable', ms: Date.now() - start }
   }
   const { runtime, model } = resolved
+  const { assistantMessageText } = await import('./followUps')
   const systemPrompt = buildSystemPrompt(input.smartPolicy)
   const userPrompt = buildUserPrompt(input, input.toolName, input.args)
 

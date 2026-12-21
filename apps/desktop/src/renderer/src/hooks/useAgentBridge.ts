@@ -1753,10 +1753,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       if (event.kind === 'approval_request' && event.approvalRequest) {
         const sid = event.sessionId
         const existing = pendingApprovalsBySessionRef.current.get(sid) ?? []
-        if (!existing.some((req) => req.requestId === event.approvalRequest!.requestId)) {
-          existing.push(event.approvalRequest)
-        }
-        pendingApprovalsBySessionRef.current.set(sid, existing)
+        const next = existing.some((req) => req.requestId === event.approvalRequest!.requestId)
+          ? existing
+          : [...existing, event.approvalRequest]
+        pendingApprovalsBySessionRef.current.set(sid, next)
         if (event.runId) liveRunRef.current.set(sid, event.runId)
         setApprovalTick((t) => t + 1)
         return
@@ -2562,12 +2562,28 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         let lastFollowUps: AgentEvent | undefined
         let lastAskUser: AgentEvent | undefined
         let lastContextUsage: AgentEvent | undefined
+        const pendingApprovalReplay = new Map<string, ApprovalRequestView>()
         for (const ev of events) {
           if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
           if (ev.kind === 'subagent' && Array.isArray(ev.agents)) lastSubagent = ev
           if (ev.kind === 'follow_ups') lastFollowUps = ev
           if (ev.kind === 'ask_user' && ev.requestId && ev.askKind && ev.title) lastAskUser = ev
           if (ev.kind === 'context_usage' && ev.contextUsage) lastContextUsage = ev
+          if (ev.kind === 'approval_request' && ev.approvalRequest) {
+            pendingApprovalReplay.set(ev.approvalRequest.requestId, ev.approvalRequest)
+          }
+          if (ev.kind === 'approval_resolved' && ev.approvalResolved) {
+            pendingApprovalReplay.delete(ev.approvalResolved.requestId)
+          }
+        }
+        if (!isTerminal && pendingApprovalReplay.size > 0) {
+          pendingApprovalsBySessionRef.current.set(sid, Array.from(pendingApprovalReplay.values()))
+          setApprovalTick((t) => t + 1)
+        }
+        if (isTerminal) {
+          if (pendingApprovalsBySessionRef.current.delete(sid)) {
+            setApprovalTick((t) => t + 1)
+          }
         }
         if (lastContextUsage) {
           dispatch({

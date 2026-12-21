@@ -47,7 +47,13 @@ process.env['FATIAO_DATA_ROOT'] = diagRoot
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 
 const { resolveAskToolName } = await import('./askAffordance.ts')
-const { decideToolCall, rememberRunContext } = await import('./toolApproval.ts')
+const { decideToolCall, rememberRunContext, __resetApprovalState } = await import('./toolApproval.ts')
+const {
+  beginApprovalRunContext,
+  endApprovalRunContext,
+  respondToApproval,
+  __resetApprovalUiForTest,
+} = await import('./approvalUi.ts')
 const { __resetApprovalMemoryForTest } = await import('./approvalMemory.ts')
 
 let passed = 0
@@ -274,77 +280,171 @@ const agentTool = (name, extra = {}) => ({
 }
 
 // ── ⑨ through decideToolCall (the real gate) ────────────────────────────────
+// Host-owned blocking approval card (Layer 2): Guardian deterministically
+// escalates (FATIAO_APPROVAL_GUARDIAN=0), so attended calls with a live card
+// channel must block on the host card and resolve through respondToApproval —
+// no soft-boundary ask-pending, and no dependency on an optional ask pack.
 {
   const ws = mkdtempSync(join(tmpdir(), 'fatiao-askaff-ws-'))
   roots.push(ws)
+  const prevGuardian = process.env['FATIAO_APPROVAL_GUARDIAN']
+  process.env['FATIAO_APPROVAL_GUARDIAN'] = '0'
 
-  // (a) with an enabled ask pack, the reason names THAT tool.
-  const withAsk = tempRoot('gate-on')
-  writePack(withAsk, 'fakeask', { capabilities: { askUser: true }, tools: [agentTool('question')] })
-  process.env['FATIAO_DATA_ROOT'] = withAsk
-  __resetApprovalMemoryForTest()
-  const sid = 's-ask-aff-on'
-  const run = 'r-ask-aff-on'
-  rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
-  const on = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --affordance' } })
-  check('⑨ ask-pending branch still blocks', on.allow === false && on.source === 'ask-pending', JSON.stringify(on))
-  check(
-    '⑨b with the ask pack ENABLED the reason names its API tool',
-    on.reason.includes('plugin_fakeask_question') &&
-      /Ask the user whether to proceed \(plugin_fakeask_question, or just ask in your reply\)/.test(on.reason),
-    on.reason,
-  )
+  const resetGate = () => {
+    __resetApprovalState()
+    __resetApprovalMemoryForTest()
+    __resetApprovalUiForTest()
+  }
 
-  // (b) with no ask pack, the reason must contain NO plugin_ tool name at all.
-  const noAsk = tempRoot('gate-off')
-  writePack(noAsk, 'fakeask', { capabilities: { askUser: true }, tools: [agentTool('question')], disabled: true })
-  process.env['FATIAO_DATA_ROOT'] = noAsk
-  __resetApprovalMemoryForTest()
-  const sid2 = 's-ask-aff-off'
-  const run2 = 'r-ask-aff-off'
-  rememberRunContext(sid2, run2, { cwd: ws, approvals: 'auto', attended: true })
-  const off = await decideToolCall({ sessionId: sid2, runId: run2, toolName: 'bash', args: { command: 'quiet-tool --affordance' } })
-  check('⑨c ask-pending branch still blocks without the pack', off.allow === false && off.source === 'ask-pending', JSON.stringify(off))
-  check(
-    '⑨d with the ask pack DISABLED the reason contains NO plugin_ tool name',
-    // Both renderings: the API form the model calls (plugin_ask_question) and
-    // the registry form (plugin.ask.question). A hardcoded dot name would slip
-    // past a plugin_-only regex, so both are excluded here.
-    !/plugin_[A-Za-z0-9_-]+/.test(off.reason) && !/plugin\.[a-z0-9]/.test(off.reason),
-    off.reason,
-  )
-  check(
-    '⑨e and it still tells the model to ask in the reply',
-    /Ask the user whether to proceed \(just ask in your reply\)/.test(off.reason),
-    off.reason,
-  )
-  // The rest of the sentence must be identical in both wordings (5-minute
-  // window, "not a refusal", re-issue instructions).
-  const tail = /once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action\. Do not re-issue it before the user agrees\. If they reply after those 5 minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal\.$/
-  check('⑨f the pinned tail is byte-identical in both wordings',
-    tail.test(on.reason) && tail.test(off.reason),
-    JSON.stringify({ onTail: tail.test(on.reason), offTail: tail.test(off.reason) }))
+  // Run decideToolCall with a live host approval channel; capture events and
+  // answer the emitted card via respondToApproval.
+  async function runWithCard(sid, run, root, response) {
+    process.env['FATIAO_DATA_ROOT'] = root
+    resetGate()
+    rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
+    const events = []
+    const responses = []
+    beginApprovalRunContext(sid, run, (ev) => {
+      events.push(ev)
+      if (ev.kind === 'approval_request' && ev.approvalRequest) {
+        responses.push(
+          respondToApproval({
+            requestId: ev.approvalRequest.requestId,
+            choice: response.choice,
+            ...(response.reason ? { reason: response.reason } : {}),
+          }),
+        )
+      }
+    })
+    const decision = await decideToolCall({
+      sessionId: sid,
+      runId: run,
+      toolName: 'bash',
+      args: { command: 'quiet-tool --affordance' },
+    })
+    endApprovalRunContext(sid)
+    return { decision, events, responses }
+  }
 
-  // (c) a throwing resolver must not break the tool call. `<root>/agent/plugins`
-  // is a regular FILE here, so the store's readdirSync throws ENOTDIR from
-  // inside capabilityOwnerSlugs — exactly the shape a damaged/odd profile has.
-  // (Verified falsifiable: delete askAffordance's try/catch + the gate's own,
-  // and ⑨g/⑨h red because decideToolCall rejects.)
-  const filesRoot = tempRoot('gate-throw')
-  mkdirSync(join(filesRoot, 'agent'), { recursive: true })
-  writeFileSync(join(filesRoot, 'agent', 'plugins'), 'not a directory')
-  process.env['FATIAO_DATA_ROOT'] = filesRoot
-  __resetApprovalMemoryForTest()
-  const sid3 = 's-ask-aff-throw'
-  const run3 = 'r-ask-aff-throw'
-  rememberRunContext(sid3, run3, { cwd: ws, approvals: 'auto', attended: true })
-  let broke = false
-  let threw2 = await decideToolCall({ sessionId: sid3, runId: run3, toolName: 'bash', args: { command: 'quiet-tool --affordance' } }).catch(() => {
-    broke = true
-    return null
-  })
-  check('⑨g a broken dataRoot never breaks the tool call', !broke && threw2 !== null && threw2.source === 'ask-pending', JSON.stringify(threw2))
-  check('⑨h and it degrades to the no-tool wording', threw2 !== null && /just ask in your reply/.test(threw2.reason), threw2 === null ? 'null' : threw2.reason)
+  try {
+    // (a) enabled ask pack + attended + live host card channel: blocks on the
+    // host card, resolves via respondToApproval, never ask-pending.
+    const withAsk = tempRoot('gate-on')
+    writePack(withAsk, 'fakeask', { capabilities: { askUser: true }, tools: [agentTool('question')] })
+    const on = await runWithCard('s-ask-aff-on', 'r-ask-aff-on', withAsk, { choice: 'once' })
+    const onReqs = on.events.filter((e) => e.kind === 'approval_request')
+    const onResolved = on.events.filter((e) => e.kind === 'approval_resolved')
+    check(
+      '⑨a attended call blocks on the host approval card (approval_request emitted)',
+      onReqs.length === 1 && onReqs[0].approvalRequest?.toolName === 'bash' && on.responses[0]?.ok === true,
+      JSON.stringify({ reqs: onReqs.length, responses: on.responses }),
+    )
+    check(
+      '⑨b approving via respondToApproval returns allow:true, source:user-allow',
+      on.decision.allow === true && on.decision.source === 'user-allow' && onResolved.length === 1,
+      JSON.stringify({ decision: on.decision, resolved: onResolved.length }),
+    )
+    check(
+      '⑨c the host card path never uses soft-boundary ask-pending',
+      on.decision.source !== 'ask-pending' && !/ask-pending/i.test(on.decision.reason),
+      JSON.stringify(on.decision),
+    )
+
+    // (b) ask pack DISABLED: host card still fires and resolves cleanly.
+    const noAsk = tempRoot('gate-off')
+    writePack(noAsk, 'fakeask', { capabilities: { askUser: true }, tools: [agentTool('question')], disabled: true })
+    const off = await runWithCard('s-ask-aff-off', 'r-ask-aff-off', noAsk, { choice: 'once' })
+    check(
+      '⑨d with the ask pack DISABLED the host card still fires',
+      off.events.some((e) => e.kind === 'approval_request') && off.responses[0]?.ok === true,
+      JSON.stringify({ kinds: off.events.map((e) => e.kind) }),
+    )
+    check(
+      '⑨e with the ask pack DISABLED it resolves cleanly to user-allow',
+      off.decision.allow === true && off.decision.source === 'user-allow',
+      JSON.stringify(off.decision),
+    )
+
+    // (c) user denies on the card: source user-deny, no plugin_* tool names.
+    const denied = await runWithCard('s-ask-aff-deny', 'r-ask-aff-deny', noAsk, {
+      choice: 'deny',
+      reason: 'not now',
+    })
+    check(
+      '⑨f denying on the card returns allow:false, source:user-deny',
+      denied.decision.allow === false && denied.decision.source === 'user-deny',
+      JSON.stringify(denied.decision),
+    )
+    check(
+      '⑨g denial copy never names any disabled plugin_* tool',
+      !/plugin_[A-Za-z0-9_-]+/.test(denied.decision.reason) && !/plugin\.[a-z0-9]/.test(denied.decision.reason),
+      denied.decision.reason,
+    )
+
+    // (d) attended run with NO approval UI channel fails closed (source rules),
+    // never emits ask-pending, never names a disabled plugin_* tool.
+    const noUiRoot = tempRoot('gate-no-ui')
+    writePack(noUiRoot, 'fakeask', { capabilities: { askUser: true }, tools: [agentTool('question')], disabled: true })
+    process.env['FATIAO_DATA_ROOT'] = noUiRoot
+    resetGate()
+    rememberRunContext('s-ask-aff-noui', 'r-ask-aff-noui', { cwd: ws, approvals: 'auto', attended: true })
+    const noUi = await decideToolCall({
+      sessionId: 's-ask-aff-noui',
+      runId: 'r-ask-aff-noui',
+      toolName: 'bash',
+      args: { command: 'quiet-tool --affordance' },
+    })
+    check(
+      '⑨h attended call with NO approval UI channel fails closed (source:rules)',
+      noUi.allow === false && noUi.source === 'rules' && noUi.source !== 'ask-pending',
+      JSON.stringify(noUi),
+    )
+    check(
+      '⑨i no-UI failure never emits ask-pending and never names a disabled plugin_* tool',
+      !/ask-pending/i.test(noUi.source) &&
+        !/plugin_[A-Za-z0-9_-]+/.test(noUi.reason) &&
+        !/plugin\.[a-z0-9]/.test(noUi.reason),
+      noUi.reason,
+    )
+
+    // (e) broken dataRoot (`agent/plugins` is a regular file): decideToolCall
+    // still prompts on the host card and resolves cleanly; resolveAskToolName
+    // degrades to '' without throwing.
+    const filesRoot = tempRoot('gate-throw')
+    mkdirSync(join(filesRoot, 'agent'), { recursive: true })
+    writeFileSync(join(filesRoot, 'agent', 'plugins'), 'not a directory')
+    let askName = 'unset'
+    let askThrew = false
+    try {
+      askName = resolveAskToolName(filesRoot)
+    } catch {
+      askThrew = true
+    }
+    check(
+      '⑨j broken dataRoot: resolveAskToolName degrades to "" without throwing',
+      !askThrew && askName === '',
+      JSON.stringify({ askName, askThrew }),
+    )
+    const broken = await runWithCard('s-ask-aff-broken', 'r-ask-aff-broken', filesRoot, { choice: 'once' })
+    check(
+      '⑨k broken dataRoot: decideToolCall still prompts on the host card and resolves cleanly',
+      broken.events.some((e) => e.kind === 'approval_request') &&
+        broken.decision.allow === true &&
+        broken.decision.source === 'user-allow',
+      JSON.stringify({ decision: broken.decision, kinds: broken.events.map((e) => e.kind) }),
+    )
+  } finally {
+    endApprovalRunContext('s-ask-aff-on')
+    endApprovalRunContext('s-ask-aff-off')
+    endApprovalRunContext('s-ask-aff-deny')
+    endApprovalRunContext('s-ask-aff-noui')
+    endApprovalRunContext('s-ask-aff-broken')
+    __resetApprovalUiForTest()
+    __resetApprovalState()
+    __resetApprovalMemoryForTest()
+    if (prevGuardian === undefined) delete process.env['FATIAO_APPROVAL_GUARDIAN']
+    else process.env['FATIAO_APPROVAL_GUARDIAN'] = prevGuardian
+  }
 }
 
 // ── ⑩ the helper stays pure node fs (no electron in its graph) ──────────────

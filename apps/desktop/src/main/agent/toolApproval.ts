@@ -1,47 +1,41 @@
 /**
  * toolApproval — the auto-approval gate for tool calls.
  *
- * TWO LAYERS: deterministic rules (Layer 0) + unclassified -> agent asks the user.
+ * THREE-LAYER SMART GATE (plus fail-closed Pre-Gate floors):
  *
- *   Layer 0  deterministic shape rules (`approvalRules.ts`, ON by default).
- *            `allow`  — a safe, recoverable, in-workspace (or strict-read) call
- *                       is allowed by code.
- *            `deny`   — a DANGER_DENY_IDS call is denied outright.
- *            `uncovered` — everything else (including a `block` rule that is not
- *                       on the deny list) is carried to the terminal below.
- *   Layer 1  (none) — there is no local model and no model reviewer any more.
- *            The terminal for an `uncovered` call is decided by CODE from two
- *            facts: is the call safe (recoverable ∧ inside the workspace), and
- *            is a user attending this run (`attended`)?
+ *   `approvals: 'skip'` (composer 跳过 / yolo) bypasses the whole gate.
+ *   Aborted runs fail closed before any approval work.
  *
- * Before Layer 0 sit the builtin fast paths, decided by code with no model call:
- * Tier 1 safe reads (`SAFE_READ_TOOLS`), Tier 2 in-workspace writes and the
- * calling pack's own tools (`routineAllowlist.ts`). `approvals: 'skip'`
- * (composer 跳过 / yolo) bypasses the whole gate.
+ *   Pre-Gate floors (cannot be waived by allowlist, memory, routine rules,
+ *   Guardian, or a human card):
+ *     * hardline safety floor (`agent/approvalDetection.ts`)
+ *     * user custom `denyPatterns` (`agent/approvalPolicy.ts`)
  *
- * THE TERMINAL (uncovered, after the routine allowlist):
- *   * a permit is pending for this exact call (session + call key) within 5
- *     minutes → allow, and remember the call for the session (source
- *     `ask-allow`); the same shape will then be allowed by memory (source
- *     `memory`) for the rest of the session.
- *   * `!safe` (irreversible or outside the workspace) → DENY, fail-closed
- *     (source `rules`). Feeds the circuit breaker: this is a real denial.
- *   * `safe && attended` → BLOCK with an instruction to ask the user, and record
- *     a 5-minute permit so an EXACT re-issue is allowed (source `ask-pending`).
- *     This is not a denial: it does NOT feed the breaker and never terminates.
- *   * `safe && !attended` → allow (source `ask-unanswered`, audited
- *     `unanswered:true`): an unattended run has nobody to answer, so the gate
- *     would otherwise park a long task forever.
+ *   Layer 0 — deterministic rules (`approvalRules.ts`, ON by default):
+ *     `allow` — a safe, recoverable, in-workspace (or strict-read) call is
+ *     allowed by code. `deny` — a DANGER_DENY rule is denied outright.
+ *     `uncovered` — everything else proceeds. Before Layer 0 sit the builtin
+ *     fast paths: safe reads (`SAFE_READ_TOOLS`), in-workspace writes and the
+ *     calling pack's own tools (`routineAllowlist.ts`).
  *
- * SOFT BOUNDARY (user decision, verbatim): the allow path relies on the agent
- * being told to ASK the user and then re-issuing the same call. The host cannot
- * verify the agent actually asked — the user explicitly allowed a plain
- * conversational question, which the host never sees. The hard gates remain the
- * danger-rule deny list and the `!safe` fail-closed denial.
+ *   Between Layer 0 and Guardian sit the user permanent allowlist
+ *   (`allowPatterns`, refused for compound/manualOnly/scanIncomplete calls),
+ *   approval memory and the routine allowlist (never for block/manualOnly/
+ *   scanIncomplete calls).
  *
- * Fail-closed throughout: an aborted run and a danger-list deny both DENY, and
- * the reason is handed back to the model as the blocked tool result (with the
- * anti-circumvention instruction) so it can adapt.
+ *   Layer 1 — Guardian auxiliary LLM (`approvalGuardian.ts`): reviews the
+ *     flagged call with comment-stripped XML-isolated input. `approve` allows
+ *     once (source `guardian`); `deny` denies unless an attended run has a live
+ *     card, in which case it falls through with one-shot-only confirmation;
+ *     `escalate` (including disabled/unavailable/failed Guardian) falls through.
+ *
+ *   Layer 2 — blocking host approval card (`approvalUi.ts`): when the run is
+ *     attended and a live approval channel exists, a real blocking card asks
+ *     the human and resolves to `user-allow`, `user-deny`, `user-timeout`, or
+ *     `aborted`. Manual-only / scan-incomplete / Guardian-denied calls are
+ *     restricted to one-time approval. Unattended runs fail closed
+ *     (`source: unattended`), and attended runs with no live UI channel also
+ *     fail closed (`source: rules`). All denials carry anti-circumvention copy.
  */
 
 import { lstatSync, realpathSync, readFileSync } from 'node:fs'
@@ -1103,8 +1097,10 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
     }
   }
 
-  const manualOnly = Boolean(ruled?.manualOnlyReason)
-  const scanIncomplete = Boolean(ruled?.scanIncomplete)
+  const manualOnly = Boolean(ruled?.manualOnlyReason || analysis?.manualOnlyReason)
+  const scanIncomplete = Boolean(
+    ruled?.scanIncomplete || analysis?.scanIncomplete || analysis?.hasHiddenUnicode,
+  )
 
   // 6. User permanent allowlist — checked AFTER hardline/denylist/DANGER rules.
   if (
@@ -1237,7 +1233,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
   if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
     const oneShot = manualOnly || scanIncomplete || guardianVerdict === 'deny'
     const oneShotReason = manualOnly
-      ? ruledEval.manualOnlyReason!
+      ? ruledEval.manualOnlyReason ?? analysis?.manualOnlyReason ?? 'Manual confirmation required.'
       : scanIncomplete
         ? 'Command analysis was incomplete or contained hidden characters; only one-time approval is permitted.'
         : guardianVerdict === 'deny'
