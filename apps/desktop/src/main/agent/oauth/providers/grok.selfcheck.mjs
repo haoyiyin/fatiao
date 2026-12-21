@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { createGrokOAuthAdapter, grokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders, getGrokClientVersion, setGrokClientVersion } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
+import { isFallbackModelList } from './shared.ts'
 import http from 'node:http'
 
 let passed = 0
@@ -1228,6 +1229,180 @@ await test('grok selfcheck: concurrent refresh shares one single-flight network 
     assert.strictEqual(a.access, 'new-access')
     assert.strictEqual(b.access, 'new-access')
     assert.strictEqual(c.access, 'new-access')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === fallback marking: failed discovery is marked, live discovery is not ===
+await test('grok selfcheck: listModels marks fallback catalog and leaves live discovery unmarked', async () => {
+  const realFetch = globalThis.fetch
+  const cred = { type: 'oauth', access: 'tok', refresh: '', expires: Date.now() + 3600_000 }
+  const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'https://cli-chat-proxy.grok.com/v1' })
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [{ id: 'grok-4.7' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const live = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+    assert.strictEqual(isFallbackModelList(live), false, 'live discovery must stay unmarked')
+
+    globalThis.fetch = async () => new Response('upstream down', { status: 502 })
+    const fallback = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+    assert.strictEqual(isFallbackModelList(fallback), true, 'fallback catalog must be marked')
+    assert.deepStrictEqual(fallback.map(m => m.id), GROK_FALLBACK_MODELS.map(m => m.id))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+function grokLoginDeviceResponse() {
+  return new Response(JSON.stringify({
+    device_code: 'xai-device-123',
+    user_code: 'XAI-456',
+    verification_uri: 'https://accounts.x.ai/oauth2/device',
+    verification_uri_complete: 'https://accounts.x.ai/oauth2/device?user_code=XAI-456',
+    expires_in: 60,
+    interval: 1,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+function makeLoginStore() {
+  const entries = new Map()
+  return {
+    entries,
+    store: {
+      read: async (key) => entries.get(key) || null,
+      modify: async (key, fn) => {
+        const existing = entries.get(key) || {}
+        const updated = await fn(existing)
+        entries.set(key, updated)
+        return updated
+      },
+    },
+  }
+}
+
+await test('grok selfcheck: pollForToken recovers from transient fetch errors and 503', async () => {
+  const realFetch = globalThis.fetch
+  const { store, entries } = makeLoginStore()
+  let tokenCalls = 0
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === 'https://auth.x.ai/oauth2/device/code') return grokLoginDeviceResponse()
+    if (href === 'https://auth.x.ai/oauth2/token') {
+      tokenCalls++
+      if (tokenCalls === 1) throw new TypeError('fetch failed')
+      if (tokenCalls === 2) return new Response('unavailable', { status: 503 })
+      if (tokenCalls === 3) return new Response(JSON.stringify({ error: 'authorization_pending' }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({ access_token: 'recovered-token', refresh_token: 'r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai', credentialStore: store })
+    await adapter.login({
+      notify: () => {},
+      prompt: async () => { throw new Error('prompt should not be called') },
+      signal: new AbortController().signal,
+    })
+    assert.strictEqual(tokenCalls, 4, 'must retry transient error, 503, and pending before success')
+    assert.strictEqual(entries.get('grok-oauth')?.access, 'recovered-token')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: pollForToken resets transient failure streak after authorization_pending', async () => {
+  const realFetch = globalThis.fetch
+  const { store, entries } = makeLoginStore()
+  let tokenCalls = 0
+  const plan = [
+    () => { throw new TypeError('fetch failed') },
+    () => { throw new TypeError('fetch failed') },
+    () => { throw new TypeError('fetch failed') },
+    () => new Response(JSON.stringify({ error: 'authorization_pending' }), { status: 400, headers: { 'Content-Type': 'application/json' } }),
+    () => { throw new TypeError('fetch failed') },
+    () => { throw new TypeError('fetch failed') },
+    () => { throw new TypeError('fetch failed') },
+    () => new Response(JSON.stringify({ access_token: 'after-reset', refresh_token: 'r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ]
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === 'https://auth.x.ai/oauth2/device/code') return grokLoginDeviceResponse()
+    if (href === 'https://auth.x.ai/oauth2/token') {
+      const step = plan[tokenCalls++]
+      if (!step) throw new Error('too many token calls')
+      return step()
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai', credentialStore: store })
+    await adapter.login({
+      notify: () => {},
+      prompt: async () => { throw new Error('prompt should not be called') },
+      signal: new AbortController().signal,
+    })
+    assert.strictEqual(tokenCalls, 8, 'six transient errors split by pending must not trip the 5-failure cap')
+    assert.strictEqual(entries.get('grok-oauth')?.access, 'after-reset')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: pollForToken fails cleanly after 5 consecutive transient network errors', async () => {
+  const realFetch = globalThis.fetch
+  const { store } = makeLoginStore()
+  let tokenCalls = 0
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === 'https://auth.x.ai/oauth2/device/code') return grokLoginDeviceResponse()
+    if (href === 'https://auth.x.ai/oauth2/token') {
+      tokenCalls++
+      throw new TypeError('fetch failed')
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai', credentialStore: store })
+    await assert.rejects(
+      () => adapter.login({
+        notify: () => {},
+        prompt: async () => { throw new Error('prompt should not be called') },
+        signal: new AbortController().signal,
+      }),
+      /Token poll failed/,
+      'five consecutive network errors must surface Token poll failed',
+    )
+    assert.strictEqual(tokenCalls, 5, 'must stop on the fifth consecutive transient failure')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: pollForToken fails immediately on non-retryable HTTP 401', async () => {
+  const realFetch = globalThis.fetch
+  const { store } = makeLoginStore()
+  let tokenCalls = 0
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === 'https://auth.x.ai/oauth2/device/code') return grokLoginDeviceResponse()
+    if (href === 'https://auth.x.ai/oauth2/token') {
+      tokenCalls++
+      return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai', credentialStore: store })
+    await assert.rejects(
+      () => adapter.login({
+        notify: () => {},
+        prompt: async () => { throw new Error('prompt should not be called') },
+        signal: new AbortController().signal,
+      }),
+      /Token poll failed: 401/,
+      '401 must fail with Token poll failed: 401',
+    )
+    assert.strictEqual(tokenCalls, 1, '401 must not be retried')
   } finally {
     globalThis.fetch = realFetch
   }
