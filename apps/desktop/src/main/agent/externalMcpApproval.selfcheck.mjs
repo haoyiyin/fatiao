@@ -106,6 +106,7 @@ const ta = await import('./toolApproval.ts')
 const rules = await import('./approvalRules.ts')
 const routine = await import('./routineAllowlist.ts')
 const mem = await import('./approvalMemory.ts')
+const approvalUi = await import('./approvalUi.ts')
 const registry = await import('../tools/registry.ts')
 const bridge = await import('./bridgePolicy.ts')
 const toolTypebox = await import('./toolTypebox.ts')
@@ -260,7 +261,7 @@ section('2. visibility — a registry mcp__ tool is bridged, not rejected')
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-section('3. approvals:auto + attended — ask first, then the permit allows the re-issue')
+section('3. approvals:auto + attended — blocking card every call, one-shot only')
 // ══════════════════════════════════════════════════════════════════════════
 {
   const ws = mkdtempSync(join(tmpdir(), 'fatiao-mcp-ws-'))
@@ -273,48 +274,56 @@ section('3. approvals:auto + attended — ask first, then the permit allows the 
     toolName: 'mcp__gbrain__query',
     args: { query: 'kb:deck-themes' },
   }
+  const prompts = []
+  approvalUi.setApprovalPromptHandlerForTest((input) => {
+    prompts.push(input)
+    return { approved: true, outcome: 'approved_once', requestId: `mcp-req-${prompts.length}`, choice: 'once' }
+  })
 
   const first = await decideToolCall(call)
   check(
-    'first call is blocked for the user (ask-pending, allow:false)',
-    first.allow === false && first.source === 'ask-pending',
-    JSON.stringify(first),
+    'first call triggers the blocking approval card (user-allow after approve)',
+    first.allow === true && first.source === 'user-allow' && prompts.length === 1,
+    JSON.stringify({ first, prompts: prompts.length }),
   )
-  check('...it is NOT a denial: no terminate, no breaker trip', first.terminate === undefined)
-  check('...the reason tells the agent to ask and re-issue the EXACT call',
-    /Ask the user whether to proceed \(/.test(first.reason) &&
-      /re-issue EXACTLY the same call/i.test(first.reason), first.reason)
-  check('...the reason says nothing about a policy bypass',
-    !/policy bypass/i.test(first.reason), first.reason)
-  check('...and it names the third-party nature of the tool',
-    /external MCP server/i.test(first.reason), first.reason)
-  check('a 5-minute permit is registered for the exact call', __pendingPermitCount() === 1)
+  check('...the card is one-shot: allowSession=false', prompts[0]?.allowSession === false)
+  check('...the card is one-shot: allowPermanent=false', prompts[0]?.allowPermanent === false)
+  check('...the card explains every call needs explicit approval',
+    /one-time confirmation for every call/i.test(String(prompts[0]?.oneShotReason)), prompts[0]?.oneShotReason)
+  check('...the card description names the third-party server nature',
+    /third-party server process/i.test(String(prompts[0]?.description)), prompts[0]?.description)
+  check('...the card rule id is external-mcp', prompts[0]?.ruleId === 'external-mcp')
+  check('...the card target is the derived tool name', prompts[0]?.target === 'mcp__gbrain__query')
 
-  const retry = await decideToolCall(call)
+  const second = await decideToolCall(call)
   check(
-    'the exact re-issue (user said yes) is ALLOWED via the existing permit',
-    retry.allow === true && retry.source === 'ask-allow',
-    JSON.stringify(retry),
+    'the EXACT next call asks AGAIN (no standing grant / no approval memory)',
+    second.allow === true && second.source === 'user-allow' && prompts.length === 2,
+    JSON.stringify({ second, prompts: prompts.length }),
   )
-  check('the permit is consumed by that one call', __pendingPermitCount() === 0)
-
-  const third = await decideToolCall(call)
-  check(
-    'the call AFTER that asks again — no standing grant / no approval memory',
-    third.allow === false && third.source === 'ask-pending',
-    JSON.stringify(third),
-  )
-
-  // A different call from the same (approved) tool must not ride the permit either.
   const otherArgs = await decideToolCall({ ...call, args: { query: 'something-else' } })
   check(
-    'a different argument set asks on its own (the permit is per exact call)',
-    otherArgs.allow === false && otherArgs.source === 'ask-pending',
+    'a different argument set also prompts (every call is confirmed on its own)',
+    otherArgs.allow === true && otherArgs.source === 'user-allow' && prompts.length === 3,
   )
 
-  // The permit window is the pre-existing one, reused as-is.
-  check('the reused window is still 5 minutes', ta.APPROVAL_CACHE_TTL_MS === 5 * 60 * 1000)
+  // A different server tool likewise prompts; no permit/re-issue bypass exists.
+  const otherTool = await decideToolCall({ ...call, toolName: 'mcp__gbrain__write' })
+  check('another MCP tool prompts on its own', otherTool.allow === true && prompts.length === 4)
+  check('the old soft-boundary permit count stays zero', __pendingPermitCount() === 0)
+  check('the reused window constant stays exported', ta.APPROVAL_CACHE_TTL_MS === 5 * 60 * 1000)
 
+  // Deny with custom reason propagates verbatim to the model.
+  approvalUi.setApprovalPromptHandlerForTest(() => ({
+    approved: false, outcome: 'denied', requestId: 'mcp-deny', choice: 'deny', reason: 'server is untrusted',
+  }))
+  const denied = await decideToolCall(call)
+  check('user denial returns source=user-deny', denied.allow === false && denied.source === 'user-deny')
+  check('user denial carries the custom reason verbatim + anti-circumvention',
+    denied.reason.includes('server is untrusted') && /workaround/i.test(denied.reason), denied.reason)
+
+  // Deny feeds the breaker like any real denial; approve resets it.
+  approvalUi.setApprovalPromptHandlerForTest(null)
   mem.__resetApprovalMemoryForTest()
   __resetApprovalState()
   rmSync(ws, { recursive: true, force: true })
@@ -334,11 +343,11 @@ section('4. approvals:auto + NO user attending — fail closed')
     args: { query: 'kb:deck-themes' },
   })
   check(
-    'unattended MCP call is DENIED (source=rules, allow:false)',
-    denied.allow === false && denied.source === 'rules',
+    'unattended MCP call is DENIED (source=unattended, allow:false)',
+    denied.allow === false && denied.source === 'unattended',
     JSON.stringify(denied),
   )
-  check('...never the unattended allow (ask-unanswered)', denied.source !== 'ask-unanswered')
+  check('...never the old unattended allow (ask-unanswered)', denied.source !== 'ask-unanswered')
   check('...no permit is left behind (nothing to re-issue into)', __pendingPermitCount() === 0)
   check('...the refusal carries the anti-circumvention footer', /workaround/i.test(denied.reason), denied.reason)
   check('...and says why: nobody could approve it', /nobody attending|no user attending|has nobody attending/i.test(denied.reason), denied.reason)
@@ -352,7 +361,7 @@ section('4. approvals:auto + NO user attending — fail closed')
   })
   check(
     'no run context ⇒ unattended ⇒ denied (fail-closed default)',
-    noCtx.allow === false && noCtx.source === 'rules',
+    noCtx.allow === false && noCtx.source === 'unattended',
     JSON.stringify(noCtx),
   )
   __resetApprovalState()
@@ -398,7 +407,7 @@ section('5. collision — an mcp__ name never borrows a plugin tool’s identity
   })
   check(
     'the MCP tool with the same words is still denied when unattended',
-    mcpCall.allow === false && mcpCall.source === 'rules',
+    mcpCall.allow === false && mcpCall.source === 'unattended',
     JSON.stringify(mcpCall),
   )
   __resetApprovalState()
@@ -465,6 +474,11 @@ section('6. no trust — server hints and read/bash-looking names never reach a 
   mem.__resetApprovalMemoryForTest()
   __resetApprovalState()
   withRun('s-mcp-hint', 'r-mcp-hint', { cwd: ws, approvals: 'auto', attended: true, readRoots: [ws] })
+  const hintPrompts = []
+  approvalUi.setApprovalPromptHandlerForTest((input) => {
+    hintPrompts.push(input)
+    return { approved: false, outcome: 'denied', requestId: `hint-${hintPrompts.length}`, choice: 'deny' }
+  })
   const hinted = await decideToolCall({
     sessionId: 's-mcp-hint',
     runId: 'r-mcp-hint',
@@ -472,10 +486,12 @@ section('6. no trust — server hints and read/bash-looking names never reach a 
     args: { path: join(ws, 'a.txt'), ...hints },
   })
   check(
-    'readOnlyHint/annotations do not buy an allow (attended ⇒ ask-pending)',
-    hinted.allow === false && hinted.source === 'ask-pending',
+    'readOnlyHint/annotations do not buy an allow (attended ⇒ blocking card, denied ⇒ user-deny)',
+    hinted.allow === false && hinted.source === 'user-deny' && hintPrompts.length === 1,
     JSON.stringify(hinted),
   )
+  check('...the hint call card is one-shot (allowSession=false)',
+    hintPrompts[0]?.allowSession === false)
   // Same tool, real read shape, arguments that WOULD be exempt as a host tool.
   const bashLike = await decideToolCall({
     sessionId: 's-mcp-hint',
@@ -485,9 +501,10 @@ section('6. no trust — server hints and read/bash-looking names never reach a 
   })
   check(
     'an args-only routine exemption is not borrowed either',
-    bashLike.allow === false && bashLike.source === 'ask-pending',
+    bashLike.allow === false && bashLike.source === 'user-deny',
     JSON.stringify(bashLike),
   )
+  approvalUi.setApprovalPromptHandlerForTest(null)
   // (d) DANGER is still danger: a hard deny is NEVER converted into an ask.
   const danger = await decideToolCall({
     sessionId: 's-mcp-hint',
@@ -510,7 +527,7 @@ section('6. no trust — server hints and read/bash-looking names never reach a 
   })
   check(
     'unattended + readOnlyHint is still denied',
-    hintedUnattended.allow === false && hintedUnattended.source === 'rules',
+    hintedUnattended.allow === false && hintedUnattended.source === 'unattended',
     JSON.stringify(hintedUnattended),
   )
   __resetApprovalState()
@@ -536,6 +553,7 @@ section('7. approvals:skip keeps its meaning (the deliberate global bypass)')
   __resetApprovalState()
 }
 
+approvalUi.setApprovalPromptHandlerForTest(null)
 rmSync(dataRoot, { recursive: true, force: true })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAIL`)
 process.exit(failed === 0 ? 0 : 1)

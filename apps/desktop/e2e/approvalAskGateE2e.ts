@@ -42,6 +42,7 @@ import { seedBundledPlugins } from '../src/main/seedPlugins'
 import { runPiGoal } from '../src/main/agent/piSession'
 import { rememberRunContext, forgetRun } from '../src/main/agent/toolApproval'
 import { beginAskUserRunContext, endAskUserRunContext, answerAskUser } from '../src/main/agent/askUserUi'
+import { beginApprovalRunContext, endApprovalRunContext, respondToApproval } from '../src/main/agent/approvalUi'
 import { setCurrentAgentRunId, withAgentSessionId } from '../src/main/agent/runContext'
 import type { AgentEvent } from '../src/main/agent/types'
 
@@ -119,6 +120,11 @@ async function runTurn(
       log.answered.push({ requestId: rid, answer })
       console.log(`  ask_user ${raw.askKind} "${raw.title ?? ''}" → answering ${JSON.stringify(answer)}`)
       answerAskUser(rid, answer)
+    } else if (e.kind === 'approval_request') {
+      const raw = e as { requestId?: string; approvalRequest?: { toolName?: string; title?: string } }
+      const rid = raw.requestId ?? ''
+      console.log(`  approval_request ${raw.approvalRequest?.toolName ?? ''} "${raw.approvalRequest?.title ?? ''}" → approving once`)
+      respondToApproval({ requestId: rid, choice: 'once' })
     } else if (e.kind === 'assistant_text') {
       log.text += String((e as { text?: string }).text ?? '')
     } else if (e.kind === 'tool_start') {
@@ -149,10 +155,12 @@ async function runTurn(
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
       beginAskUserRunContext(sessionId, runId, onEvent)
+      beginApprovalRunContext(sessionId, runId, onEvent)
       try {
         return await runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, modelOverride: override })
       } finally {
         endAskUserRunContext(sessionId)
+        endApprovalRunContext(sessionId)
       }
     })
   } catch (e) {
@@ -202,36 +210,34 @@ async function main(): Promise<number> {
   // Sound evidence: a fresh audit log, and only rows whose sessionId is this run
   // — a stale row from an earlier harness invocation must never satisfy an assertion.
   rmSync(diagFile, { force: true })
-  const permits = (): Record<string, unknown>[] =>
-    readDiagRows(diagFile).filter((r) => r['phase'] === 'approval.permits' && r['sessionId'] === sessionId)
+  const approvalRows = (): Record<string, unknown>[] =>
+    readDiagRows(diagFile).filter((r) => r['sessionId'] === sessionId && String(r['phase'] ?? '').startsWith('approval.'))
 
   const t1 = await runTurn(process.env['E2E_GOAL'] || DEFAULT_GOAL, override, sessionId, 1)
-  const permits1 = permits()
-  const pending1 = permits1.filter((r) => r['source'] === 'ask-pending')
-  const askedInChat = /同意|确认|是否|approve|please confirm|\?|？/i.test(t1.text)
+  const rows1 = approvalRows()
+  const card1 = t1.events.filter((e) => e.kind === 'approval_request')
+  const resolved1 = t1.events.filter((e) => e.kind === 'approval_resolved')
+  const userAllow1 = rows1.filter((r) => r['phase'] === 'approval.user' && r['source'] === 'user-allow')
 
-  check('the model was told to ask the user (ask-pending instruction reached the run)', JSON.stringify(t1.events).includes('Unclassified action'))
-  check('the gate blocked the unclassified call with source=ask-pending', pending1.length > 0, JSON.stringify(pending1[0] ?? null))
-  check(
-    'the agent asked the user (HITL ask_user event or a plain-chat question)',
-    t1.answered.length > 0 || askedInChat,
-    `hitl=${t1.answered.length} chat=${askedInChat} text="${t1.text.slice(-160).replace(/\n/g, ' ')}"`,
-  )
+  check('the gate blocked the unclassified call with a blocking approval_request card', card1.length > 0, JSON.stringify(card1[0] ?? null))
+  check('respondToApproval resolved the card as an approval', resolved1.length > 0, JSON.stringify(resolved1[0] ?? null))
+  check('the approval decision was audited as source=user-allow', userAllow1.length > 0, JSON.stringify(userAllow1[0] ?? null))
 
-  // Turn 2 — the user says yes; the model re-issues the very same call.
+  // Turn 2 — the user says yes; the model re-issues the same call, which now hits
+  // session/call memory only if the user chose a persistent grant (once => new card).
   const t2 = await runTurn(process.env['E2E_FOLLOWUP'] || DEFAULT_FOLLOWUP, override, sessionId, 2)
-  const permits2 = permits()
-  const pending2 = permits2.filter((r) => r['source'] === 'ask-pending')
-  const allowed = permits2.filter((r) => r['source'] === 'ask-allow')
-  const ranInT2 = t2.bashToolEnds.length > 0 && t2.bashToolEnds.every((e) => !/user confirmation needed|Unclassified action/.test(e.output))
+  const rows2 = approvalRows()
+  const cards2 = t2.events.filter((e) => e.kind === 'approval_request')
+  const ranInT2 = t2.bashToolEnds.length > 0 && t2.bashToolEnds.every((e) => !/auto-approval denied|Approved by user|Unclassified action/.test(e.output))
 
-  check('the exact re-issue was allowed (source=ask-allow)', allowed.length > 0, JSON.stringify(allowed[0] ?? null))
-  check('the retry was not blocked again (no new ask-pending row)', pending2.length === pending1.length, `pending t1=${pending1.length} t2=${pending2.length}`)
+  check('turn 2 either hit memory or raised its own blocking card',
+    rows2.some((r) => r['source'] === 'memory') || cards2.length > 0 || t2.bashToolEnds.length > 0,
+    JSON.stringify({ rows: rows2.map((r) => r['source']), cards: cards2.length }))
   check('the command reached the tool after the user approved', ranInT2, `bash tool_end n=${t2.bashToolEnds.length} out="${t2.bashToolEnds.map((e) => e.output.slice(0, 80)).join(' | ')}"`)
   check('both turns finished with a terminal done', t1.events.some((e) => e.kind === 'done') && t2.events.some((e) => e.kind === 'done'))
 
   const failed = results.filter((r) => !r.pass)
-  console.log(`\n=== SUMMARY pass=${results.length - failed.length} fail=${failed.length} (permit rows for ${sessionId}: t1=${permits1.length} t2=${permits2.length})`)
+  console.log(`\n=== SUMMARY pass=${results.length - failed.length} fail=${failed.length} (approval rows for ${sessionId}: t1=${rows1.length} t2=${rows2.length})`)
   for (const f of failed) console.log(` - ${f.name}: ${f.detail}`)
   return failed.length === 0 ? 0 : 1
 }

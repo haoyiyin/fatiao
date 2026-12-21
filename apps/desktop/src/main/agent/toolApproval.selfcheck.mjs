@@ -77,6 +77,8 @@ import {
   routineAllowlistDisabled,
 } from './routineAllowlist.ts'
 import * as mem from './approvalMemory.ts'
+import * as approvalUi from './approvalUi.ts'
+import { setApprovalPolicyForTest } from './approvalPolicy.ts'
 
 let passed = 0
 let failed = 0
@@ -445,95 +447,143 @@ check('跳过 writes one audit row per run', skipLogged)
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-// Layer 0 ON — the new unclassified terminal (plan section 2, items 1–6)
+// Layer 0 ON — Smart Gate terminal (Guardian → blocking card / fail closed)
 // ══════════════════════════════════════════════════════════════════════════
 {
   const ws = mkdtempSync(join(tmpdir(), 'fatiao-terminal-'))
-  // Each sub-block uses its OWN session id: pending permits and session
-  // approval memory are keyed by session, so distinct ids keep the blocks
-  // independent (and double as a cross-session isolation check).
   process.env['FATIAO_APPROVAL_RULES'] = '1'
   const mk = (tag) => ({ sid: `s-term-${tag}`, run: `r-term-${tag}` })
+  const tick = () => new Promise((r) => setTimeout(r, 0))
 
-  // ---- (2) safe && attended → ask-pending → (4) ask-allow → (5) memory -----
+  // ---- unattended / no-channel fail-closed ---------------------------------
   {
     mem.__resetApprovalMemoryForTest()
     __resetApprovalState()
-    const { sid, run } = mk('attend')
-    rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
-    const safeCall = { sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } }
-
-    const pending = await decideToolCall(safeCall)
-    check('ask-pending: safe+attended uncovered call is blocked (allow:false)', pending.allow === false && pending.source === 'ask-pending', JSON.stringify(pending))
-    check('ask-pending: never sets terminate', pending.terminate === undefined)
-    check('ask-pending: a permit is registered', __pendingPermitCount() === 1)
-    // #229: the ask tool NAME is resolved at gate time (this process may or may
-    // not have an enabled ask pack under its data root), so pin the SHAPE here:
-    // the refusal must still tell the model to ASK the user and to re-issue
-    // EXACTLY the same call. Both halves of the old assertion are kept — only
-    // its hardcoded tool name moves to askAffordance.selfcheck.mjs, which owns
-    // the name-specific coverage.
-    check('ask-pending: reason tells the agent to ask and re-issue the EXACT call',
-      /Ask the user whether to proceed \(/.test(pending.reason) &&
-      /\((?:[A-Za-z0-9_-]+, or )?just ask in your reply\)/.test(pending.reason) &&
-      /re-issue EXACTLY the same call/i.test(pending.reason), pending.reason)
-    check('ask-pending: reason never says policy bypass (late reply must not look like a dead-end)',
-      !/policy bypass/i.test(pending.reason), pending.reason)
-    check('ask-pending: reason says ask again if the 5-minute window expired',
-      /ask them again/i.test(pending.reason) && /expired/i.test(pending.reason), pending.reason)
-
-    const retry = await decideToolCall(safeCall)
-    check('ask-allow: the exact re-issue within the permit is allowed', retry.allow === true && retry.source === 'ask-allow', JSON.stringify(retry))
-    check('ask-allow: the permit is consumed', __pendingPermitCount() === 0)
-    check('ask-allow: reason says the same call was already approved this session', /already approved for this session/i.test(retry.reason))
-
-    const again = await decideToolCall(safeCall)
-    check('memory: the same call after ask-allow is allowed by session memory', again.allow === true && again.source === 'memory', JSON.stringify(again))
-  }
-
-  // ---- (6) permit TTL expiry → back to ask-pending -------------------------
-  {
-    mem.__resetApprovalMemoryForTest()
-    __resetApprovalState()
-    __setApprovalNowForTest(1_000_000)
-    const { sid, run } = mk('ttl')
-    rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
-    const safeCall = { sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } }
-    const t1 = await decideToolCall(safeCall)
-    check('TTL: the first call blocks with ask-pending', t1.allow === false && t1.source === 'ask-pending')
-    __setApprovalNowForTest(1_000_000 + APPROVAL_CACHE_TTL_MS + 1)
-    const t2 = await decideToolCall(safeCall)
-    check('TTL: after expiry the same call is ask-pending again (permit gone)',
-      t2.allow === false && t2.source === 'ask-pending', `source=${t2.source}`)
-    check('TTL: expired ask-pending does not say policy bypass',
-      !/policy bypass/i.test(t2.reason), t2.reason)
-    check('TTL: expired ask-pending tells the agent to ask again',
-      /ask them again/i.test(t2.reason), t2.reason)
-    check('TTL: 5-minute window is unchanged', APPROVAL_CACHE_TTL_MS === 5 * 60 * 1000)
-    __setApprovalNowForTest(null)
-  }
-
-  // ---- (3) safe && !attended → ask-unanswered ------------------------------
-  {
-    mem.__resetApprovalMemoryForTest()
-    __resetApprovalState()
+    approvalUi.setApprovalPromptHandlerForTest(null)
     const { sid, run } = mk('unans')
     rememberRunContext(sid, run, { cwd: ws, approvals: 'auto' })
     const unans = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-    check('ask-unanswered: a safe uncovered call with no attendance is allowed by code',
-      unans.allow === true && unans.source === 'ask-unanswered', JSON.stringify(unans))
-    check('ask-unanswered: audited with unanswered:true',
-      /no user attending/i.test(unans.reason) || /nobody could approve it/i.test(unans.reason))
+    check('unattended: a safe uncovered call with no attendance fails closed (source=unattended)',
+      unans.allow === false && unans.source === 'unattended', JSON.stringify(unans))
+    check('unattended: reason explains nobody was attending and keeps the anti-circumvention footer',
+      /no user attending/i.test(unans.reason) && unans.reason.includes(ANTI_CIRCUMVENTION))
+
+    const { sid: sid2, run: run2 } = mk('nochan')
+    rememberRunContext(sid2, run2, { cwd: ws, approvals: 'auto', attended: true })
+    const noChan = await decideToolCall({ sessionId: sid2, runId: run2, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: attended with no approval channel fails closed (source=rules)',
+      noChan.allow === false && noChan.source === 'rules', JSON.stringify(noChan))
+    check('blocking card: no-channel refusal carries the anti-circumvention footer',
+      noChan.reason.includes(ANTI_CIRCUMVENTION))
   }
 
-  // ---- (1) !safe → deny, source=rules --------------------------------------
+  // ---- blocking card: once / session / always / deny / timeout / cancelled --
   {
     mem.__resetApprovalMemoryForTest()
     __resetApprovalState()
+    setApprovalPolicyForTest({})
+    const { sid, run } = mk('card')
+    rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
+    let seen = null
+    let promptCalls = 0
+    approvalUi.setApprovalPromptHandlerForTest((input) => {
+      seen = input
+      promptCalls++
+      return { approved: true, outcome: 'approved_once', requestId: 'req-once', choice: 'once' }
+    })
+    const once = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: user "once" approves the call (source=user-allow)',
+      once.allow === true && once.source === 'user-allow', JSON.stringify(once))
+    check('blocking card: prompt carries tool, command and session/permanent choices',
+      seen?.toolName === 'bash' && seen?.command === 'quiet-tool --flag' &&
+      seen?.allowSession === true && seen?.allowPermanent === true, JSON.stringify(seen))
+    check('blocking card: no soft-boundary permit is registered (zero re-issue bypass)',
+      __pendingPermitCount() === 0)
+    const second = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: "once" is not persisted to memory (the next call prompts again)',
+      second.allow === true && second.source === 'user-allow' && promptCalls === 2,
+      `source=${second.source} calls=${promptCalls}`)
+    check('blocking card: five-minute cache TTL export stays unchanged', APPROVAL_CACHE_TTL_MS === 5 * 60 * 1000)
+
+    // deny with a custom reason returned verbatim to the model
+    approvalUi.setApprovalPromptHandlerForTest(() => ({
+      approved: false, outcome: 'denied', requestId: 'req-deny', choice: 'deny', reason: 'because I said no',
+    }))
+    const denied = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: user "deny" is a real denial (source=user-deny)',
+      denied.allow === false && denied.source === 'user-deny', JSON.stringify(denied))
+    check('blocking card: the user custom reason reaches the model verbatim',
+      denied.reason.includes('because I said no') && denied.reason.includes(ANTI_CIRCUMVENTION), denied.reason)
+
+    // timeout
+    approvalUi.setApprovalPromptHandlerForTest(() => ({
+      approved: false, outcome: 'timeout', requestId: 'req-timeout',
+    }))
+    const timedOut = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: timeout denies (source=user-timeout)',
+      timedOut.allow === false && timedOut.source === 'user-timeout', JSON.stringify(timedOut))
+    check('blocking card: timeout reason names the configured deadline',
+      /Approval timed out after 300s without user confirmation/.test(timedOut.reason), timedOut.reason)
+
+    // cancelled
+    approvalUi.setApprovalPromptHandlerForTest(() => ({
+      approved: false, outcome: 'cancelled', requestId: 'req-cancel',
+    }))
+    const cancelled = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: cancelled returns aborted, not a denial',
+      cancelled.allow === false && cancelled.source === 'aborted' &&
+      cancelled.reason === 'Approval cancelled because the run ended.', JSON.stringify(cancelled))
+
+    // session choice persists to session memory; next identical call is memory
+    mem.__resetApprovalMemoryForTest()
+    __resetApprovalState()
+    setApprovalPolicyForTest({})
+    const sessIds = mk('session')
+    rememberRunContext(sessIds.sid, sessIds.run, { cwd: ws, approvals: 'auto', attended: true })
+    let sessionPrompts = 0
+    approvalUi.setApprovalPromptHandlerForTest(() => {
+      sessionPrompts++
+      return { approved: true, outcome: 'approved_session', requestId: 'req-session', choice: 'session' }
+    })
+    const sFirst = await decideToolCall({ sessionId: sessIds.sid, runId: sessIds.run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    const sSecond = await decideToolCall({ sessionId: sessIds.sid, runId: sessIds.run, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    check('blocking card: "session" allows the first call (source=user-allow)',
+      sFirst.allow === true && sFirst.source === 'user-allow', JSON.stringify(sFirst))
+    check('blocking card: "session" persists and the 2nd call hits memory without a prompt',
+      sSecond.allow === true && sSecond.source === 'memory' && sessionPrompts === 1,
+      `source=${sSecond.source} prompts=${sessionPrompts}`)
+
+    // always choice persists the shell command to allowPatterns
+    mem.__resetApprovalMemoryForTest()
+    __resetApprovalState()
+    setApprovalPolicyForTest({})
+    const alwaysIds = mk('always')
+    rememberRunContext(alwaysIds.sid, alwaysIds.run, { cwd: ws, approvals: 'auto', attended: true })
+    let alwaysPrompts = 0
+    approvalUi.setApprovalPromptHandlerForTest(() => {
+      alwaysPrompts++
+      return { approved: true, outcome: 'approved_always', requestId: 'req-always', choice: 'always' }
+    })
+    const aFirst = await decideToolCall({ sessionId: alwaysIds.sid, runId: alwaysIds.run, toolName: 'bash', args: { command: 'quiet-tool --always' } })
+    const aSecond = await decideToolCall({ sessionId: alwaysIds.sid, runId: alwaysIds.run, toolName: 'bash', args: { command: 'quiet-tool --always' } })
+    check('blocking card: "always" allows the first call (source=user-allow)',
+      aFirst.allow === true && aFirst.source === 'user-allow', JSON.stringify(aFirst))
+    check('blocking card: "always" adds the command to allowPatterns and the 2nd call hits allowlist',
+      aSecond.allow === true && aSecond.source === 'allowlist' && alwaysPrompts === 1,
+      `source=${aSecond.source} prompts=${alwaysPrompts}`)
+    setApprovalPolicyForTest(null)
+    approvalUi.setApprovalPromptHandlerForTest(null)
+  }
+
+  // ---- (1) !safe / irreversible uncovered -> fail closed, source=rules ------
+  {
+    mem.__resetApprovalMemoryForTest()
+    __resetApprovalState()
+    approvalUi.setApprovalPromptHandlerForTest(null)
     const { sid, run } = mk('bad')
     rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
     const irreversible = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'npm publish' } })
-    check('!safe: an irreversible uncovered call is denied outright (source=rules)',
+    check('!safe: an irreversible uncovered call with no channel is denied (source=rules)',
       irreversible.allow === false && irreversible.source === 'rules', JSON.stringify(irreversible))
     check('!safe: the reason says it matched no rule and is irreversible / outside the workspace',
       /matched no rule and is irreversible or outside the workspace/i.test(irreversible.reason))
@@ -544,21 +594,34 @@ check('跳过 writes one audit row per run', skipLogged)
       outside.allow === false && outside.source === 'rules', JSON.stringify(outside))
   }
 
-  // ---- (2b) ask-pending never feeds the breaker ----------------------------
+  // ---- breaker: user approval resets consecutive denials -------------------
   {
     mem.__resetApprovalMemoryForTest()
     __resetApprovalState()
+    setApprovalPolicyForTest({})
+    approvalUi.setApprovalPromptHandlerForTest(null)
     const { sid, run } = mk('breaker')
     rememberRunContext(sid, run, { cwd: ws, approvals: 'auto', attended: true })
-    for (let i = 0; i < BREAKER_CONSECUTIVE_DENIALS; i++) {
-      const d = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: `quiet-tool --flag ${i}` } })
-      check(`ask-pending #${i}: blocked without terminate (not a denial)`, d.allow === false && d.source === 'ask-pending' && d.terminate === undefined, JSON.stringify(d))
-    }
-    const firstDeny = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'npm publish' } })
-    check('breaker: after N ask-pending blocks the first real denial does NOT terminate',
-      firstDeny.allow === false && firstDeny.source === 'rules' && firstDeny.terminate === undefined, JSON.stringify(firstDeny))
-    const afterAllowed = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'ls -la' } })
-    check('breaker: an allow still happens after ask-pending blocks', afterAllowed.allow === true && afterAllowed.source === 'rules')
+    let mode = 'deny'
+    approvalUi.setApprovalPromptHandlerForTest(() => mode === 'allow'
+      ? { approved: true, outcome: 'approved_once', requestId: 'b-allow', choice: 'once' }
+      : { approved: false, outcome: 'denied', requestId: 'b-deny', choice: 'deny' })
+    const d1 = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b1' } })
+    const d2 = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b2' } })
+    check('breaker: 1st consecutive denial does not terminate', d1.allow === false && d1.terminate === undefined)
+    check('breaker: 2nd consecutive denial does not terminate', d2.allow === false && d2.terminate === undefined)
+    mode = 'allow'
+    const ok = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b-ok' } })
+    check('breaker: a user approval resets the consecutive counter (allow)', ok.allow === true && ok.source === 'user-allow')
+    mode = 'deny'
+    const d3 = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b3' } })
+    const d4 = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b4' } })
+    check('breaker: after reset, 1st denial again does not terminate', d3.allow === false && d3.terminate === undefined)
+    check('breaker: after reset, 2nd denial again does not terminate', d4.allow === false && d4.terminate === undefined)
+    const d5 = await decideToolCall({ sessionId: sid, runId: run, toolName: 'bash', args: { command: 'quiet-tool --b5' } })
+    check('breaker: 3rd consecutive denial terminates the turn', d5.allow === false && d5.terminate === true)
+    approvalUi.setApprovalPromptHandlerForTest(null)
+    setApprovalPolicyForTest(null)
   }
 
   // ---- (8) rules=0 → fail closed when nothing else decides -----------------
@@ -575,25 +638,25 @@ check('跳过 writes one audit row per run', skipLogged)
     process.env['FATIAO_APPROVAL_RULES'] = '1'
   }
 
-  // ---- audit: the terminal's decision rows are identifiable ----------------
-  let permitLogged = false
-  for (let i = 0; i < 80 && !permitLogged; i++) {
+  // ---- audit: Smart Gate decision rows are identifiable --------------------
+  let unattendedLogged = false
+  for (let i = 0; i < 80 && !unattendedLogged; i++) {
     await new Promise((r) => setTimeout(r, 20))
     if (!existsSync(diagFile)) continue
-    const txt = readFileSync(diagFile, 'utf8')
-    permitLogged = txt.split('\n').some((l) => l.includes('"phase":"approval.permits"') &&
-      l.includes('"source":"ask-pending"') && l.includes('"allow":false') && l.includes('"toolName":"bash"'))
+    unattendedLogged = readFileSync(diagFile, 'utf8').split('\n').some((l) =>
+      l.includes('"phase":"approval.decision"') && l.includes('"source":"unattended"') &&
+      l.includes('"allow":false') && l.includes('"unattended":true'))
   }
-  check('audit: ask-pending writes an approval.permits row (allow:false)', permitLogged)
-  let unansweredLogged = false
-  for (let i = 0; i < 80 && !unansweredLogged; i++) {
+  check('audit: unattended fail-closed writes an approval.decision row with unattended:true', unattendedLogged)
+  let userAllowLogged = false
+  for (let i = 0; i < 80 && !userAllowLogged; i++) {
     await new Promise((r) => setTimeout(r, 20))
     if (!existsSync(diagFile)) continue
-    unansweredLogged = readFileSync(diagFile, 'utf8').split('\n').some((l) =>
-      l.includes('"phase":"approval.permits"') && l.includes('"source":"ask-unanswered"') &&
-      l.includes('"unanswered":true') && l.includes('"allow":true'))
+    userAllowLogged = readFileSync(diagFile, 'utf8').split('\n').some((l) =>
+      l.includes('"phase":"approval.user"') && l.includes('"source":"user-allow"') &&
+      l.includes('"action":"allow"'))
   }
-  check('audit: ask-unanswered writes a row with unanswered:true', unansweredLogged)
+  check('audit: a blocking-card approval writes an approval.user row (source=user-allow)', userAllowLogged)
 
   rmSync(ws, { recursive: true, force: true })
 }
@@ -611,7 +674,7 @@ check('跳过 writes one audit row per run', skipLogged)
   const decide = (toolName, args) => {
     __resetApprovalState()
     mem.__resetApprovalMemoryForTest()
-    rememberRunContext('s-b', 'r-b', { cwd, readRoots, approvals: 'auto', goal: 'x' })
+    rememberRunContext('s-b', 'r-b', { cwd, readRoots, approvals: 'auto', attended: true, goal: 'x' })
     return decideToolCall({ sessionId: 's-b', runId: 'r-b', toolName, args })
   }
   const skillRead = await decide('read', { path: join(skillRoot, 'x', 'SKILL.md') })
@@ -645,7 +708,7 @@ check('跳过 writes one audit row per run', skipLogged)
   const decide = (command) => {
     __resetApprovalState()
     mem.__resetApprovalMemoryForTest()
-    rememberRunContext('s-pwsh', 'r-pwsh', { cwd: ws, readRoots: [], approvals: 'auto', goal: 'read a file' })
+    rememberRunContext('s-pwsh', 'r-pwsh', { cwd: ws, readRoots: [], approvals: 'auto', attended: true, goal: 'read a file' })
     return decideToolCall({ sessionId: 's-pwsh', runId: 'r-pwsh', toolName: 'bash', args: { command } })
   }
 

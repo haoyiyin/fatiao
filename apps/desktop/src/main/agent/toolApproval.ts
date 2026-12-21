@@ -47,7 +47,6 @@
 import { lstatSync, realpathSync, readFileSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname, join as joinPath } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
-import { resolveAskToolName } from './askAffordance'
 import { resolveLlmDataRoot } from './llmConfig'
 import {
   decideByRules,
@@ -62,6 +61,16 @@ import {
   setCallTierStore,
   shouldAutoAllow,
 } from './approvalMemory'
+import { analyzeShellCommand } from './approvalDetection'
+import {
+  addPermanentAllowPattern,
+  hasAllowlistShellOperator,
+  matchPermanentAllowlist,
+  matchUserDenyRule,
+  readActiveApprovalPolicy,
+} from './approvalPolicy'
+import { evaluateWithGuardian } from './approvalGuardian'
+import { hasApprovalChannel, requestUserApproval } from './approvalUi'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -74,12 +83,16 @@ export type ApprovalSource =
   | 'rules'
   | 'memory'
   | 'aborted'
-  /** An unattended (no human) unclassified call allowed by code. */
   | 'ask-unanswered'
-  /** A previously blocked unclassified call, re-issued within its 5-minute permit. */
   | 'ask-allow'
-  /** An unclassified, safe, attended call: blocked so the agent can ask the user. */
   | 'ask-pending'
+  | 'guardian'
+  | 'user-allow'
+  | 'user-deny'
+  | 'user-timeout'
+  | 'allowlist'
+  | 'denylist'
+  | 'unattended'
 
 export interface ApprovalDecision {
   allow: boolean
@@ -147,8 +160,6 @@ export const BREAKER_CONSECUTIVE_DENIALS = 3
 export const BREAKER_WINDOW = 50
 export const BREAKER_WINDOW_DENIALS = 10
 const CACHE_MAX_ENTRIES = 500
-/** Bound on the pending `ask-pending` permits (evict oldest past this). */
-const PERMIT_MAX_ENTRIES = 500
 
 /**
  * Tier 1 — tools with no side effect on the outside world: pure reads, the todo
@@ -402,15 +413,11 @@ export function __setApprovalNowForTest(ms: number | null): void {
 }
 
 /**
- * The pending `ask-pending` permits: key `${sessionId}|${callKey}`, value the
- * expiry timestamp. A blocked, safe, attended call records one; an EXACT
- * re-issue within the TTL is then allowed (and remembered for the session).
+ * The legacy soft-boundary permit store is gone. The count stays exported as a
+ * hard zero so stale callers/selfchecks can pin that no re-issue bypass exists.
  */
-const pendingPermits = new Map<string, number>()
-
-/** Test seam: how many permits are currently registered. */
 export function __pendingPermitCount(): number {
-  return pendingPermits.size
+  return 0
 }
 
 // M1b — approval memory tier (a). The per-call tier is THIS cache (the same
@@ -575,7 +582,6 @@ export function __resetApprovalState(): void {
   cache.clear()
   runCtx.clear()
   runStates.clear()
-  pendingPermits.clear()
   approvalNowOverride = null
 }
 
@@ -589,18 +595,6 @@ function pruneCache(now: number): void {
     const oldest = cache.keys().next().value
     if (oldest === undefined) break
     cache.delete(oldest)
-  }
-}
-
-/** Drop expired permits and evict the oldest past the cap. */
-function prunePermits(now: number): void {
-  for (const [k, expiresAt] of pendingPermits) {
-    if (expiresAt <= now) pendingPermits.delete(k)
-  }
-  while (pendingPermits.size > PERMIT_MAX_ENTRIES) {
-    const oldest = pendingPermits.keys().next().value
-    if (oldest === undefined) break
-    pendingPermits.delete(oldest)
   }
 }
 
@@ -723,258 +717,51 @@ function memoryAllow(
   }
 }
 
-/** The same key the approval-memory call tier uses (single definition there). */
-function cacheKey(req: ApprovalRequest): string {
-  return callKeyFor({ sessionId: req.sessionId, toolName: req.toolName, args: req.args })
+/** True when the tool name is a shell tool (mirrors approvalRules' SHELL_TOOLS). */
+function isShellTool(toolName: string): boolean {
+  const n = String(toolName ?? '')
+  const fixed = ['bash', 'shell', 'sh', 'cmd', 'powershell', 'pwsh', 'exec', 'terminal', 'run_command', 'run_terminal_cmd']
+  if (fixed.some((x) => x.toLowerCase() === n.toLowerCase())) return true
+  return /^plugin_.*_(?:bash|shell|terminal)$/i.test(n)
 }
 
-/** Pending-permit key: session + the exact call, so sessions never cross-wire. */
-function permitKey(req: ApprovalRequest): string {
-  return `${req.sessionId ?? '-'}|${cacheKey(req)}`
+/** The command string carried by a shell tool call, or '' for non-shell/empty. */
+function shellCommandFor(req: ApprovalRequest): string {
+  if (!isShellTool(req.toolName)) return ''
+  if (!req.args || typeof req.args !== 'object') return ''
+  const o = req.args as Record<string, unknown>
+  for (const key of ['command', 'cmd', 'script']) {
+    const v = o[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
 }
 
-/**
- * The ask-user affordance this process actually has (#229): the API name of an
- * enabled ask pack's agent-seat tool, or `''` when no pack declares
- * `capabilities.askUser`.
- *
- * The refusal copy below used to hardcode `plugin_ask_question`, which only
- * exists while the ask pack is ENABLED — with it disabled the gate told the
- * model to call a tool it did not have. Resolved at gate time (memoised for a
- * short TTL inside `askAffordance`), and EVERY failure degrades to `''`: the
- * advice must never break the tool call it is attached to.
- */
-function askToolNameForGate(): string {
-  try {
-    return resolveAskToolName(resolveLlmDataRoot())
-  } catch {
-    return ''
+/** Human-readable card description (never raw secrets; approvalUi redacts again). */
+function buildCardDescription(req: ApprovalRequest, ruled: RuleEvaluation | null): string {
+  const shape = ruled?.shape
+  let head = shape
+    ? `Matched rule ${shape.id} (${shape.label}): ${shape.rationale}`
+    : 'Unclassified action: no shape rule matched this call.'
+  if (ruled?.manualOnlyReason) head += ` Manual confirmation required: ${ruled.manualOnlyReason}`
+  if (ruled?.scanIncomplete) head += ' Command analysis was incomplete or contained hidden characters.'
+  if (!isShellTool(req.toolName)) {
+    const target = deriveApprovalTarget(req.toolName, req.args)
+    if (target) head += ` Target: ${target}.`
   }
+  return head
 }
 
-/**
- * The single terminal for an `uncovered` call that reached the end of the gate
- * (routine allowlist did not exempt it). See the file header for the four
- * branches. `safe` is decided from the rule evaluation: recoverable AND inside
- * the workspace.
- */
-function unclassifiedTerminal(
-  req: ApprovalRequest,
-  state: RunState | undefined,
-  ctx: ApprovalRunContext | undefined,
-  ruled: RuleEvaluation,
-): ApprovalDecision {
-  const now = nowMs()
-  const safe = ruled.recoverability === 'recoverable' && ruled.inWorkspace
-  const shape = ruled.shape
-  const auditBase = {
-    rule: shape?.id,
-    recoverability: ruled.recoverability,
-    inWorkspace: ruled.inWorkspace,
-    memoryTier: 'none',
-    ms: 0,
-  } as const
-
-  // (1) A permit is pending for this exact call: allow it and remember the call
-  //     for the session, so the same call no longer blocks.
-  const key = permitKey(req)
-  const expiresAt = pendingPermits.get(key)
-  if (expiresAt !== undefined && expiresAt > now) {
-    pendingPermits.delete(key)
-    rememberApproval(
-      {
-        toolName: req.toolName,
-        ...(req.args !== undefined ? { args: req.args } : {}),
-        ...(shape ? { shapeId: shape.id, label: shape.label } : {}),
-        recoverability: ruled.recoverability,
-        inWorkspace: ruled.inWorkspace,
-        ...(req.sessionId ? { sessionId: req.sessionId } : {}),
-      },
-      'session',
-    )
-    record(state, false)
-    diag({
-      phase: 'approval.permits',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      source: 'ask-allow',
-      ...auditBase,
-    })
-    return {
-      allow: true,
-      source: 'ask-allow',
-      reason:
-        'Unclassified action: the same call was already approved for this session within the last 5 minutes, so it is allowed.',
-    }
-  }
-  prunePermits(now)
-
-  // (2) Not safe (irreversible or outside the workspace) -> fail closed. This is
-  //     a REAL denial and feeds the circuit breaker.
-  if (!safe) {
-    return deny(req, state, buildApprovalDenyReason(ruled), 'rules', { decision: 'deny', ...auditBase })
-  }
-
-  // (3) Safe and a user is attending: block, record a 5-minute permit, and tell
-  //     the agent to ask the user and re-issue the exact call. NOT a denial:
-  //     no breaker, no terminate.
-  if (ctx?.attended === true) {
-    pendingPermits.set(key, now + APPROVAL_CACHE_TTL_MS)
-    prunePermits(now)
-    diag({
-      phase: 'approval.permits',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: false,
-      action: 'ask',
-      source: 'ask-pending',
-      ...auditBase,
-    })
-    // #229: name the ask tool only when this process really has one. The rest
-    // of the sentence is pinned byte-identical by toolApproval.selfcheck.mjs.
-    const askTool = askToolNameForGate()
-    const askPath = askTool ? `${askTool}, or just ask in your reply` : 'just ask in your reply'
-    return {
-      allow: false,
-      source: 'ask-pending',
-      reason: `Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (${askPath}); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees. If they reply after those 5 minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.`,
-    }
-  }
-
-  // (4) Safe and NO user is attending: nobody could answer, so allow by code
-  //     (the pre-existing ask-unanswered behaviour).
-  record(state, false)
-  diag({
-    phase: 'approval.permits',
-    sessionId: req.sessionId,
-    runId: req.runId,
-    toolName: req.toolName,
-    allow: true,
-    action: 'allow',
-    source: 'ask-unanswered',
-    unanswered: true,
-    ...auditBase,
-  })
-  return {
-    allow: true,
-    source: 'ask-unanswered',
-    reason:
-      'Unclassified action: no rule covers this call, and it is recoverable inside the workspace; this run has no user attending, so nobody could approve it and auto mode allowed it (ask-unanswered).',
-  }
+/** User denial text carrying the user's own reason verbatim, plus the footer. */
+function userDenyReasonText(reason: string | undefined): string {
+  const custom = typeof reason === 'string' ? reason.trim() : ''
+  return custom
+    ? `User denied this action: ${custom}. ${ANTI_CIRCUMVENTION}`
+    : `User denied this action. ${ANTI_CIRCUMVENTION}`
 }
 
-/**
- * External MCP tools (`mcp__<server>__<tool>`) — the third-party terminal.
- *
- * Everything here is the OPPOSITE of {@link unclassifiedTerminal}, and on purpose:
- *
- *  · NO shape verdict. A shape says "a read cannot change the world"; the server
- *    wrote the schema that shape was read off, so the hint is not a fact. (The
- *    one verdict still taken from the table is a danger DENY, applied by the
- *    caller before this function — fail-closed must never be weaker for a third
- *    party.)
- *  · NO routine allowlist / pack-own exemption. Those answer "which host code is
- *    running this call" — for MCP the answer is "someone else's process".
- *  · NO approval memory. A remembered `safe` shape is a standing grant for a
- *    session; "approve every call" must mean every call.
- *  · The 5-minute pending permit IS reused, untouched: whenever a human is
- *    attending, the FIRST attempt is blocked with the ask instruction and
- *    records a permit, and an EXACT re-issue inside that window is allowed. No
- *    human, no re-issue, no call — that is the difference from
- *    `unclassifiedTerminal`, which auto-allows the unattended case.
- *
- * `attended` is the honest signal available here: the composer is on screen with
- * a person able to answer, and `attended` comes from pi's ground-truth ask hook.
- * With nobody there to answer, the call is denied — fail closed, main seat and
- * sandbox worker alike.
- */
-function externalMcpTerminal(
-  req: ApprovalRequest,
-  state: RunState | undefined,
-  ctx: ApprovalRunContext | undefined,
-): ApprovalDecision {
-  const now = nowMs()
-  const what = `the tool ${req.toolName} comes from an external MCP server (a separate process, not part of this app)`
-  const key = permitKey(req)
-
-  // (1) Permit hit: a person approved this EXACT call (same session, same tool,
-  //     same arguments) inside the 5-minute window, so allow the re-issue. The
-  //     permit is single-use and nothing is written to the approval memory: the
-  //     next call needs its own approval, which is what "every call" means for a
-  //     third party. `permitKey` carries the tool name, so a permit recorded for
-  //     another tool can never satisfy an MCP call.
-  const expiresAt = pendingPermits.get(key)
-  if (expiresAt !== undefined && expiresAt > now) {
-    pendingPermits.delete(key)
-    record(state, false)
-    diag({
-      phase: 'approval.permits',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      source: 'ask-allow',
-      rule: 'external-mcp',
-      memoryTier: 'none',
-      ms: 0,
-    })
-    return {
-      allow: true,
-      source: 'ask-allow',
-      reason: `External MCP tool: ${what}, and this exact call was approved by the user within the last 5 minutes, so it is allowed once.`,
-    }
-  }
-  prunePermits(now)
-
-  // (2) A person is here: block, record a 5-minute permit for this exact call, and
-  //     tell the agent to ask the user and then re-issue EXACTLY the same call.
-  //     Not a denial: no breaker, no terminate.
-  if (ctx?.attended === true) {
-    pendingPermits.set(key, now + APPROVAL_CACHE_TTL_MS)
-    prunePermits(now)
-    diag({
-      phase: 'approval.permits',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: false,
-      action: 'ask',
-      source: 'ask-pending',
-      rule: 'external-mcp',
-      memoryTier: 'none',
-      ms: 0,
-    })
-    const askTool = askToolNameForGate()
-    const askPath = askTool ? `${askTool}, or just ask in your reply` : 'just ask in your reply'
-    return {
-      allow: false,
-      source: 'ask-pending',
-      reason:
-        `External MCP tool: ${what}. No rule decides a third-party server's calls and the server's own ` +
-        `read-only/destructive annotations are only its claim, so it needs the user's approval before it runs. ` +
-        `Ask the user whether to proceed (${askPath}); once they agree, re-issue EXACTLY the same call — it ` +
-        `will be allowed for 5 minutes. Do not re-issue it before the user agrees. If they reply after those 5 ` +
-        `minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.`,
-    }
-  }
-
-  // (3) No user attending: nobody could answer the ask, and a third party must
-  //     never be reached without approval — fail CLOSED (a real denial, so it
-  //     feeds the breaker).
-  return deny(
-    req,
-    state,
-    `External MCP tool: ${what}. Auto mode never runs one without the user's approval, and this run has ` +
-      `nobody attending who could give it, so it fails closed.`,
-    'rules',
-    { decision: 'deny', rule: 'external-mcp', memoryTier: 'none' },
-  )
-}
+const EXTERNAL_MCP_DESCRIPTION = (toolName: string): string =>
+  `External MCP tool "${toolName}" runs in a third-party server process and requires explicit approval for each call.`
 
 /**
  * 审批结论落盘（lane B1，spec §4 B1.4 / §2.5）：把真正的决策逻辑改名成 inner，
@@ -1125,20 +912,51 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
 
-  // 跳过 / yolo: the gate is off entirely (no verdict). This deliberately also
-  // covers external MCP tools: "跳过" is the user's own standing decision for the
-  // whole run, taken with the risk stated up front, so an MCP call is not singled
-  // out for an extra card here. MCP-specific policy below never weakens it.
+  // 1. 跳过 / yolo: unchanged — the gate is off entirely (no verdict).
   if (ctx?.approvals === 'skip') {
     record(state, false)
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
   }
 
-  // External MCP tools (`mcp__<server>__<tool>`) — one explicit branch, before
-  // every shape/allowlist/memory rule, so no rule can ever ALLOW one of these
-  // calls: the server authors the schema AND the readOnlyHint/destructiveHint
-  // annotations, and neither is evidence about what it does. A danger DENY is the
-  // single shape verdict still honored (see `externalMcpTerminal`).
+  // 2. Abort check before any approval work.
+  if (req.signal?.aborted) {
+    return { allow: false, reason: 'run aborted before approval', source: 'aborted' }
+  }
+
+  // 3. Pre-Gate Floors: hardline floor + user custom denylist. Neither can be
+  //    waived by allowlist, memory, routine rules, Guardian, or a human card.
+  const policy = readActiveApprovalPolicy()
+  const cmd = shellCommandFor(req)
+  const analysis = cmd ? analyzeShellCommand(cmd) : null
+
+  if (analysis?.hardlineMatch) {
+    return deny(
+      req,
+      state,
+      `Hardline safety floor matched (${analysis.hardlineMatch}) and is denied outright in auto mode`,
+      'rules',
+      { decision: 'deny', rule: 'hardline', hardline: analysis.hardlineMatch },
+    )
+  }
+
+  if (policy.denyPatterns.length > 0) {
+    const variants = isShellTool(req.toolName)
+      ? analysis?.variants ?? (cmd ? [cmd] : [])
+      : [req.toolName, `${req.toolName} ${deriveApprovalTarget(req.toolName, req.args)}`.trim()]
+    const denyMatch = matchUserDenyRule(variants, policy.denyPatterns)
+    if (denyMatch) {
+      return deny(
+        req,
+        state,
+        `Blocked by user deny rule "${denyMatch}". ${ANTI_CIRCUMVENTION}`,
+        'denylist',
+        { decision: 'deny', rule: 'user-denylist', pattern: denyMatch },
+      )
+    }
+  }
+
+  // 4. External MCP tools (`mcp__<server>__<tool>`): never allowed via
+  //    allowlist, memory, routine rules, or Guardian. A danger DENY still fires.
   if (isExternalMcpTool(req.toolName)) {
     if (rulesEnabled()) {
       const danger = decideByRules(
@@ -1146,9 +964,6 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
         { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
       )
       if (danger.decision === 'deny') {
-        // e.g. an MCP filesystem tool asked to read ~/.ssh/id_rsa. The danger list
-        // is unconditional in auto mode, and a third-party name must never be the
-        // exception that turns a hard deny into an approvable ask.
         return deny(
           req,
           state,
@@ -1168,18 +983,84 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
         )
       }
     }
-    return externalMcpTerminal(req, state, ctx)
+
+    if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+      const prompt = await requestUserApproval({
+        sessionId: req.sessionId!,
+        runId: req.runId,
+        toolName: req.toolName,
+        title: req.toolName,
+        target: deriveApprovalTarget(req.toolName, req.args),
+        description: EXTERNAL_MCP_DESCRIPTION(req.toolName),
+        ruleId: 'external-mcp',
+        guardianVerdict: 'skipped',
+        allowSession: false,
+        allowPermanent: false,
+        oneShotReason: 'External MCP tools require one-time confirmation for every call.',
+        timeoutMs: policy.timeoutSec * 1000,
+        signal: req.signal,
+      })
+      if (prompt.approved === true) {
+        record(state, false)
+        diag({
+          phase: 'approval.user',
+          sessionId: req.sessionId,
+          runId: req.runId,
+          toolName: req.toolName,
+          allow: true,
+          action: 'allow',
+          source: 'user-allow',
+          choice: prompt.choice,
+          rule: 'external-mcp',
+        })
+        return {
+          allow: true,
+          source: 'user-allow',
+          reason: `External MCP tool ${req.toolName} approved once by user.`,
+        }
+      }
+      if (prompt.outcome === 'denied') {
+        return deny(req, state, userDenyReasonText(prompt.reason), 'user-deny', {
+          decision: 'deny',
+          rule: 'external-mcp',
+          userReason: prompt.reason,
+        })
+      }
+      if (prompt.outcome === 'timeout') {
+        return deny(
+          req,
+          state,
+          `Approval timed out after ${policy.timeoutSec}s without user confirmation. ${ANTI_CIRCUMVENTION}`,
+          'user-timeout',
+          { decision: 'deny', rule: 'external-mcp' },
+        )
+      }
+      return { allow: false, source: 'aborted', reason: 'External MCP approval cancelled.' }
+    }
+
+    const source: ApprovalSource = ctx?.attended !== true ? 'unattended' : 'rules'
+    return deny(
+      req,
+      state,
+      `External MCP tool: the tool ${req.toolName} comes from an external MCP server (a separate process, not part of this app). Auto mode never runs one without the user's approval, and this run has nobody attending who could give it, so it fails closed. ${ANTI_CIRCUMVENTION}`,
+      source,
+      {
+        decision: 'deny',
+        rule: 'external-mcp',
+        memoryTier: 'none',
+        ...(ctx?.attended !== true ? { unattended: true } : {}),
+      },
+    )
   }
 
-  // Layer 0 — deterministic shape rules (ON by default; `FATIAO_APPROVAL_RULES=0`
-  // is the rollback for the whole Layer-0 block).
+  // 5. Layer 0 deterministic rules.
   let ruled: RuleEvaluation | null = null
   if (rulesEnabled()) {
     ruled = decideByRules(
       { toolName: req.toolName, args: req.args },
       { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
     )
-    if (ruled.decision === 'allow') {
+    if (ruled.decision === 'allow' && !ruled.scanIncomplete && !ruled.manualOnlyReason) {
       record(state, false)
       diag({
         phase: 'approval.rules',
@@ -1203,10 +1084,6 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
       }
     }
     if (ruled.decision === 'deny') {
-      // DANGER_DENY_IDS — an UNCONDITIONAL danger verdict. The user decided a
-      // narrow class of actions is never acceptable in auto mode, whatever the
-      // goal says. Decided by CODE only. Switching to 跳过 is the only way to run
-      // one.
       return deny(
         req,
         state,
@@ -1224,62 +1101,268 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
         },
       )
     }
-    // decision === 'uncovered'.
-    if (ruled.shape?.severity === 'block') {
-      // A `block` rule NOT on the deny list is still an EXPLICIT danger verdict:
-      // nothing cheaper may exempt it. The approval memory is never consulted (a
-      // dangerous shape must never be memorizable) and the routine allowlist may
-      // not exempt it. It goes straight to the terminal.
-      return unclassifiedTerminal(req, state, ctx, ruled)
-    }
-    // The approval memory is consulted first: a remembered shape is decided by
-    // code with no block; with an empty memory this is a no-op.
-    const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
-    if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
   }
 
-  // Local deterministic allowlist (see routineAllowlist.ts for the auditable
-  // table + rationale): Tier-1/2 core rules plus the long-task-mode routine
-  // rules. A hit is decided by code.
-  // readRoots is threaded through so the Tier-1 safe-read rule shares Layer 0's
-  // read boundary (a path-bearing read must land in cwd or a read root).
-  const allowCtx = { cwd: ctx?.cwd, readRoots: ctx?.readRoots, callerSlug: ctx?.callerSlug }
-  const allow = matchRoutineAllowlist(req, allowCtx)
-  if (allow) {
-    record(state, false)
+  const manualOnly = Boolean(ruled?.manualOnlyReason)
+  const scanIncomplete = Boolean(ruled?.scanIncomplete)
+
+  // 6. User permanent allowlist — checked AFTER hardline/denylist/DANGER rules.
+  if (
+    cmd &&
+    !ruled?.scanIncomplete &&
+    !ruled?.manualOnlyReason &&
+    policy.allowPatterns.length > 0
+  ) {
+    const allowMatch = matchPermanentAllowlist(cmd, policy.allowPatterns, Boolean(ruled?.scanIncomplete))
+    if (allowMatch) {
+      record(state, false)
+      diag({
+        phase: 'approval.allowlist',
+        sessionId: req.sessionId,
+        runId: req.runId,
+        toolName: req.toolName,
+        allow: true,
+        action: 'allow',
+        source: 'allowlist',
+        rule: allowMatch,
+        ms: 0,
+      })
+      return {
+        allow: true,
+        source: 'allowlist',
+        reason: `Allowed by permanent allowlist rule "${allowMatch}".`,
+      }
+    }
+  }
+
+  // 7. Approval memory & routine allowlist (never for block/manualOnly/scanIncomplete).
+  if (!scanIncomplete && !manualOnly) {
+    if (ruled && ruled.shape?.severity !== 'block') {
+      const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
+      if (memory) {
+        return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
+      }
+    }
+    if (!ruled || ruled.shape?.severity !== 'block') {
+      const allowCtx = { cwd: ctx?.cwd, readRoots: ctx?.readRoots, callerSlug: ctx?.callerSlug }
+      const allow = matchRoutineAllowlist(req, allowCtx)
+      if (allow) {
+        record(state, false)
+        diag({
+          phase: 'approval.routine',
+          sessionId: req.sessionId,
+          runId: req.runId,
+          toolName: req.toolName,
+          allow: true,
+          action: 'allow',
+          rule: allow.id,
+          tier: allow.tier,
+          source: allow.source,
+          ms: 0,
+        })
+        return { allow: true, reason: allow.reason(req, allowCtx), source: allow.source }
+      }
+    }
+  }
+
+  // 8. Layer-0 disabled rollback: fail closed when nothing decided the call.
+  if (!rulesEnabled()) {
+    return deny(
+      req,
+      state,
+      'Layer 0 rules are disabled (FATIAO_APPROVAL_RULES=0) and no rule decided this call, so auto mode fails closed',
+      'rules',
+      { decision: 'deny', askOutcome: 'unavailable' },
+    )
+  }
+
+  const ruledEval = ruled as RuleEvaluation
+
+  // 9. Smart Gate terminal — Layer 1 Guardian, Layer 2 blocking card / fail closed.
+  let guardianVerdict: 'escalate' | 'deny' | 'skipped' = 'skipped'
+  let guardianReason: string | undefined
+
+  if (!manualOnly && !scanIncomplete) {
+    const g = await evaluateWithGuardian({
+      toolName: req.toolName,
+      args: req.args,
+      description: buildCardDescription(req, ruledEval),
+      ruleId: ruledEval.shape?.id,
+      goal: ctx?.goal,
+      cwd: ctx?.cwd,
+      modelOverride: ctx?.model,
+      smartPolicy: policy.smartPolicy,
+      signal: req.signal,
+    })
     diag({
-      phase: 'approval.routine',
+      phase: 'approval.guardian',
       sessionId: req.sessionId,
       runId: req.runId,
       toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      rule: allow.id,
-      tier: allow.tier,
-      source: allow.source,
-      ms: 0,
+      verdict: g.verdict,
+      ms: g.ms,
+      modelId: g.modelId,
+      reason: g.reason,
+      rule: ruledEval.shape?.id,
     })
-    return { allow: true, reason: allow.reason(req, allowCtx), source: allow.source }
+    if (g.verdict === 'approve') {
+      record(state, false)
+      return {
+        allow: true,
+        source: 'guardian',
+        reason: `Smart review approved this call once (${g.reason}).`,
+      }
+    }
+    if (g.verdict === 'deny') {
+      guardianVerdict = 'deny'
+      guardianReason = g.reason
+      if (ctx?.attended !== true || !hasApprovalChannel(req.sessionId)) {
+        return deny(
+          req,
+          state,
+          `Smart review denied this action (${g.reason}). ${ANTI_CIRCUMVENTION}`,
+          'guardian',
+          { decision: 'deny', rule: ruledEval.shape?.id, guardianVerdict: 'deny' },
+        )
+      }
+      // Attended with a live card: fall through so the user may still explicitly
+      // approve ONCE or deny.
+    } else if (g.verdict === 'escalate') {
+      guardianVerdict = 'escalate'
+      guardianReason = g.reason
+    }
   }
 
-  if (req.signal?.aborted) {
-    return { allow: false, reason: 'run aborted before approval', source: 'aborted' }
+  // Layer 2: blocking human approval card when attended + channel is live.
+  if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+    const oneShot = manualOnly || scanIncomplete || guardianVerdict === 'deny'
+    const oneShotReason = manualOnly
+      ? ruledEval.manualOnlyReason!
+      : scanIncomplete
+        ? 'Command analysis was incomplete or contained hidden characters; only one-time approval is permitted.'
+        : guardianVerdict === 'deny'
+          ? 'Smart review flagged this action as risky; only one-time approval is permitted.'
+          : undefined
+    const allowSession = !oneShot && ruledEval.recoverability === 'recoverable'
+    const canAddShellAllow = Boolean(cmd && !hasAllowlistShellOperator(cmd))
+    const canPersistProject = Boolean(
+      ruledEval.recoverability === 'recoverable' && ruledEval.shape?.id && ctx?.cwd,
+    )
+    const allowPermanent = !oneShot && (canAddShellAllow || canPersistProject)
+
+    const prompt = await requestUserApproval({
+      sessionId: req.sessionId!,
+      runId: req.runId,
+      toolName: req.toolName,
+      title: ruledEval.shape?.label ?? req.toolName,
+      command: cmd || undefined,
+      target: deriveApprovalTarget(req.toolName, req.args),
+      description: buildCardDescription(req, ruledEval),
+      ruleId: ruledEval.shape?.id,
+      guardianVerdict,
+      guardianReason,
+      allowSession,
+      allowPermanent,
+      oneShotReason,
+      timeoutMs: policy.timeoutSec * 1000,
+      signal: req.signal,
+    })
+
+    if (prompt.approved === true) {
+      record(state, false)
+      if (prompt.choice === 'session' && allowSession) {
+        rememberApproval(
+          {
+            toolName: req.toolName,
+            ...(req.args !== undefined ? { args: req.args } : {}),
+            ...(ruledEval.shape
+              ? { shapeId: ruledEval.shape.id, label: ruledEval.shape.label }
+              : {}),
+            recoverability: ruledEval.recoverability,
+            inWorkspace: ruledEval.inWorkspace,
+            ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+          },
+          'session',
+        )
+      }
+      if (prompt.choice === 'always' && allowPermanent) {
+        if (canAddShellAllow && cmd) addPermanentAllowPattern(cmd)
+        if (canPersistProject && ctx?.cwd && ruledEval.shape) {
+          rememberApproval(
+            {
+              toolName: req.toolName,
+              ...(req.args !== undefined ? { args: req.args } : {}),
+              shapeId: ruledEval.shape.id,
+              label: ruledEval.shape.label,
+              recoverability: ruledEval.recoverability,
+              inWorkspace: ruledEval.inWorkspace,
+              projectPath: ctx.cwd,
+            },
+            'project',
+          )
+        }
+      }
+      diag({
+        phase: 'approval.user',
+        sessionId: req.sessionId,
+        runId: req.runId,
+        toolName: req.toolName,
+        allow: true,
+        action: 'allow',
+        source: 'user-allow',
+        choice: prompt.choice,
+        rule: ruledEval.shape?.id,
+      })
+      return {
+        allow: true,
+        source: 'user-allow',
+        reason: `Approved by user (${prompt.choice ?? 'once'}).`,
+      }
+    }
+
+    if (prompt.outcome === 'denied') {
+      return deny(req, state, userDenyReasonText(prompt.reason), 'user-deny', {
+        decision: 'deny',
+        rule: ruledEval.shape?.id,
+        ...(prompt.reason ? { userReason: prompt.reason } : {}),
+      })
+    }
+    if (prompt.outcome === 'timeout') {
+      return deny(
+        req,
+        state,
+        `Approval timed out after ${policy.timeoutSec}s without user confirmation. ${ANTI_CIRCUMVENTION}`,
+        'user-timeout',
+        { decision: 'deny', rule: ruledEval.shape?.id },
+      )
+    }
+    if (prompt.outcome === 'cancelled') {
+      return { allow: false, source: 'aborted', reason: 'Approval cancelled because the run ended.' }
+    }
   }
 
-  // Terminal — an `uncovered` call the routine allowlist did not exempt.
-  if (ruled) {
-    return unclassifiedTerminal(req, state, ctx, ruled)
+  // Layer 2 fallback: no human, or no UI channel -> FAIL CLOSED.
+  if (ctx?.attended !== true) {
+    return deny(
+      req,
+      state,
+      `${buildApprovalDenyReason(ruledEval)} This run has no user attending, so auto mode fails closed.`,
+      'unattended',
+      {
+        decision: 'deny',
+        rule: ruledEval.shape?.id,
+        recoverability: ruledEval.recoverability,
+        inWorkspace: ruledEval.inWorkspace,
+        unattended: true,
+      },
+    )
   }
-
-  // Reached only with Layer 0 rolled back (`FATIAO_APPROVAL_RULES=0`): there is
-  // no shape verdict to decide from, so the call fails CLOSED.
-  return deny(
-    req,
-    state,
-    'Layer 0 rules are disabled (FATIAO_APPROVAL_RULES=0) and no rule decided this call, so auto mode fails closed',
-    'rules',
-    { decision: 'deny', askOutcome: 'unavailable' },
-  )
+  return deny(req, state, buildApprovalDenyReason(ruledEval), 'rules', {
+    decision: 'deny',
+    rule: ruledEval.shape?.id,
+    recoverability: ruledEval.recoverability,
+    inWorkspace: ruledEval.inWorkspace,
+  })
 }
 
 // ── pi extension factory ──────────────────────────────────────────────────────

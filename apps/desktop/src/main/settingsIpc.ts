@@ -1,6 +1,20 @@
 import { ipcMain, nativeTheme } from 'electron'
 import { z } from 'zod'
-import { getMainSettings, setMainSettings, getDataRoot, type MainSettings } from './settings/store'
+import {
+  getMainSettings,
+  setMainSettings,
+  getDataRoot,
+  getApprovalSettings,
+  setApprovalSettings,
+  APPROVAL_PATTERN_MAX_COUNT,
+  APPROVAL_PATTERN_MAX_CHARS,
+  APPROVAL_SMART_POLICY_MAX_CHARS,
+  APPROVAL_TIMEOUT_MIN_SEC,
+  APPROVAL_TIMEOUT_MAX_SEC,
+  type ApprovalSettings,
+  type MainSettings,
+} from './settings/store'
+import * as approvalMemory from './agent/approvalMemory'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import { sandboxSupported } from './agent/sandbox/darwin'
 import { isTrustedSenderForEvent, setMainWindowGetter } from './ipcSender'
@@ -122,6 +136,69 @@ export function registerSettingsIpc(getMainWindow?: () => import('electron').Bro
       const parsed = z.object({}).strict().safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       return success(await openMicrophoneSettings())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('settings:getApproval', async (e, params: unknown): Promise<Result<{ settings: ApprovalSettings; memory: ReturnType<typeof approvalMemory.list> }>> => {
+    try {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+      const parsed = z.object({}).strict().safeParse(params ?? {})
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success({ settings: getApprovalSettings(), memory: approvalMemory.list() })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('settings:setApproval', async (e, params: unknown): Promise<Result<ApprovalSettings>> => {
+    try {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+      const SetApprovalSchema = z.object({
+        allowPatterns: z
+          .array(z.string().max(APPROVAL_PATTERN_MAX_CHARS))
+          .max(APPROVAL_PATTERN_MAX_COUNT)
+          .optional(),
+        denyPatterns: z
+          .array(z.string().max(APPROVAL_PATTERN_MAX_CHARS))
+          .max(APPROVAL_PATTERN_MAX_COUNT)
+          .optional(),
+        smartPolicy: z.string().max(APPROVAL_SMART_POLICY_MAX_CHARS).optional(),
+        timeoutSec: z
+          .number()
+          .int()
+          .min(APPROVAL_TIMEOUT_MIN_SEC)
+          .max(APPROVAL_TIMEOUT_MAX_SEC)
+          .optional(),
+      })
+      const parsed = SetApprovalSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(setApprovalSettings(parsed.data))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('settings:revokeApprovalMemory', async (e, params: unknown): Promise<Result<{ removed: boolean; memory: ReturnType<typeof approvalMemory.list> }>> => {
+    try {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+      const parsed = z.object({ id: z.string().min(1) }).safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const removed = approvalMemory.revoke(parsed.data.id)
+      return success({ removed, memory: approvalMemory.list() })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('settings:clearApprovalMemory', async (e, params: unknown): Promise<Result<{ memory: ReturnType<typeof approvalMemory.list> }>> => {
+    try {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+      const parsed = z.object({}).strict().safeParse(params ?? {})
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      approvalMemory.clear()
+      return success({ memory: approvalMemory.list() })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
