@@ -358,6 +358,35 @@ interface FatiaoSharingProviderItem {
   downgrade?: ChatgptDowngradeStatus
 }
 
+type FatiaoSharingGiftCardStatus = 'active' | 'redeemed' | 'voided'
+
+interface FatiaoSharingGiftCardItem {
+  id: string
+  code?: string | null
+  codePrefix: string
+  amountUnits: string
+  amountUsd: string
+  status: FatiaoSharingGiftCardStatus
+  note: string | null
+  createdAt: string
+  redeemedAt: string | null
+  voidedAt: string | null
+}
+
+interface FatiaoGiftCardRedeemResult {
+  redemption: {
+    id: string
+    codePrefix: string
+    amountUnits: string
+    amountUsd: string
+    redeemedAt: string
+  }
+  balance: {
+    availableUnits: string
+    availableUsd: string
+  }
+}
+
 interface FatiaoSharingEarningsSummary {
   settledUsd: string
   committedUsd: string
@@ -367,6 +396,10 @@ interface FatiaoSharingEarningsSummary {
   minPayoutUsd: string
   bscPayoutsEnabled: boolean
   shareBps: number
+  minGiftCardUnits?: string
+  minGiftCardUsd?: string
+  maxActiveGiftCards?: number
+  activeGiftCardCount?: number
 }
 
 interface FatiaoSharingPayoutItem {
@@ -400,6 +433,7 @@ interface FatiaoSharingStatusSnapshot {
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
   chatgptDowngrade?: ChatgptDowngradeStatus
+  giftCards?: FatiaoSharingGiftCardItem[]
   error?: string
 }
 
@@ -601,6 +635,10 @@ interface Window {
     modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean) => Promise<unknown>
     modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }) => Promise<unknown>
+    modelAuthSharingListGiftCards?: () => Promise<unknown>
+    modelAuthSharingCreateGiftCard?: (params: { amountUsd: string; note?: string; idempotencyKey?: string }) => Promise<unknown>
+    modelAuthSharingDeleteGiftCard?: (params: { id: string }) => Promise<unknown>
+    modelAuthFatiaoAiRedeemGiftCard?: (params: { code: string }) => Promise<unknown>
     modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }) => Promise<unknown>
     modelAuthSharingRecheckChatgptDowngrade: () => Promise<unknown>
     modelAuthListModels: (

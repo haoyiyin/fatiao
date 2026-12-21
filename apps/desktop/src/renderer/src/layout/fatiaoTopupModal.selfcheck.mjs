@@ -100,6 +100,19 @@ const calls = []
 let packsPayload = null
 let startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-1' } })
 let finalizeHandler = async () => ({ ok: true, value: { status: 'succeeded', creditedUsd: '$5.00', orderId: 'ord-1' } })
+let redeemHandler = async () => ({
+  ok: true,
+  value: {
+    redemption: {
+      id: 'red-1',
+      codePrefix: 'FTGC-AAAA',
+      amountUnits: '500000000',
+      amountUsd: '5.00000000',
+      redeemedAt: '2026-02-02T00:00:00.000Z',
+    },
+    balance: { availableUnits: '1500000000', availableUsd: '15.00000000' },
+  },
+})
 let statusListeners = []
 
 globalThis.window = {
@@ -119,6 +132,10 @@ globalThis.window = {
     steamMicrotxnCancel: async (orderId) => {
       calls.push({ method: 'steamMicrotxnCancel', orderId })
       return { ok: true }
+    },
+    modelAuthFatiaoAiRedeemGiftCard: async (params) => {
+      calls.push({ method: 'modelAuthFatiaoAiRedeemGiftCard', params })
+      return redeemHandler(params)
     },
     modelAuthOAuthOpenExternal: (url) => {
       calls.push({ method: 'modelAuthOAuthOpenExternal', url })
@@ -173,7 +190,7 @@ const {
 } = await import('./fatiaoTopupModalModel.ts')
 const { buildFatiaoWebUrl } = await import('./quotaRingModel.ts')
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
-const { FatiaoTopupModal } = await import('./FatiaoTopupModal.tsx')
+const { FatiaoTopupModal, parseGiftCardErrorCode } = await import('./FatiaoTopupModal.tsx')
 const Runtime = globalThis.__ftReactRuntime
 
 function walk(node, out = []) {
@@ -329,7 +346,22 @@ const usedKeys = [...new Set([...collectKeys(modalSrc), ...collectKeys(sectionSr
 check('the modal + row ask for oauth.fatiao.topup.* keys', usedKeys.length >= 18, JSON.stringify(usedKeys))
 const i18nSrc = readFileSync(join(HERE, '../i18n/i18n.ts'), 'utf-8')
 const dynamicErrorKeys = STEAM_TOPUP_ERROR_CODES.map((code) => `oauth.fatiao.topup.error.${code}`)
-const allKeys = [...new Set([...usedKeys, 'oauth.fatiao.topup.error.generic', ...dynamicErrorKeys])].sort()
+const GIFT_CARD_ERROR_CODES = [
+  'E_INVALID_GIFT_CARD_CODE',
+  'E_GIFT_CARD_NOT_FOUND',
+  'E_GIFT_CARD_VOIDED',
+  'E_GIFT_CARD_ALREADY_REDEEMED',
+  'E_ACCOUNT_SUSPENDED',
+  'E_RATE_LIMITED',
+]
+const dynamicGiftCardErrorKeys = GIFT_CARD_ERROR_CODES.map((code) => `oauth.fatiao.topup.giftCard.error.${code}`)
+const allKeys = [...new Set([
+  ...usedKeys,
+  'oauth.fatiao.topup.error.generic',
+  ...dynamicErrorKeys,
+  'oauth.fatiao.topup.giftCard.error.generic',
+  ...dynamicGiftCardErrorKeys,
+])].sort()
 
 for (const key of allKeys) {
   check(`${key} is a zh message key`, MESSAGE_KEYS.has(key))
@@ -558,6 +590,121 @@ modalNode.props.onCancel()
 await new Promise((r) => setTimeout(r, 5))
 check('closing while awaiting overlay best-effort cancels the order', calls.some((c) => c.method === 'steamMicrotxnCancel' && c.orderId === 'ord-close'), JSON.stringify(calls.slice(-3)))
 check('closing still calls onClose', closed === 1, `closed=${closed}`)
+
+// ── 8. gift card redemption section ─────────────────────────────────────────
+console.log('\n[8] buyer gift card redemption — always visible + redeem flow')
+check('parseGiftCardErrorCode extracts canonical gift card error codes',
+  parseGiftCardErrorCode('redeem failed: E_GIFT_CARD_ALREADY_REDEEMED (409)') === 'E_GIFT_CARD_ALREADY_REDEEMED' &&
+    parseGiftCardErrorCode('E_GIFT_CARD_VOIDED') === 'E_GIFT_CARD_VOIDED' &&
+    parseGiftCardErrorCode('E_GIFT_CARD_NOT_FOUND') === 'E_GIFT_CARD_NOT_FOUND' &&
+    parseGiftCardErrorCode('E_INVALID_GIFT_CARD_CODE') === 'E_INVALID_GIFT_CARD_CODE' &&
+    parseGiftCardErrorCode('boom') === null &&
+    parseGiftCardErrorCode('') === null,
+  JSON.stringify([parseGiftCardErrorCode('E_GIFT_CARD_VOIDED'), parseGiftCardErrorCode('boom')]))
+check('FatiaoTopupModal declares reset-on-open gift card effect and openRef guard',
+  /useEffect\(\(\) => \{[\s\S]*?setGiftCardCode\(''\)[\s\S]*?\}, \[open\]\)/.test(modalSrc) &&
+    /if \(!openRef\.current\) return/.test(modalSrc),
+  'reset effect or openRef guard missing')
+
+const appCssSrc = readFileSync(join(HERE, '..', 'App.css'), 'utf-8')
+const topupCssBlockStart = appCssSrc.indexOf('.ft-topup-giftcard {')
+const topupCssBlock = topupCssBlockStart >= 0 ? appCssSrc.slice(topupCssBlockStart, appCssSrc.indexOf('/* Steam-owner prompt', topupCssBlockStart)) : ''
+check('topup gift card CSS uses tokens only (no box-shadow/hex/rgb/rgba/raw px radius)',
+  topupCssBlock.length > 0 &&
+    !/box-shadow\s*:/.test(topupCssBlock) &&
+    !/#[0-9a-fA-F]{3,6}\b/.test(topupCssBlock) &&
+    !/rgba?\(/.test(topupCssBlock) &&
+    !/border-radius\s*:\s*[^;]*\d+px/.test(topupCssBlock),
+  topupCssBlock.slice(0, 200))
+
+// packs fail to load (phase === 'error'): gift card section still renders and works
+packsPayload = null
+tree = await mount()
+check('gift card section renders even when Steam packs fail to load (phase error)',
+  byProp(tree, 'data-ft-topup-status', 'error').length === 1 &&
+    byProp(tree, 'data-ft-topup-giftcard', '1').length === 1 &&
+    byProp(tree, 'data-ft-topup-giftcard-code', '1').length === 1 &&
+    byProp(tree, 'data-ft-topup-giftcard-submit', '1').length === 1,
+  JSON.stringify({ status: byProp(tree, 'data-ft-topup-status', 'error').length, section: byProp(tree, 'data-ft-topup-giftcard', '1').length }))
+check('empty gift card code keeps redeem button disabled',
+  byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0]?.props.disabled === true)
+check('gift card input placeholder is the FTGC code pattern',
+  byProp(tree, 'data-ft-topup-giftcard-code', '1')[0]?.props.placeholder === 'FTGC-XXXX-XXXX-XXXX-XXXX')
+
+// server-disabled packs still allow gift card redemption
+packsPayload = defaultCatalog({ enabled: false })
+tree = await mount()
+byProp(tree, 'data-ft-topup-giftcard-code', '1')[0].props.onChange({ target: { value: 'FTGC-AAAA-BBBB-CCCC-DDDD' } })
+tree = render()
+check('gift card redeem stays usable when Steam top-up is disabled',
+  byProp(tree, 'data-ft-topup-disabled', '1').length === 1 &&
+    byProp(tree, 'data-ft-topup-giftcard', '1').length === 1 &&
+    byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0]?.props.disabled === false)
+
+// valid redemption on phase-error modal
+packsPayload = null
+calls.length = 0
+completed = 0
+tree = await mount()
+byProp(tree, 'data-ft-topup-giftcard-code', '1')[0].props.onChange({ target: { value: '  FTGC-AAAA-BBBB-CCCC-DDDD  ' } })
+tree = render()
+check('non-empty trimmed code enables redeem submit',
+  byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0]?.props.disabled === false)
+redeemHandler = async ({ code }) => ({
+  ok: true,
+  value: {
+    redemption: {
+      id: 'red-1',
+      codePrefix: code.slice(0, 9),
+      amountUnits: '500000000',
+      amountUsd: '5.00000000',
+      redeemedAt: '2026-02-02T00:00:00.000Z',
+    },
+    balance: { availableUnits: '1500000000', availableUsd: '15.00000000' },
+  },
+})
+byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const redeemCall = calls.filter((c) => c.method === 'modelAuthFatiaoAiRedeemGiftCard').at(-1)
+check('redeem submit calls modelAuthFatiaoAiRedeemGiftCard with trimmed code',
+  redeemCall?.params?.code === 'FTGC-AAAA-BBBB-CCCC-DDDD', JSON.stringify(redeemCall?.params))
+const successStatus = byProp(tree, 'data-ft-topup-giftcard-status', 'succeeded')[0]
+check('successful redeem shows credited amount + new balance',
+  !!successStatus &&
+    texts(walk(successStatus)).join('') === t('en', 'oauth.fatiao.topup.giftCard.succeeded', { amount: '$5.00', balance: '$15.00' }),
+  JSON.stringify(successStatus ? texts(walk(successStatus)).join('') : null))
+check('successful redeem clears the code input', byProp(tree, 'data-ft-topup-giftcard-code', '1')[0]?.props.value === '')
+check('successful redeem triggers onCompleted to refresh balance', completed === 1, `completed=${completed}`)
+
+// known + unknown error codes
+for (const code of GIFT_CARD_ERROR_CODES) {
+  packsPayload = null
+  tree = await mount()
+  byProp(tree, 'data-ft-topup-giftcard-code', '1')[0].props.onChange({ target: { value: 'FTGC-AAAA-BBBB-CCCC-DDDD' } })
+  tree = render()
+  redeemHandler = async () => ({ ok: false, message: `redeem failed: ${code} (409)`, fatiaoCode: code })
+  byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0].props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = render()
+  const errorStatus = byProp(tree, 'data-ft-topup-giftcard-status', 'error')[0]
+  check(`known error ${code} maps to localized copy`,
+    !!errorStatus && texts(walk(errorStatus)).join('') === t('en', `oauth.fatiao.topup.giftCard.error.${code}`),
+    JSON.stringify(errorStatus ? texts(walk(errorStatus)).join('') : null))
+  check(`failed redeem for ${code} preserves input`,
+    byProp(tree, 'data-ft-topup-giftcard-code', '1')[0]?.props.value === 'FTGC-AAAA-BBBB-CCCC-DDDD')
+}
+packsPayload = null
+tree = await mount()
+byProp(tree, 'data-ft-topup-giftcard-code', '1')[0].props.onChange({ target: { value: 'FTGC-UNKNOWN' } })
+tree = render()
+redeemHandler = async () => ({ ok: false, message: 'unexpected server failure' })
+byProp(tree, 'data-ft-topup-giftcard-submit', '1')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('unknown redeem error falls back to localized generic copy',
+  texts(walk(byProp(tree, 'data-ft-topup-giftcard-status', 'error')[0] ?? { children: [] })).join('') === t('en', 'oauth.fatiao.topup.giftCard.error.generic'),
+  JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-giftcard-status', 'error')[0] ?? { children: [] })).join('')))
 
 // ── summary ─────────────────────────────────────────────────────────────────
 console.log('\n=== SUMMARY ===')

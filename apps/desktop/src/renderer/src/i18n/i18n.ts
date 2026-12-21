@@ -221,6 +221,19 @@ export type MessageKey =
   | 'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT'
   | 'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS'
   | 'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE'
+  | 'oauth.fatiao.topup.giftCard.title'
+  | 'oauth.fatiao.topup.giftCard.description'
+  | 'oauth.fatiao.topup.giftCard.codeLabel'
+  | 'oauth.fatiao.topup.giftCard.submit'
+  | 'oauth.fatiao.topup.giftCard.redeeming'
+  | 'oauth.fatiao.topup.giftCard.succeeded'
+  | 'oauth.fatiao.topup.giftCard.error.generic'
+  | 'oauth.fatiao.topup.giftCard.error.E_INVALID_GIFT_CARD_CODE'
+  | 'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_NOT_FOUND'
+  | 'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_VOIDED'
+  | 'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_ALREADY_REDEEMED'
+  | 'oauth.fatiao.topup.giftCard.error.E_ACCOUNT_SUSPENDED'
+  | 'oauth.fatiao.topup.giftCard.error.E_RATE_LIMITED'
   // FatiaoAI web entry points (pricing + billing docs) at the three decision
   // points: the signed-in wallet, the top-up modal and the model modal.
   | 'oauth.fatiao.links.pricing'
@@ -280,6 +293,34 @@ export type MessageKey =
   | 'oauth.sharing.limitsSaving'
   | 'oauth.sharing.limitsErrorRange'
   | 'oauth.sharing.limitsSaveFailed'
+  | 'oauth.sharing.tabGiftCards'
+  | 'oauth.sharing.giftCardsHint'
+  | 'oauth.sharing.giftCardsActiveCount'
+  | 'oauth.sharing.giftCardAmountLabel'
+  | 'oauth.sharing.giftCardNoteLabel'
+  | 'oauth.sharing.giftCardNotePlaceholder'
+  | 'oauth.sharing.giftCardSubmit'
+  | 'oauth.sharing.giftCardCreating'
+  | 'oauth.sharing.giftCardAmountTooSmall'
+  | 'oauth.sharing.giftCardAmountExceeds'
+  | 'oauth.sharing.giftCardCreatedTitle'
+  | 'oauth.sharing.giftCardCreatedHint'
+  | 'oauth.sharing.giftCardCopy'
+  | 'oauth.sharing.giftCardCopied'
+  | 'oauth.sharing.giftCardListTitle'
+  | 'oauth.sharing.giftCardListEmpty'
+  | 'oauth.sharing.giftCardStatusActive'
+  | 'oauth.sharing.giftCardStatusRedeemed'
+  | 'oauth.sharing.giftCardStatusVoided'
+  | 'oauth.sharing.giftCardDelete'
+  | 'oauth.sharing.giftCardDeleting'
+  | 'oauth.sharing.giftCardDeleteConfirmPrompt'
+  | 'oauth.sharing.giftCardDeleteConfirm'
+  | 'oauth.sharing.giftCardDeleteCancel'
+  | 'oauth.sharing.giftCardDeleteSuccess'
+  | 'oauth.sharing.giftCardDeleteFailed'
+  | 'oauth.sharing.giftCardCreateSuccess'
+  | 'oauth.sharing.giftCardLimitReached'
   | 'oauth.chatgpt.downgradeNotice'
   | 'oauth.chatgpt.downgradeNoticeActual'
   | 'oauth.chatgpt.recheck'
@@ -1241,6 +1282,19 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': '充值超时，请再试一次。',
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': '已有一笔充值正在进行中。',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': '该订单当前无法确认入账。',
+  'oauth.fatiao.topup.giftCard.title': '兑换礼品卡',
+  'oauth.fatiao.topup.giftCard.description': '兑换 FatiaoAI 礼品卡，金额按 1:1 计入 FatiaoAI 调用余额，仅可用于调用消费。',
+  'oauth.fatiao.topup.giftCard.codeLabel': '礼品卡兑换码',
+  'oauth.fatiao.topup.giftCard.submit': '兑换',
+  'oauth.fatiao.topup.giftCard.redeeming': '兑换中…',
+  'oauth.fatiao.topup.giftCard.succeeded': '已入账 {amount}，当前余额 {balance}。',
+  'oauth.fatiao.topup.giftCard.error.generic': '兑换礼品卡失败，请稍后再试。',
+  'oauth.fatiao.topup.giftCard.error.E_INVALID_GIFT_CARD_CODE': '请输入有效的礼品卡兑换码。',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_NOT_FOUND': '未找到该礼品卡。',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_VOIDED': '该礼品卡已作废。',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_ALREADY_REDEEMED': '该礼品卡已被兑换。',
+  'oauth.fatiao.topup.giftCard.error.E_ACCOUNT_SUSPENDED': '账号已被暂停，暂时无法兑换礼品卡。',
+  'oauth.fatiao.topup.giftCard.error.E_RATE_LIMITED': '尝试次数过多，请稍后再试。',
   'oauth.fatiao.links.pricing': '模型价格',
   'oauth.fatiao.links.docs': '文档',
   'oauth.fatiao.links.viewPricing': '查看模型价格',
@@ -1298,6 +1352,34 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.limitsSaving': '保存中…',
   'oauth.sharing.limitsErrorRange': '并发数需为 1–16 的整数，每分钟发出数需为 1–120 的整数。',
   'oauth.sharing.limitsSaveFailed': '保存失败，请稍后再试。',
+  'oauth.sharing.tabGiftCards': '礼品卡',
+  'oauth.sharing.giftCardsHint': '创建礼品卡会立即从可用共享收益中扣除；未兑换的礼品卡可随时删除并全额退回；已兑换的礼品卡按 1:1 计入接收方的调用余额（不可提现）。',
+  'oauth.sharing.giftCardsActiveCount': '生效中 {count} / {max}',
+  'oauth.sharing.giftCardAmountLabel': '礼品卡金额 (USD)',
+  'oauth.sharing.giftCardNoteLabel': '备注（可选）',
+  'oauth.sharing.giftCardNotePlaceholder': '添加备注',
+  'oauth.sharing.giftCardSubmit': '创建礼品卡',
+  'oauth.sharing.giftCardCreating': '创建中…',
+  'oauth.sharing.giftCardAmountTooSmall': '金额不能低于 {amount}。',
+  'oauth.sharing.giftCardAmountExceeds': '金额不能超过可用收益 {amount}。',
+  'oauth.sharing.giftCardCreatedTitle': '礼品卡创建成功',
+  'oauth.sharing.giftCardCreatedHint': '请将兑换码发送给接收方；兑换码仅在生效期间完整显示。',
+  'oauth.sharing.giftCardCopy': '复制',
+  'oauth.sharing.giftCardCopied': '已复制',
+  'oauth.sharing.giftCardListTitle': '我的礼品卡',
+  'oauth.sharing.giftCardListEmpty': '暂无礼品卡。',
+  'oauth.sharing.giftCardStatusActive': '生效中',
+  'oauth.sharing.giftCardStatusRedeemed': '已兑换',
+  'oauth.sharing.giftCardStatusVoided': '已作废',
+  'oauth.sharing.giftCardDelete': '删除',
+  'oauth.sharing.giftCardDeleting': '删除中…',
+  'oauth.sharing.giftCardDeleteConfirmPrompt': '删除此礼品卡并将 {amount} 退回可用共享收益？',
+  'oauth.sharing.giftCardDeleteConfirm': '确认删除并退款',
+  'oauth.sharing.giftCardDeleteCancel': '取消',
+  'oauth.sharing.giftCardDeleteSuccess': '礼品卡已删除并退回共享收益。',
+  'oauth.sharing.giftCardDeleteFailed': '删除礼品卡失败，请稍后再试。',
+  'oauth.sharing.giftCardCreateSuccess': '礼品卡创建成功。',
+  'oauth.sharing.giftCardLimitReached': '生效中的礼品卡已达上限 {max} 张。',
   'oauth.chatgpt.downgradeNotice': '已检测到 ChatGPT 降智（请求 {requested} → 实际 {actual}），已自动停止共享，降智期间无法开启共享。',
   'oauth.chatgpt.downgradeNoticeActual': '已检测到 ChatGPT 降智（实际模型：{actual}），已自动停止共享，降智期间无法开启共享。',
   'oauth.chatgpt.recheck': '重新检测',
@@ -2271,6 +2353,19 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': 'The top-up timed out. Please try again.',
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': 'Another top-up is already in progress.',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': 'This order cannot be credited right now.',
+  'oauth.fatiao.topup.giftCard.title': 'Redeem Gift Card',
+  'oauth.fatiao.topup.giftCard.description': 'Redeem a FatiaoAI gift card code. The value is credited 1:1 to your FatiaoAI calling balance and can only be used for usage.',
+  'oauth.fatiao.topup.giftCard.codeLabel': 'Gift card code',
+  'oauth.fatiao.topup.giftCard.submit': 'Redeem',
+  'oauth.fatiao.topup.giftCard.redeeming': 'Redeeming…',
+  'oauth.fatiao.topup.giftCard.succeeded': 'Credited {amount}. Current balance: {balance}.',
+  'oauth.fatiao.topup.giftCard.error.generic': 'Could not redeem this gift card. Please try again.',
+  'oauth.fatiao.topup.giftCard.error.E_INVALID_GIFT_CARD_CODE': 'Enter a valid gift card code.',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_NOT_FOUND': 'Gift card not found.',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_VOIDED': 'This gift card has been voided.',
+  'oauth.fatiao.topup.giftCard.error.E_GIFT_CARD_ALREADY_REDEEMED': 'This gift card has already been redeemed.',
+  'oauth.fatiao.topup.giftCard.error.E_ACCOUNT_SUSPENDED': 'This account is suspended and cannot redeem gift cards right now.',
+  'oauth.fatiao.topup.giftCard.error.E_RATE_LIMITED': 'Too many attempts. Please try again later.',
   'oauth.fatiao.links.pricing': 'Model Pricing',
   'oauth.fatiao.links.docs': 'Docs',
   'oauth.fatiao.links.viewPricing': 'View Model Pricing',
@@ -2328,6 +2423,34 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.limitsSaving': 'Saving…',
   'oauth.sharing.limitsErrorRange': 'Concurrency must be an integer from 1 to 16; requests/min must be an integer from 1 to 120.',
   'oauth.sharing.limitsSaveFailed': 'Could not save limits. Please try again.',
+  'oauth.sharing.tabGiftCards': 'Gift Cards',
+  'oauth.sharing.giftCardsHint': 'Creating a gift card deducts from your available sharing earnings immediately. Unredeemed cards can be deleted anytime for a full refund; redeemed cards credit the recipient\'s usage balance 1:1 (non-withdrawable).',
+  'oauth.sharing.giftCardsActiveCount': '{count} / {max} active',
+  'oauth.sharing.giftCardAmountLabel': 'Gift card amount (USD)',
+  'oauth.sharing.giftCardNoteLabel': 'Note (optional)',
+  'oauth.sharing.giftCardNotePlaceholder': 'Add a note',
+  'oauth.sharing.giftCardSubmit': 'Create Gift Card',
+  'oauth.sharing.giftCardCreating': 'Creating…',
+  'oauth.sharing.giftCardAmountTooSmall': 'Amount must be at least {amount}.',
+  'oauth.sharing.giftCardAmountExceeds': 'Amount cannot exceed available earnings {amount}.',
+  'oauth.sharing.giftCardCreatedTitle': 'Gift card created',
+  'oauth.sharing.giftCardCreatedHint': 'Send this code to the recipient. The full code is shown only while the card is active.',
+  'oauth.sharing.giftCardCopy': 'Copy',
+  'oauth.sharing.giftCardCopied': 'Copied',
+  'oauth.sharing.giftCardListTitle': 'Gift Cards',
+  'oauth.sharing.giftCardListEmpty': 'No gift cards yet.',
+  'oauth.sharing.giftCardStatusActive': 'Active',
+  'oauth.sharing.giftCardStatusRedeemed': 'Redeemed',
+  'oauth.sharing.giftCardStatusVoided': 'Voided',
+  'oauth.sharing.giftCardDelete': 'Delete',
+  'oauth.sharing.giftCardDeleting': 'Deleting…',
+  'oauth.sharing.giftCardDeleteConfirmPrompt': 'Delete this gift card and refund {amount} to available earnings?',
+  'oauth.sharing.giftCardDeleteConfirm': 'Confirm Delete & Refund',
+  'oauth.sharing.giftCardDeleteCancel': 'Cancel',
+  'oauth.sharing.giftCardDeleteSuccess': 'Gift card deleted and refunded to sharing earnings.',
+  'oauth.sharing.giftCardDeleteFailed': 'Could not delete the gift card. Please try again.',
+  'oauth.sharing.giftCardCreateSuccess': 'Gift card created.',
+  'oauth.sharing.giftCardLimitReached': 'You have reached the maximum of {max} active gift cards.',
   'oauth.chatgpt.downgradeNotice': 'ChatGPT downgrade detected ({requested} -> {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
   'oauth.chatgpt.downgradeNoticeActual': 'ChatGPT downgrade detected (actual model: {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
   'oauth.chatgpt.recheck': 'Re-check',
