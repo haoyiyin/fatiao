@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createAcpSessionPool, extractFatiaoSessionKey } from './acpSessionPool.ts';
+import { createAcpSessionPool, extractFatiaoSessionKey, buildPromptText, TOOL_HISTORY_REPLAY_INSTRUCTION } from './acpSessionPool.ts';
 import { AcpStdioClient, buildIsolatedAcpEnv } from './acpClient.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -33,6 +33,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // formats history into `session/prompt` prompt parts):
 //   - contains "MCP_TOOL_MARK"   -> permission flow + tools/list + tools/call
 //   - contains "SLOW_MARK"       -> ~600ms turn with one chunk every ~150ms
+//   - contains "STREAM_DELAY_MARK" -> think-1, 350ms, part-1, 350ms, part-2
+//   - contains "STREAM_ERR_MARK" -> immediate JSON-RPC 429 rate-limit error
 //   - contains "TOKEN:A" / "TOKEN:B" -> echoes that token back (cross-talk probe)
 // Every RPC the fake receives is appended to AGY_LOG file lines so the test
 // can assert on session/new counts, delta-vs-full prompt text and the
@@ -287,6 +289,23 @@ async function respondTurn(id, promptText, seq) {
     // anyway (the pool already finished its turn on the captured call).
     await sleep(120);
     respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('STREAM_ERR_MARK')) {
+    rpcError(id, -32000, '429 rate limit exceeded: too many requests');
+    return;
+  }
+
+  if (promptText.includes('STREAM_DELAY_MARK')) {
+    update('agent_thought_chunk', 'think-1');
+    await sleep(350);
+    if (cancelled) { respond(id, { stopReason: 'cancelled' }); return; }
+    update('agent_message_chunk', 'part-1');
+    await sleep(350);
+    if (cancelled) { respond(id, { stopReason: 'cancelled' }); return; }
+    update('agent_message_chunk', 'part-2');
+    respond(id, { stopReason: 'end_turn', _meta: { usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } } });
     return;
   }
 
@@ -1280,6 +1299,192 @@ async function testSharingUsageNormalization() {
   }
 }
 
+async function testToolHistoryReplaySerialization() {
+  section('17. Tool-call history replay serialization (stateless/sharing)');
+  const messages = [
+    { role: 'user', content: 'What is the weather in Paris?' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_w1',
+          type: 'function',
+          function: { name: 'get_weather', arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'call_w1',
+      name: 'get_weather',
+      content: '{"temp":22}'
+    }
+  ];
+
+  // Direct unit assertions on buildPromptText.
+  const direct = buildPromptText(messages);
+  check('direct: assistant tool_call includes id/name/args', direct.includes('Assistant [tool_call id=call_w1]: get_weather({"city":"Paris"})'), direct);
+  check('direct: tool result includes tool_call_id + name', direct.includes('Tool result [tool_call_id=call_w1 name=get_weather]: {"temp":22}'), direct);
+  check('direct: no empty Assistant line for tool-call-only assistant', !direct.includes('Assistant: \n') && !direct.includes('Assistant: '), direct);
+  const objArgs = buildPromptText([
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c2', function: { name: 'lookup', arguments: { q: 'x' } } }] }
+  ]);
+  check('direct: object arguments stringified + id omitted when empty', objArgs.includes('Assistant [tool_call id=c2]: lookup({"q":"x"})') && buildPromptText([{ role: 'assistant', content: '', tool_calls: [{ function: { name: 'noid', arguments: '{}' } }] }]).includes('Assistant [tool_call]: noid({})'), objArgs);
+
+  const env = await makeEnv('tool-replay');
+  try {
+    const { text } = await streamText(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages,
+      stream: false
+    });
+    check('sharing replay turn answered', text.includes('reply-'), text.slice(0, 500));
+    const log = await readLog(env.logPath);
+    const promptLine = log.split('\n').find((l) => l.startsWith('PROMPT ')) ?? '';
+    const marker = ' text=';
+    const idx = promptLine.indexOf(marker);
+    let promptText = '';
+    try {
+      promptText = JSON.parse(promptLine.slice(idx + marker.length));
+    } catch {
+      promptText = '';
+    }
+    check('prompt logged by fake-agy parsed', promptText.length > 0, promptLine.slice(0, 2000));
+    check('prompt includes assistant tool_call name/args/id', promptText.includes('Assistant [tool_call id=call_w1]: get_weather({"city":"Paris"})'), promptText);
+    check('prompt includes tool result tool_call_id + name', promptText.includes('Tool result [tool_call_id=call_w1 name=get_weather]: {"temp":22}'), promptText);
+    check('prompt includes stateless tool-history replay instruction', promptText.includes(TOOL_HISTORY_REPLAY_INSTRUCTION), promptText);
+    check('prompt does NOT contain empty Assistant line before tool_call', !promptText.includes('Assistant: \n') && !/Assistant: \s*Assistant \[tool_call/.test(promptText), promptText);
+  } finally {
+    await env.cleanup();
+  }
+}
+
+async function testRealtimeIncrementalStreaming() {
+  section('18. Real-time incremental SSE streaming + ephemeral cleanup');
+  const env = await makeEnv('realtime-stream');
+  try {
+    const res = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'STREAM_DELAY_MARK please stream' }],
+      extra: { stream_options: { include_usage: true } }
+    });
+    const resolvedAt = Date.now();
+    check('stream status 200', res.status === 200, String(res.status));
+    check('stream content-type is SSE', (res.headers.get('content-type') ?? '').includes('text/event-stream'));
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const events = [];
+    let firstAt = 0;
+    let thirdAt = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const now = Date.now();
+      buffer += decoder.decode(value, { stream: true });
+      let idx = buffer.indexOf('\n\n');
+      while (idx >= 0) {
+        const block = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 2);
+        if (block.startsWith('data:')) {
+          const payload = block.slice('data:'.length).trim();
+          if (payload === '[DONE]') {
+            events.push({ done: true, t: now });
+          } else {
+            try {
+              events.push({ ...JSON.parse(payload), t: now });
+            } catch {
+              events.push({ unparseable: payload, t: now });
+            }
+          }
+          if (!firstAt && payload.includes('think-1')) firstAt = now;
+          if (!thirdAt && payload.includes('part-2')) thirdAt = now;
+        }
+        idx = buffer.indexOf('\n\n');
+      }
+    }
+    const reasoningIdx = events.findIndex((e) => e?.choices?.[0]?.delta?.reasoning_content === 'think-1');
+    const part1Idx = events.findIndex((e) => e?.choices?.[0]?.delta?.content === 'part-1');
+    const part2Idx = events.findIndex((e) => e?.choices?.[0]?.delta?.content === 'part-2');
+    const stopIdx = events.findIndex((e) => e?.choices?.[0]?.finish_reason === 'stop');
+    const usageIdx = events.findIndex((e) => e && e.usage);
+    const doneIdx = events.findIndex((e) => e.done === true);
+    check('reasoning_content chunk received', reasoningIdx >= 0, JSON.stringify(events).slice(0, 1200));
+    check('content part-1 + part-2 received', part1Idx >= 0 && part2Idx >= 0, JSON.stringify(events).slice(0, 1200));
+    check('chunks in order: reasoning -> part-1 -> part-2 -> stop -> usage -> [DONE]',
+      reasoningIdx >= 0 && reasoningIdx < part1Idx && part1Idx < part2Idx && part2Idx < stopIdx && stopIdx < usageIdx && usageIdx < doneIdx,
+      JSON.stringify(events).slice(0, 1500));
+    check('usage chunk present with sharing-normalized prompt_tokens', (events[usageIdx]?.usage?.prompt_tokens ?? 0) > 0 && events[usageIdx].usage.prompt_tokens <= 30, JSON.stringify(events[usageIdx]));
+    check('first chunk arrived before handleChatCompletions turned? resolution precedes part-2', thirdAt > 0 && thirdAt - resolvedAt >= 250, `resolvedAt=${resolvedAt} thirdAt=${thirdAt} delta=${thirdAt - resolvedAt}`);
+    check('chunk 1 arrived >=250ms before chunk 3 (real-time streaming)', firstAt > 0 && thirdAt > 0 && thirdAt - firstAt >= 250, `firstAt=${firstAt} thirdAt=${thirdAt} delta=${thirdAt - firstAt}`);
+    const cleaned = await waitFor(() => env.pool.stats().activeSessions === 0, 3000);
+    check('sharing ephemeral entry removed after stream EOF', cleaned, JSON.stringify(env.pool.stats()));
+    const wsRoot = join(env.dataRoot, 'acp-workspaces');
+    let leftovers = [];
+    try { leftovers = await readdir(wsRoot); } catch { leftovers = []; }
+    check('ephemeral scratch dir cleaned after stream EOF', leftovers.length === 0, leftovers.join(','));
+  } finally {
+    await env.cleanup();
+  }
+}
+
+async function testPreFirstChunkStreamError() {
+  section('19. Pre-first-chunk streaming error preservation');
+  const env = await makeEnv('stream-error');
+  try {
+    const res = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'STREAM_ERR_MARK trigger 429' }]
+    });
+    check('pre-first-chunk error returns HTTP 429 (not 200 SSE)', res.status === 429, String(res.status));
+    check('error response is JSON', (res.headers.get('content-type') ?? '').includes('application/json'), res.headers.get('content-type') ?? '');
+    const json = await res.json().catch(() => ({}));
+    check('429 JSON carries E_ACP_RATE_LIMITED', JSON.stringify(json).includes('E_ACP_RATE_LIMITED'), JSON.stringify(json));
+    const cleaned = await waitFor(() => env.pool.stats().activeSessions === 0, 3000);
+    check('ephemeral entry cleaned after pre-chunk error', cleaned && env.pool.stats().busySessions === 0, JSON.stringify(env.pool.stats()));
+  } finally {
+    await env.cleanup();
+  }
+}
+
+async function testConsumerStreamCancel() {
+  section('20. Consumer stream cancellation');
+  const env = await makeEnv('stream-cancel');
+  try {
+    const res = await callPool(env.pool, {
+      sessionId: 'sess-cancel',
+      messages: [{ role: 'user', content: 'STREAM_DELAY_MARK cancel me' }]
+    });
+    check('cancel test stream status 200', res.status === 200, String(res.status));
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let sawFirst = false;
+    while (!sawFirst) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      if (buffer.includes('think-1')) sawFirst = true;
+    }
+    check('first chunk arrived before cancel', sawFirst, buffer.slice(0, 500));
+    const entry = env.pool.sessions.get('sess-cancel');
+    await reader.cancel();
+    let cancelLogged = false;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const log = await readLog(env.logPath);
+      if (log.includes('SESSION_CANCEL')) { cancelLogged = true; break; }
+      await sleep(40);
+    }
+    check('SESSION_CANCEL sent to fake-agy on consumer cancel', cancelLogged, (await readLog(env.logPath)).slice(-1200));
+    const unbusied = await waitFor(() => entry && entry.busy === false, 4000);
+    check('entry.busy returns to false after consumer cancel', unbusied, JSON.stringify(entry ? { busy: entry.busy } : {}));
+  } finally {
+    await env.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -1297,6 +1502,10 @@ async function main() {
   await testSharingSessionIdCollisionIsolation();
   await testWrappedMcpPermission();
   await testSharingUsageNormalization();
+  await testToolHistoryReplaySerialization();
+  await testRealtimeIncrementalStreaming();
+  await testPreFirstChunkStreamError();
+  await testConsumerStreamCancel();
 }
 
 main()
