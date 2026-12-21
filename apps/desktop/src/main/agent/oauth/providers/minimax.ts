@@ -444,6 +444,11 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
 
       ctx.notify({ type: 'info', message: 'Requesting device authorization...' })
 
+      const buildRequestSignal = (parent?: AbortSignal): AbortSignal => {
+        const timeoutSignal = AbortSignal.timeout(15_000)
+        return parent ? AbortSignal.any([timeoutSignal, parent]) : timeoutSignal
+      }
+
       const deviceRes = await fetchFn(`${oauthHost}/oauth2/device/code`, {
         method: 'POST',
         headers: {
@@ -457,7 +462,8 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
           code_challenge_method: 'S256',
           state,
         }).toString(),
-        signal: ctx.signal,
+        signal: buildRequestSignal(ctx.signal),
+        redirect: 'error',
       })
 
       if (!deviceRes.ok) {
@@ -485,6 +491,8 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
         /* opening the browser is best-effort; the code is already on screen */
       }
 
+      const MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5
+      let consecutiveTransientFailures = 0
       while (Date.now() < deadlineMs) {
         if (ctx.signal.aborted) throw new Error('Login cancelled')
 
@@ -502,12 +510,32 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
               user_code: userCode,
               code_verifier: codeVerifier,
             }).toString(),
-            signal: ctx.signal,
+            signal: buildRequestSignal(ctx.signal),
+            redirect: 'error',
           })
         } catch (err) {
           if (ctx.signal.aborted) throw new Error('Login cancelled')
-          throw err
+          consecutiveTransientFailures++
+          if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+            const detail = err instanceof Error ? err.message : String(err)
+            throw new Error(sanitizeOAuthError(`MiniMax token poll failed: ${detail}`))
+          }
+          if (Date.now() >= deadlineMs) throw new Error('Device code expired')
+          await sleepFn(ctx.signal, intervalMs)
+          continue
         }
+
+        if (pollRes.status === 429 || (pollRes.status >= 500 && pollRes.status <= 599)) {
+          if (ctx.signal.aborted) throw new Error('Login cancelled')
+          consecutiveTransientFailures++
+          if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+            throw new Error(sanitizeOAuthError(`MiniMax token poll failed: ${pollRes.status}`))
+          }
+          if (Date.now() >= deadlineMs) throw new Error('Device code expired')
+          await sleepFn(ctx.signal, intervalMs)
+          continue
+        }
+        consecutiveTransientFailures = 0
 
         const token = await readJsonRecord(pollRes)
         const status = asString(token.status)
@@ -637,6 +665,9 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       delete headers['authorization']
       delete headers['x-api-key']
       delete headers['cookie']
+      delete headers['host']
+      delete headers['connection']
+      delete headers['transfer-encoding']
       headers['authorization'] = `Bearer ${cred.access}`
       if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01'
       headers['user-agent'] = USER_AGENT

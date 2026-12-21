@@ -22,7 +22,7 @@ import type { QuotaSnapshot, QuotaWindow } from '../types.js'
 const PROVIDER_ID = 'minimax-oauth'
 const PERCENT_TOLERANCE = 1
 
-const TEXT_MODEL_RE = /general|minimax-m|m3|m2/i
+const TEXT_MODEL_RE = /general|minimax-m(?=\d)|\bm[234](?=$|[^a-z0-9])/i
 const MEDIA_MODEL_RE = /video|speech|music|image|hailuo/i
 
 const HOUR_MS = 3_600_000

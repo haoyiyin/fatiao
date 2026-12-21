@@ -1541,5 +1541,190 @@ try {
   }
 }
 
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Hardened forwardRequest / device flow / quota model matching
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('forwardRequest: strips hop-by-hop headers and preserves pinned headers + redirect:error', async () => {
+    const captured = []
+    const adapter = createMiniMaxOAuthAdapter({
+      credentialStore: makeStore(),
+      apiHosts: { cn: 'https://api.minimax.io' },
+      fetchFn: async (_url, init) => {
+        captured.push(init)
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      },
+    })
+    const cred = oauthCred({ access: 'forward-token' })
+    const ctx = {
+      dataRoot: tempRoot,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: async () => {},
+    }
+    await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/messages',
+      search: '',
+      headers: {
+        Host: 'evil.example',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+        'x-api-key': 'leak',
+        cookie: 'session=leak',
+        authorization: 'Bearer caller',
+        'anthropic-version': '2024-06-01',
+        'content-type': 'application/json',
+      },
+      body: new Uint8Array(),
+    })
+    assert.strictEqual(captured.length, 1)
+    const h = captured[0].headers
+    assert.strictEqual(captured[0].redirect, 'error')
+    assert.strictEqual(h.host, undefined)
+    assert.strictEqual(h.Host, undefined)
+    assert.strictEqual(h.connection, undefined)
+    assert.strictEqual(h.Connection, undefined)
+    assert.strictEqual(h['transfer-encoding'], undefined)
+    assert.strictEqual(h['Transfer-Encoding'], undefined)
+    assert.strictEqual(h['x-api-key'], undefined)
+    assert.strictEqual(h.cookie, undefined)
+    assert.strictEqual(h.authorization, 'Bearer forward-token')
+    assert.strictEqual(h['anthropic-version'], '2024-06-01')
+    assert.strictEqual(h['user-agent'], 'mmx-cli/1.0.0')
+    assert.strictEqual(h['content-type'], 'application/json')
+
+    await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/messages',
+      search: '',
+      headers: {},
+      body: new Uint8Array(),
+    })
+    assert.strictEqual(captured[1].headers['anthropic-version'], '2023-06-01')
+    assert.strictEqual(captured[1].redirect, 'error')
+  })
+
+  function transientLoginFetch(plan, counters) {
+    return async (input, init) => {
+      const url = String(input)
+      counters.calls.push({ url, init })
+      if (url.endsWith('/oauth2/device/code')) {
+        const form = new URLSearchParams(typeof init?.body === 'string' ? init.body : '')
+        return new Response(JSON.stringify({
+          user_code: 'MINI-CODE',
+          device_code: 'mm-device-code',
+          verification_uri: 'https://account.minimaxi.com/device',
+          expires_in: 600,
+          interval: 3000,
+          state: form.get('state'),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.endsWith('/oauth2/token')) {
+        const step = plan[counters.polls++]
+        if (step instanceof Error) throw step
+        return step()
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }
+  }
+
+  await test('login: retries transient network/429/502/503 failures and succeeds', async () => {
+    const store = makeStore()
+    const counters = { calls: [], polls: 0 }
+    const plan = [
+      new Error('ECONNRESET'),
+      () => new Response('slow', { status: 429 }),
+      () => new Response('bad gateway', { status: 502 }),
+      () => new Response('unavailable', { status: 503 }),
+      () => new Response(JSON.stringify({ status: 'success', access_token: 'retry-ok', refresh_token: 'retry-ref', expired_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ]
+    const adapter = createMiniMaxOAuthAdapter({
+      credentialStore: store,
+      fetchFn: transientLoginFetch(plan, counters),
+      sleepFn: async (_signal, ms) => { counters.slept = (counters.slept || 0) + ms },
+    })
+    const { ctx } = loginContext({ region: 'cn' })
+    await adapter.login(ctx)
+    assert.strictEqual(counters.polls, 5, 'four transient failures then success')
+    assert.strictEqual(counters.slept, 4 * 3000, 'one interval sleep per transient failure')
+    assert.strictEqual(store.data.get('minimax-oauth').access, 'retry-ok')
+
+    const deviceCall = counters.calls.find((c) => c.url.endsWith('/oauth2/device/code'))
+    assert.strictEqual(deviceCall.init.redirect, 'error')
+    assert.ok(deviceCall.init.signal instanceof AbortSignal)
+    assert.notStrictEqual(deviceCall.init.signal, ctx.signal, 'device request must use a composed timeout signal')
+    const tokenCalls = counters.calls.filter((c) => c.url.endsWith('/oauth2/token'))
+    assert.strictEqual(tokenCalls.length, 5)
+    for (const call of tokenCalls) {
+      assert.strictEqual(call.init.redirect, 'error')
+      assert.ok(call.init.signal instanceof AbortSignal)
+      assert.notStrictEqual(call.init.signal, ctx.signal, 'each poll must use a composed timeout signal')
+    }
+  })
+
+  await test('login: fails boundedly after 5 consecutive transient failures', async () => {
+    const store = makeStore()
+    const counters = { calls: [], polls: 0 }
+    const plan = Array.from({ length: 8 }, () => () => new Response('unavailable', { status: 503 }))
+    const adapter = createMiniMaxOAuthAdapter({
+      credentialStore: store,
+      fetchFn: transientLoginFetch(plan, counters),
+      sleepFn: async () => {},
+    })
+    await assert.rejects(
+      () => adapter.login(loginContext({ region: 'cn' }).ctx),
+      /MiniMax token poll failed: 503/,
+    )
+    assert.strictEqual(counters.polls, 5, 'transient failures must be bounded at 5 attempts')
+    assert.strictEqual(store.data.has('minimax-oauth'), false)
+
+    const netStore = makeStore()
+    const netCounters = { calls: [], polls: 0 }
+    const netPlan = Array.from({ length: 8 }, () => new Error('socket hang up'))
+    const netAdapter = createMiniMaxOAuthAdapter({
+      credentialStore: netStore,
+      fetchFn: transientLoginFetch(netPlan, netCounters),
+      sleepFn: async () => {},
+    })
+    await assert.rejects(
+      () => netAdapter.login(loginContext({ region: 'cn' }).ctx),
+      /MiniMax token poll failed: socket hang up/,
+    )
+    assert.strictEqual(netCounters.polls, 5, 'network failures must be bounded at 5 attempts')
+    assert.strictEqual(netStore.data.has('minimax-oauth'), false)
+  })
+
+  await test('parseMiniMaxQuotaResponse: matches M4/M3/M2 families over media entries', async () => {
+    const nowMs = 1_790_000_000_000
+    const textNames = ['MiniMax-M4', 'M4', 'M4-Highspeed', 'MiniMax-M3.1-Flash', 'M3', 'M2.7']
+    const mediaEntries = [
+      { model_name: 'hailuo-video-01', current_interval_total_count: 100, current_interval_usage_count: 99, current_interval_remaining_percent: 1, current_interval_status: 1 },
+      { model_name: 'speech-02', current_interval_total_count: 100, current_interval_usage_count: 98, current_interval_remaining_percent: 2, current_interval_status: 1 },
+      { model_name: 'video-01', current_interval_total_count: 100, current_interval_usage_count: 97, current_interval_remaining_percent: 3, current_interval_status: 1 },
+      { model_name: 'music-01', current_interval_total_count: 100, current_interval_usage_count: 96, current_interval_remaining_percent: 4, current_interval_status: 1 },
+      { model_name: 'image-01', current_interval_total_count: 100, current_interval_usage_count: 95, current_interval_remaining_percent: 5, current_interval_status: 1 },
+    ]
+    for (const name of textNames) {
+      const snap = parseMiniMaxQuotaResponse({
+        model_remains: [
+          ...mediaEntries,
+          {
+            model_name: name,
+            current_interval_total_count: 100,
+            current_interval_usage_count: 10,
+            current_interval_remaining_percent: 90,
+            current_interval_status: 1,
+          },
+        ],
+      }, { nowMs })
+      assert.strictEqual(snap.status, 'ok', name)
+      assert.strictEqual(snap.windows[0].used, 10, `${name} must be preferred over media entries`)
+      assert.deepEqual(snap.windows[0].models, [name], `${name} bucket must exclude media entries`)
+    }
+  })
+
 console.log(`\nRESULT: ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
