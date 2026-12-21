@@ -777,6 +777,7 @@ export class SharingManager {
           else if (type === 'error') ws.onerror = fn as never
         }
         on('open', (() => {
+          if (this.ws !== ws) return
           this.wsOpened = true
           this.backoffIndex = 0
           this.rotatedOnceThisConnect = false
@@ -793,13 +794,16 @@ export class SharingManager {
           void secret
         }) as never)
         on('message', ((ev: { data: unknown }) => {
+          if (this.ws !== ws) return
           void this.handlePlatformMessage(ev?.data)
         }) as never)
         on('close', (() => {
+          if (this.ws !== ws) return
           const wasOpen = this.wsOpened
           this.wsOpened = false
           this.ws = null
           this.stopHeartbeat()
+          for (const c of this.inFlight.values()) { try { c.abort() } catch {} }
           if (!wasOpen) void this.maybeRotateOnce().then(() => this.scheduleReconnect())
           else this.scheduleReconnect()
         }) as never)
@@ -847,7 +851,16 @@ export class SharingManager {
 
   private sendHeartbeat(accepting: boolean): void {
     this.heartbeatSeq += 1
-    this.sendJson({ type: 'provider.heartbeat', sequence: this.heartbeatSeq, healthy: true, in_flight: this.inFlight.size, accepting_sessions: accepting, risk_state: 'ok' })
+    const sent = this.sendJson({ type: 'provider.heartbeat', sequence: this.heartbeatSeq, healthy: true, in_flight: this.inFlight.size, accepting_sessions: accepting, risk_state: 'ok' })
+    if (!sent && this.wsOpened) {
+      this.wsOpened = false
+      this.stopHeartbeat()
+      const stale = this.ws
+      this.ws = null
+      for (const c of this.inFlight.values()) { try { c.abort() } catch {} }
+      try { stale?.close?.() } catch {}
+      this.scheduleReconnect()
+    }
   }
 
   async handlePlatformMessage(raw: unknown): Promise<void> {
@@ -1060,13 +1073,27 @@ export class SharingManager {
           this.sendJson({ type: 'provider.chunk', request_id: requestId, data: frame })
         },
       })
-      if (controller.signal.aborted) { fail('cancelled'); return }
+      if (controller.signal.aborted) {
+        if (this.wsOpened) fail('cancelled')
+        return
+      }
       if (isStream) {
         this.sendJson({ type: 'provider.done', request_id: requestId, usage: result.usage })
       } else {
         this.sendJson({ type: 'provider.response', request_id: requestId, body: result.body, usage: result.usage })
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        if (this.wsOpened) {
+          fail('cancelled', 'cancelled', {
+            adapter_id: mapping.adapterId,
+            native_api: mapping.nativeApi,
+            error_class: 'cancelled',
+            retryable: false,
+          })
+        }
+        return
+      }
       const code = err instanceof RelayDispatchError ? err.code : 'upstream_error'
       const message = sanitizeForWire(err instanceof Error ? err.message : String(err))
       const isRelay = err instanceof RelayDispatchError
