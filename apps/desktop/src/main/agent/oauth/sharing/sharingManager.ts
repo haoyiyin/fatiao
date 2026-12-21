@@ -300,6 +300,14 @@ export class SharingManager {
   }
   isConnected(): boolean { return this.wsOpened }
   getInFlightCount(): number { return this.inFlight.size }
+  /** Clear all in-memory transient backoff/breaker state for one provider. */
+  clearProviderRuntimeState(providerId: string): void {
+    this.providerCooldowns.delete(providerId)
+    this.providerPoolCooldowns.delete(providerId)
+    this.autoPauseReasons.delete(providerId)
+    this.consecutive403ByProvider.delete(providerId)
+    this.rpmTimestampsByProvider.delete(providerId)
+  }
   private now(): number { return this.deps.nowFn ? this.deps.nowFn() : Date.now() }
   private probeCooldownMs(): number { return this.deps.probeCooldownMs ?? CHATGPT_PROBE_COOLDOWN_MS }
 
@@ -394,10 +402,12 @@ export class SharingManager {
     if (snapshot && Array.isArray(snapshot.windows)) {
       let providerWideUntil = 0
       let hasPoolScoped = false
+      let hasEvaluatedWindow = false
       const scopeExhausted = new Map<string, boolean>()
       const exhaustedPools: PoolCooldown[] = []
       for (const w of snapshot.windows) {
         if (!w || w.aside === true) continue
+        hasEvaluatedWindow = true
         const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
         const limitRaw = typeof w.limit === 'number' ? w.limit : Number(w.limit)
         const usedPct = Number.isFinite(usedRaw)
@@ -442,6 +452,18 @@ export class SharingManager {
       let providerUntil = providerWideUntil
       if (allPoolsExhausted) {
         for (const entry of exhaustedPools) if (entry.until > providerUntil) providerUntil = entry.until
+      }
+      const healthyActiveSnapshot =
+        snapshot.status === 'ok' && snapshot.source !== 'passive' && hasEvaluatedWindow
+      if (healthyActiveSnapshot && providerUntil <= now) {
+        if (this.providerCooldowns.get(providerId)?.reason === 'quota_threshold') {
+          this.providerCooldowns.delete(providerId)
+        }
+        if (exhaustedPools.length === 0) {
+          this.providerPoolCooldowns.delete(providerId)
+        } else {
+          this.providerPoolCooldowns.set(providerId, exhaustedPools.map((entry) => ({ ...entry })))
+        }
       }
       if (providerUntil > now) {
         const existing = this.providerCooldowns.get(providerId)
@@ -566,6 +588,11 @@ export class SharingManager {
 
   private async rebuildMappings(): Promise<SharableModelMapping[]> {
     const providers = await this.deps.listProviders()
+    for (const p of providers) {
+      if (isEligibleProviderId(p.providerId) && !p.signedIn) {
+        this.clearProviderRuntimeState(p.providerId)
+      }
+    }
     const eligible = providers.filter((p) => isEligibleProviderId(p.providerId) && p.signedIn)
     const adapters = await Promise.all(
       eligible.map(async (p) => {

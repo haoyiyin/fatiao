@@ -814,9 +814,16 @@ const mmEventFrames = (opts = {}) => [
     body: { ...anthBody, stream: true },
     responder: () => sseRes(mmEventFrames({ stopReason: 'tool_use' })),
   })
+  const anthStreamEvents = parseAnthEvents(anthStream.chunks)
+  const anthStart = anthStreamEvents.find((e) => e.event === 'message_start')
+  eq(anthStart?.data?.message?.model, 'minimax-m4', 'Anthropic SSE passthrough rewrites message_start.model to catalog id')
+  deep(anthStart?.data?.message?.usage, { input_tokens: 20, output_tokens: 0, cache_read_input_tokens: 10, cache_creation_input_tokens: 3 }, 'Anthropic SSE passthrough preserves message_start usage')
   ok(anthStream.chunks.some((c) => c.includes('message_stop')), 'anthropic passthrough keeps message_stop')
   ok(anthStream.chunks.some((c) => c.includes('tool_use') && c.includes('toolu_1')), 'anthropic passthrough keeps tool_use block')
   ok(anthStream.chunks.some((c) => c.includes('thinking_delta')), 'anthropic passthrough keeps thinking_delta')
+  const anthStartIdx = anthStreamEvents.findIndex((e) => e.event === 'message_start')
+  const anthDeltaIdx = anthStreamEvents.findIndex((e) => e.event === 'content_block_delta' && e.data.delta?.type === 'thinking_delta')
+  ok(anthStartIdx === 0 && anthDeltaIdx > anthStartIdx, 'Anthropic SSE passthrough preserves subsequent events in order')
   deep(anthStream.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'Anthropic passthrough stream cache usage extracted')
 }
 

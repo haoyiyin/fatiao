@@ -865,7 +865,13 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       const type = str(json.type) || event
       if (type === 'message_start') {
         const msg = rec(json.message); mergeUsage(state.usage, normalizeUsageFromAnthropic(msg.usage))
-        if (opts.vendor === 'anthropic') { emit(`event: message_start\ndata: ${JSON.stringify(json)}`); state.started = true }
+        if (opts.vendor === 'anthropic') {
+          const outJson = typeof msg.model === 'string' && msg.model !== opts.catalogModelId
+            ? { ...json, message: { ...msg, model: opts.catalogModelId } }
+            : json
+          emit(`event: message_start\ndata: ${JSON.stringify(outJson)}`)
+          state.started = true
+        }
         return
       }
       if (type === 'content_block_start') {

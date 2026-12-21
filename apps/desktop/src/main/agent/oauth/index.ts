@@ -480,7 +480,10 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
   }
   await adapter.login(loginCtx)
   invalidateOAuthModelsCache(providerId)
-  if (_sharingManager) void _sharingManager.resyncProviders().catch(() => {})
+  if (_sharingManager) {
+    _sharingManager.clearProviderRuntimeState(providerId)
+    void _sharingManager.resyncProviders().catch(() => {})
+  }
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
@@ -507,6 +510,7 @@ export async function logoutOAuthProvider(providerId: string, opts?: { beforeNot
   if (providerId === 'fatiaoai-oauth') {
     if (_sharingManager) await _sharingManager.deleteNodeSecretForLogout().catch(() => {})
   } else if (_sharingManager) {
+    _sharingManager.clearProviderRuntimeState(providerId)
     void _sharingManager.resyncProviders().catch(() => {})
   }
   notifyOAuthProvidersChanged(opts?.beforeNotify)
