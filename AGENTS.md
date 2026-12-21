@@ -434,6 +434,16 @@ easier.
   (locking the main process at 99% CPU for >3 minutes on an 80×2500 CSV) and silently coerces
   leading-zero IDs (`"00123"` → `123`) and ISO date strings into JS `Date` objects
   (`artifact/officeHtmlSanitize.ts`, `artifact/officeIngest.selfcheck.mjs`).
+- **Auto-mode approval uses a three-layer fail-closed Smart Gate; sandbox workers forward verdicts verbatim.**
+  In `auto` mode (`agent/toolApproval.ts`), every call passes Pre-Gate floors (anti-obfuscation hardline
+  detection in `agent/approvalDetection.ts` and user `denyPatterns` in `agent/approvalPolicy.ts`), Layer-0
+  deterministic rules (`agent/approvalRules.ts`), Guardian auxiliary LLM review reusing the session model
+  (`agent/approvalGuardian.ts`, comment-stripped and XML-isolated, one-shot `APPROVE` only), and a real
+  blocking host approval card (`agent/approvalUi.ts` + `chat/ApprovalCard.tsx`) with server-side one-shot
+  enforcement; unattended runs fail closed (`source: unattended`) and `skip` mode remains untouched.
+  `agent/sandbox/agentWorker.ts` must forward both `source` and `terminate` verbatim and keep
+  `WORKER_APPROVAL_HOST_TIMEOUT_MS` above the maximum confirmation timeout (`approvalSmartGate.selfcheck.mjs`,
+  `approvalCard.selfcheck.mjs`).
 
 ### Anti-patterns
 
@@ -464,6 +474,11 @@ if (this.running) return this
 await wb.csv.readFile(abs)
 // CORRECT: identity map keeps every cell a string and skips the dayjs parses
 await wb.csv.readFile(abs, { map: (value: string) => value })
+
+// WRONG: soft-boundary re-issue permit or stripping source/terminate across the sandbox bridge
+return { allow: res.allow, reason: res.reason, source: rules as const } // drops terminate + breaks prefix
+// CORRECT: real blocking host approval card (fail-closed unattended) and verbatim bridge passthrough
+return { allow: res.allow, reason: res.reason, source: res.source, ...(res.terminate === true ? { terminate: true } : {}) }
 ```
 
 ## 9. Writing a selfcheck
