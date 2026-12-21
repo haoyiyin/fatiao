@@ -137,6 +137,76 @@ async function main() {
     assert.strictEqual(svc.snapshots.get('qa-empty').readAt, 'new', 'empty passive snapshot still records when nothing to protect')
     pass()
 
+    // Test: passive snapshots preserve active account metadata when headers omit it
+    {
+      const metaAdapter = {
+        id: 'qa-passive-meta',
+        displayName: 'QA Passive Meta',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        usageUrl: 'https://example.test/usage',
+        defaultApi: 'https://api.qa',
+        async login() {},
+        async logout() {},
+        async forwardRequest() { return new Response('{}') },
+        async readQuota() {
+          return {
+            providerId: 'qa-passive-meta',
+            status: 'ok',
+            plan: 'pro',
+            accountLabel: 'alice@example.test',
+            usageUrl: 'https://example.test/usage',
+            windows: [{ id: 'active', name: 'Active', used: 1 }],
+            source: 'active',
+          }
+        },
+      }
+      registerOAuthAdapter(metaAdapter)
+      const metaEmitted = []
+      const svcMeta = createOAuthQuotaService({
+        dataRoot: tmpDir,
+        getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+        onSnapshotUpdated: (snap) => metaEmitted.push(snap),
+      })
+      await svcMeta.refreshProvider('qa-passive-meta', { force: true })
+      const activeMeta = svcMeta.snapshots.get('qa-passive-meta')
+      assert.strictEqual(activeMeta.plan, 'pro', 'active snapshot starts with plan')
+      assert.strictEqual(activeMeta.accountLabel, 'alice@example.test', 'active snapshot starts with accountLabel')
+      assert.strictEqual(activeMeta.usageUrl, 'https://example.test/usage', 'active snapshot starts with usageUrl')
+
+      const passiveWindows = [{ id: 'passive', name: 'Passive', used: 9 }]
+      await svcMeta.recordPassiveSnapshot({
+        providerId: 'qa-passive-meta',
+        status: 'ok',
+        windows: passiveWindows,
+        source: 'passive',
+      })
+      const mergedMeta = svcMeta.snapshots.get('qa-passive-meta')
+      assert.strictEqual(mergedMeta.plan, 'pro', 'passive snapshot preserves plan')
+      assert.strictEqual(mergedMeta.accountLabel, 'alice@example.test', 'passive snapshot preserves accountLabel')
+      assert.strictEqual(mergedMeta.usageUrl, 'https://example.test/usage', 'passive snapshot preserves usageUrl')
+      assert.deepStrictEqual(mergedMeta.windows, passiveWindows, 'passive snapshot updates windows')
+      assert.strictEqual(mergedMeta.source, 'passive', 'passive snapshot updates source')
+      assert.deepStrictEqual(metaEmitted.at(-1), mergedMeta, 'passive snapshot emits merged metadata')
+
+      await svcMeta.recordPassiveSnapshot({
+        providerId: 'qa-passive-meta',
+        status: 'ok',
+        plan: 'enterprise',
+        accountLabel: 'bob@example.test',
+        windows: passiveWindows,
+        source: 'passive',
+      })
+      const overriddenMeta = svcMeta.snapshots.get('qa-passive-meta')
+      assert.strictEqual(overriddenMeta.plan, 'enterprise', 'explicit passive plan overrides previous plan')
+      assert.strictEqual(overriddenMeta.accountLabel, 'bob@example.test', 'explicit passive accountLabel overrides previous accountLabel')
+      assert.strictEqual(overriddenMeta.usageUrl, 'https://example.test/usage', 'omitted passive usageUrl still preserves previous usageUrl')
+      assert.deepStrictEqual(metaEmitted.at(-1), overriddenMeta, 'override emits merged metadata')
+      svcMeta.dispose()
+      unregisterOAuthAdapter('qa-passive-meta')
+    }
+    pass()
+
     // Test: clearProvider epoch prevents an in-flight read from writing back after logout
     let releaseRead
     class SlowAdapter {
