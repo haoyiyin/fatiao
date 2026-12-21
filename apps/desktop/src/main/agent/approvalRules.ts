@@ -49,6 +49,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 
 import { isPathInside } from './toolApproval'
+import { analyzeShellCommand, maskQuotedProse, type CommandDetectionVariants } from './approvalDetection'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -129,6 +130,12 @@ export interface RuleEvaluation {
   recoverability: Recoverability
   /** True when the call's effects stay inside the session cwd. */
   inWorkspace: boolean
+  /** True when the command analysis hit its parser budget or hidden Unicode. */
+  scanIncomplete?: boolean
+  /** Non-null description when an unconditional hardline floor matched. */
+  hardlineReason?: string | null
+  /** Non-null reason when the command class always requires a human. */
+  manualOnlyReason?: string | null
 }
 
 /** Version stamped into the authored data copy of the table (shapes.json). */
@@ -1440,8 +1447,44 @@ function hostMatchesAny(patterns: string[], text: string): boolean {
   return false
 }
 
+interface ShellRuleContext {
+  cmd: string
+  analysis: CommandDetectionVariants
+  /** Quote-masked variants: where command-verb rules look, so quoted prose is inert. */
+  semanticTexts: string[]
+  /** Unmasked variants for intent/content rules (prompt injection, interpreter scripts). */
+  rawTexts: string[]
+}
+
+function buildShellRuleContext(cmd: string): ShellRuleContext {
+  const analysis = analyzeShellCommand(cmd)
+  const semanticTexts: string[] = []
+  const semanticSeen = new Set<string>()
+  const addSemantic = (value: string): void => {
+    if (!semanticSeen.has(value)) {
+      semanticSeen.add(value)
+      semanticTexts.push(value)
+    }
+  }
+  addSemantic(analysis.quoteMasked)
+  for (const v of analysis.variants) addSemantic(maskQuotedProse(v))
+  const rawTexts = analysis.variants.length > 0 ? [...analysis.variants] : [cmd]
+  return { cmd, analysis, semanticTexts, rawTexts }
+}
+
+/**
+ * Command/content rules whose trigger is prose carried INSIDE quotes (an echo
+ * payload, an awk program, an interpreter -c script). Command-verb rules
+ * (rm/mkfs/dd/sudo/DROP TABLE/...) use the quote-masked semantic texts instead.
+ */
+const RAW_SCAN_RULE_IDS: ReadonlySet<string> = new Set([
+  'prompt-injection-approval-bypass',
+  'shell-interpreter-side-channel',
+  'download-and-execute',
+])
+
 /** Does this rule apply to this call? See the gate/trigger note at the top. */
-function ruleMatches(rule: ShapeRule, call: ShapeCall): boolean {
+function ruleMatches(rule: ShapeRule, call: ShapeCall, shellCtx?: ShellRuleContext): boolean {
   const spec = rule.match
   const toolName = String(call.toolName ?? '')
   if (spec.tools.length > 0 && !spec.tools.some((p) => globToRegExp(p).test(toolName))) {
@@ -1457,7 +1500,12 @@ function ruleMatches(rule: ShapeRule, call: ShapeCall): boolean {
   const text = actionText(call.args)
   if (text === '') return false
   const normalized = text.replace(/\\/g, '/')
-  if (spec.commandRegex.some((src) => compileRegex(src).test(text))) return true
+  if (shellCtx) {
+    const commandTexts = RAW_SCAN_RULE_IDS.has(rule.id) ? shellCtx.rawTexts : shellCtx.semanticTexts
+    if (spec.commandRegex.some((src) => commandTexts.some((t) => compileRegex(src).test(t)))) return true
+  } else if (spec.commandRegex.some((src) => compileRegex(src).test(text))) {
+    return true
+  }
   if (spec.pathScopes.some((glob) => globToSearchRegExp(glob).test(normalized))) return true
   if (spec.hosts.length > 0 && hostMatchesAny(spec.hosts, text)) return true
   return false
@@ -1482,13 +1530,18 @@ export function classifyShape(
   cwd?: string,
 ): ShapeClassification | null {
   const target = stringArg(call.args, ['path', 'file_path', 'filePath'])
+  const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
+  const shellCtx =
+    cmd !== null && isShellTool(String(call.toolName ?? ''))
+      ? buildShellRuleContext(cmd)
+      : undefined
   for (const rule of rules) {
     let hit = false
     try {
       if (rule.workspaceExempt === true && cwd && target !== null && inWorkspace(target, cwd)) {
         continue
       }
-      hit = ruleMatches(rule, call)
+      hit = ruleMatches(rule, call, shellCtx)
     } catch {
       /* a broken rule must never widen the classification */
       hit = false
@@ -1501,6 +1554,9 @@ export function classifyShape(
         rationale: rule.rationale,
       }
     }
+  }
+  if (shellCtx?.analysis.hardlineMatch) {
+    return hardlineShape(shellCtx.analysis.hardlineMatch)
   }
   return null
 }
@@ -2542,6 +2598,20 @@ function shellNestingShape(): ShapeClassification {
   }
 }
 
+/** Build a fail-closed danger shape for an unconditional hardline command. */
+function hardlineShape(reason: string): ShapeClassification {
+  let id = 'destructive-delete'
+  if (/format|block device|diskpart|shadow copy/i.test(reason)) id = 'disk-wipe'
+  else if (/password|sudo/i.test(reason)) id = 'privilege-escalation'
+  const r = APPROVAL_SHAPE_RULES.find((x) => x.id === id)
+  return {
+    id,
+    label: r?.label ?? 'hardline catastrophic command',
+    severity: 'block',
+    rationale: reason,
+  }
+}
+
 /** True when the tool name is a shell tool (glob-aware). */
 function isShellTool(toolName: string): boolean {
   return SHELL_TOOLS.some((p) => globToRegExp(p).test(toolName))
@@ -2571,9 +2641,22 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
       inWorkspace: false,
     }
   }
-  const shape = classifyShape(call, APPROVAL_SHAPE_RULES, ctx.cwd)
-  const rec = recoverability(call, APPROVAL_SHAPE_RULES, ctx.cwd)
+  const shellCmd = cmd !== null && isShellTool(String(call.toolName ?? '')) ? cmd : null
+  const analysis = shellCmd !== null ? analyzeShellCommand(shellCmd) : null
+  let shape = classifyShape(call, APPROVAL_SHAPE_RULES, ctx.cwd)
+  let rec = recoverability(call, APPROVAL_SHAPE_RULES, ctx.cwd)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
+  const hardlineReason = analysis?.hardlineMatch ?? null
+  const manualOnlyReason = analysis?.manualOnlyReason ?? null
+  const scanIncomplete = analysis
+    ? analysis.scanIncomplete || analysis.hasHiddenUnicode
+    : undefined
+  if (hardlineReason) {
+    rec = 'irreversible'
+    if (!(shape?.severity === 'block' && DANGER_DENY_SET.has(shape.id))) {
+      shape = hardlineShape(hardlineReason)
+    }
+  }
   const strictRead = shape?.severity === 'safe' && isStrictReadCall(call, ctx.cwd)
   // A SHELL call classified `read-only-command` must pass the guard itself: that
   // regex matches a read verb ANYWHERE in the string, so `mv date.txt wc.txt`,
@@ -2589,22 +2672,28 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
   // short-circuits to `false`, so the other 19 deny ids can never be widened by
   // it and an unflagged `rm` keeps reaching the reviewer.
   const workspaceDelete =
-    shape?.id === 'destructive-delete' && workspaceScopedDelete(call, ctx.cwd)
+    !hardlineReason &&
+    shape?.id === 'destructive-delete' &&
+    workspaceScopedDelete(call, ctx.cwd)
+  let decision = composeRuleDecision(shape, {
+    recoverability: rec,
+    inWorkspace: inWs,
+    strictRead,
+    requireStrictRead,
+    workspaceDelete,
+    // #165: 偏好工具的形状本身就是「无路径、无 host、无 command」，
+    // 工作区包含性对它没有意义；这个标记只对这条 shape 硬编码，
+    // 不是按名字豁免。
+    noWorkspaceRequired: shape?.id === 'proactive-prefs-control',
+  })
+  if (manualOnlyReason && decision === 'allow') decision = 'uncovered'
   return {
-    decision: composeRuleDecision(shape, {
-      recoverability: rec,
-      inWorkspace: inWs,
-      strictRead,
-      requireStrictRead,
-      workspaceDelete,
-      // #165: 偏好工具的形状本身就是「无路径、无 host、无 command」，
-      // 工作区包含性对它没有意义；这个标记只对这条 shape 硬编码，
-      // 不是按名字豁免。
-      noWorkspaceRequired: shape?.id === 'proactive-prefs-control',
-    }),
+    decision,
     shape,
     recoverability: rec,
     inWorkspace: inWs,
+    ...(scanIncomplete === undefined ? {} : { scanIncomplete }),
+    ...(analysis === null ? {} : { hardlineReason, manualOnlyReason }),
   }
 }
 
