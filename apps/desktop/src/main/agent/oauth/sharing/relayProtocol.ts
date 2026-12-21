@@ -142,10 +142,13 @@ export function emptyUsage(): RelayUsage {
   return { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }
 }
 function mergeUsage(into: RelayUsage, from: Partial<RelayUsage>): RelayUsage {
-  if (from.input_tokens) into.input_tokens = from.input_tokens
+  const hasAnyInput = (from.input_tokens ?? 0) > 0 || (from.cache_read_tokens ?? 0) > 0 || (from.cache_write_tokens ?? 0) > 0
+  if (hasAnyInput) {
+    into.input_tokens = from.input_tokens ?? 0
+    into.cache_read_tokens = from.cache_read_tokens ?? 0
+    into.cache_write_tokens = from.cache_write_tokens ?? 0
+  }
   if (from.output_tokens) into.output_tokens = from.output_tokens
-  if (from.cache_read_tokens) into.cache_read_tokens = from.cache_read_tokens
-  if (from.cache_write_tokens) into.cache_write_tokens = from.cache_write_tokens
   return into
 }
 export function hasUsage(u: RelayUsage): boolean {
@@ -154,11 +157,23 @@ export function hasUsage(u: RelayUsage): boolean {
 export function normalizeUsageFromOpenAI(raw: unknown): RelayUsage {
   const u = rec(raw)
   const pd = rec(u.prompt_tokens_details ?? u.input_tokens_details)
+  const prompt = num(u.prompt_tokens ?? u.input_tokens)
+  let cacheRead = num(u.cache_read_tokens ?? u.cache_read_input_tokens ?? pd.cached_tokens ?? pd.cache_read_tokens ?? u.prompt_cache_hit_tokens)
+  let cacheWrite = num(u.cache_write_tokens ?? u.cache_creation_input_tokens ?? pd.cache_write_tokens ?? rec(u.prompt_tokens_details).cache_write_tokens ?? 0)
+  let uncached = prompt - cacheRead
+  if (uncached < 0) {
+    cacheRead = prompt
+    uncached = 0
+  }
+  if (cacheWrite > uncached) {
+    cacheWrite = uncached
+  }
+  uncached -= cacheWrite
   return {
-    input_tokens: num(u.prompt_tokens ?? u.input_tokens),
+    input_tokens: uncached,
     output_tokens: num(u.completion_tokens ?? u.output_tokens),
-    cache_read_tokens: num(u.cache_read_tokens ?? u.cache_read_input_tokens ?? pd.cached_tokens ?? pd.cache_read_tokens),
-    cache_write_tokens: num(u.cache_write_tokens ?? u.cache_creation_input_tokens ?? rec(u.prompt_tokens_details).cache_write_tokens ?? 0),
+    cache_read_tokens: cacheRead,
+    cache_write_tokens: cacheWrite,
   }
 }
 export function normalizeUsageFromAnthropic(raw: unknown): RelayUsage {
@@ -473,6 +488,16 @@ export function translateToResponses(
 
 // ── response translation helpers ──
 
+function toOpenAIUsagePayload(u: RelayUsage): Record<string, unknown> {
+  const promptTokens = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: u.output_tokens,
+    total_tokens: promptTokens + u.output_tokens,
+    prompt_tokens_details: { cached_tokens: u.cache_read_tokens },
+  }
+}
+
 function anthropicToOpenAIJson(body: Record<string, unknown>, catalogModelId: string, sessionKey = ''): Record<string, unknown> {
   let text = ''; let reasoning = ''
   const toolCalls: Record<string, unknown>[] = []
@@ -491,7 +516,7 @@ function anthropicToOpenAIJson(body: Record<string, unknown>, catalogModelId: st
   if (reasoning) message.reasoning_content = reasoning
   if (toolCalls.length) message.tool_calls = toolCalls
   const u = normalizeUsageFromAnthropic(body.usage)
-  return { id: str(body.id) || `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: toolCalls.length ? 'tool_calls' : sr === 'max_tokens' ? 'length' : 'stop' }], usage: { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens, total_tokens: u.input_tokens + u.output_tokens, prompt_tokens_details: { cached_tokens: u.cache_read_tokens } } }
+  return { id: str(body.id) || `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: toolCalls.length ? 'tool_calls' : sr === 'max_tokens' ? 'length' : 'stop' }], usage: toOpenAIUsagePayload(u) }
 }
 
 function openAIToAnthropicJson(body: Record<string, unknown>, catalogModelId: string): Record<string, unknown> {
@@ -548,7 +573,7 @@ function responsesToOpenAIJson(a: ResponsesAggregate, catalogModelId: string): R
   const message: Record<string, unknown> = { role: 'assistant', content: a.text }
   if (a.reasoning) message.reasoning_content = a.reasoning
   if (a.toolCalls.length) message.tool_calls = a.toolCalls.map((t) => ({ id: t.id || `call_${randomUUID()}`, type: 'function', function: { name: t.name, arguments: t.arguments || '{}' } }))
-  return { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: a.toolCalls.length ? 'tool_calls' : a.incomplete ? 'length' : 'stop' }], usage: { prompt_tokens: a.usage.input_tokens, completion_tokens: a.usage.output_tokens, total_tokens: a.usage.input_tokens + a.usage.output_tokens, prompt_tokens_details: { cached_tokens: a.usage.cache_read_tokens } } }
+  return { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: a.toolCalls.length ? 'tool_calls' : a.incomplete ? 'length' : 'stop' }], usage: toOpenAIUsagePayload(a.usage) }
 }
 function responsesToAnthropicJson(a: ResponsesAggregate, catalogModelId: string): Record<string, unknown> {
   const content: Record<string, unknown>[] = []
@@ -757,7 +782,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     const emit = (frame: string) => { if (opts.onChunk) opts.onChunk(frame) }
     const emitChat = (delta: Record<string, unknown>, finish: string | null, usage?: RelayUsage) => {
       const chunk: Record<string, unknown> = usage
-        ? { id: state.chatId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: opts.catalogModelId, choices: [], usage: { prompt_tokens: usage.input_tokens, completion_tokens: usage.output_tokens, total_tokens: usage.input_tokens + usage.output_tokens, prompt_tokens_details: { cached_tokens: usage.cache_read_tokens } } }
+        ? { id: state.chatId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: opts.catalogModelId, choices: [], usage: toOpenAIUsagePayload(usage) }
         : { id: state.chatId, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: opts.catalogModelId, choices: [{ index: 0, delta, finish_reason: finish }] }
       emit(`data: ${JSON.stringify(chunk)}`)
     }

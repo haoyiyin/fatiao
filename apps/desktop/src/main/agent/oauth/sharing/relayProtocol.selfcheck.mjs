@@ -42,7 +42,7 @@ const oaiReq = { model: 'cat-model', messages: [{ role: 'system', content: 's' }
   const { result, seenBody, seenPath } = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
     responder: () => jsonRes({ id: 'x', choices: [{ message: { role: 'assistant', content: 'yo' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 2 } } }) })
   eq(seenPath, '/v1/chat/completions'); eq(seenBody.model, 'up-1')
-  deep(result.usage, { input_tokens: 10, output_tokens: 5, cache_read_tokens: 2, cache_write_tokens: 0 })
+  deep(result.usage, { input_tokens: 8, output_tokens: 5, cache_read_tokens: 2, cache_write_tokens: 0 })
   eq(result.body.choices[0].message.content, 'yo')
 }
 // 1b streaming passthrough + [DONE] stripped, usage chunk passed
@@ -130,7 +130,7 @@ const responsesFrames = [
   const { result, seenPath } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(responsesFrames) })
   eq(seenPath, '/responses')
   eq(result.body.choices[0].message.tool_calls[0].function.name, 'f')
-  deep(result.usage, { input_tokens: 11, output_tokens: 6, cache_read_tokens: 3, cache_write_tokens: 0 })
+  deep(result.usage, { input_tokens: 8, output_tokens: 6, cache_read_tokens: 3, cache_write_tokens: 0 })
 }
 {
   const { chunks, result } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(responsesFrames) })
@@ -542,6 +542,74 @@ const codexParallelFrames = [
   const toolOaiStream = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(statusIncompleteFrames) })
   const toolChunks = toolOaiStream.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
   ok(toolChunks.some((c) => c.choices?.[0]?.finish_reason === 'tool_calls'), 'incomplete stream with tool calls keeps tool_calls finish')
+}
+
+// Relay usage carve-out: cached input tokens are carved out of inclusive OpenAI/Responses prompt counts.
+{
+  const heavyFrames = [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi"}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r-heavy","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1264,"input_tokens_details":{"cached_tokens":1152},"output_tokens":45}}}',
+  ]
+  const oaiNon = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(heavyFrames) })
+  deep(oaiNon.result.usage, { input_tokens: 112, output_tokens: 45, cache_read_tokens: 1152, cache_write_tokens: 0 }, 'responses heavy cache usage carved')
+  deep(oaiNon.result.body.usage, { prompt_tokens: 1264, completion_tokens: 45, total_tokens: 1309, prompt_tokens_details: { cached_tokens: 1152 } }, 'responses heavy cache OpenAI non-stream usage inclusive')
+  const oaiStream = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(heavyFrames) })
+  const oaiUsageChunk = oaiStream.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6))).find((c) => c.usage)
+  ok(oaiUsageChunk, 'responses heavy cache stream usage chunk emitted')
+  deep(oaiUsageChunk.usage, { prompt_tokens: 1264, completion_tokens: 45, total_tokens: 1309, prompt_tokens_details: { cached_tokens: 1152 } }, 'responses heavy cache OpenAI stream usage inclusive')
+  const anthNon = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(heavyFrames) })
+  eq(anthNon.result.body.usage.input_tokens, 112, 'responses heavy cache Anthropic non-stream input uncached')
+  eq(anthNon.result.body.usage.cache_read_input_tokens, 1152, 'responses heavy cache Anthropic non-stream cache read')
+  const anthStream = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: true, body: { ...anthReq, stream: true }, responder: () => sseRes(heavyFrames) })
+  const anthDelta = anthStream.chunks.filter((c) => c.startsWith('event: message_delta')).map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6))).pop()
+  ok(anthDelta, 'responses heavy cache Anthropic stream message_delta emitted')
+  eq(anthDelta.usage.input_tokens, 112, 'responses heavy cache Anthropic stream input uncached')
+  eq(anthDelta.usage.cache_read_input_tokens, 1152, 'responses heavy cache Anthropic stream cache read')
+}
+// DeepSeek prompt_cache_hit_tokens fallback
+{
+  const { result } = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+    responder: () => jsonRes({ id: 'x', choices: [{ message: { role: 'assistant', content: 'yo' }, finish_reason: 'stop' }], usage: { prompt_tokens: 200, prompt_cache_hit_tokens: 150, completion_tokens: 5 } }) })
+  deep(result.usage, { input_tokens: 50, output_tokens: 5, cache_read_tokens: 150, cache_write_tokens: 0 }, 'deepseek prompt_cache_hit_tokens carved')
+}
+// 100% cache hit and cached_tokens > prompt_tokens clamping
+{
+  const full = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+    responder: () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 100, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 100 } } }) })
+  deep(full.result.usage, { input_tokens: 0, output_tokens: 1, cache_read_tokens: 100, cache_write_tokens: 0 }, '100% cache hit leaves zero uncached input')
+  eq(full.result.body.usage.prompt_tokens, 100)
+  eq(full.result.body.usage.prompt_tokens_details.cached_tokens, 100)
+  const clamped = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+    responder: () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 50, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 80 } } }) })
+  deep(clamped.result.usage, { input_tokens: 0, output_tokens: 1, cache_read_tokens: 50, cache_write_tokens: 0 }, 'cached_tokens > prompt_tokens clamps cache read to prompt')
+}
+// Anthropic -> OpenAI translation emits inclusive prompt_tokens = input + cache_read + cache_write
+{
+  const { result } = await run({ vendor: 'openai', nativeApi: 'anthropic-messages', stream: false, body: oaiReq,
+    responder: () => jsonRes({ id: 'm', content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 7, output_tokens: 4, cache_read_input_tokens: 1, cache_creation_input_tokens: 2 } }) })
+  deep(result.body.usage, { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14, prompt_tokens_details: { cached_tokens: 1 } }, 'anthropic -> openai inclusive prompt usage')
+}
+// Two-step stream usage merge: 100%-cache-hit update overwrites prior uncached input; output-only delta preserves input
+{
+  const { result } = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: true, body: { ...oaiReq, stream: true },
+    responder: () => sseRes([
+      'data: {"id":"x","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":20}}}',
+      'data: {"id":"x","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":100}}}',
+    ]) })
+  deep(result.usage, { input_tokens: 0, output_tokens: 2, cache_read_tokens: 100, cache_write_tokens: 0 }, '100% cache hit update clears prior input_tokens')
+  const mergedInput = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: true, body: { ...oaiReq, stream: true },
+    responder: () => sseRes([
+      'data: {"id":"x","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":20}}}',
+      'data: {"id":"x","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":80}}}',
+    ]) })
+  deep(mergedInput.result.usage, { input_tokens: 20, output_tokens: 2, cache_read_tokens: 80, cache_write_tokens: 0 }, 'new input update replaces prior input trio')
+  const anth = await run({ vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: true, body: { ...anthReq, stream: true },
+    responder: () => sseRes([
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":7,"output_tokens":0,"cache_read_input_tokens":3}}}',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}',
+      'event: message_stop\ndata: {"type":"message_stop"}',
+    ]) })
+  deep(anth.result.usage, { input_tokens: 7, output_tokens: 4, cache_read_tokens: 3, cache_write_tokens: 0 }, 'output-only Anthropic message_delta preserves input counters')
 }
 
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)
