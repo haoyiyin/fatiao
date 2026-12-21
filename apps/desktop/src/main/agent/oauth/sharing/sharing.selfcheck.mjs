@@ -1937,7 +1937,7 @@ try {
       serverClose() { this.readyState = 3; this.emit('close', { code: 1006 }) }
     }
 
-    const makeFakeWsManager = (callAdapter) => {
+    const makeFakeWsManager = (callAdapter, syncBodies = []) => {
       StabilityFakeWs.instances = []
       const fakeSettings = { enabled: true, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
       return new SharingManager({
@@ -1955,12 +1955,13 @@ try {
         listAdapterModels: async () => [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }],
         getCredential: async () => ({ access: 'tok' }),
         callAdapter,
-        fetchFn: async (url) => {
+        fetchFn: async (url, init) => {
           const u = String(url)
           if (u.includes('/v2/provider/desktop/status')) {
             return new Response(JSON.stringify({ sharableModels: ['claude-sonnet-4.6'] }), { status: 200, headers: { 'content-type': 'application/json' } })
           }
           if (u.includes('/v2/provider/desktop/sync')) {
+            syncBodies.push(JSON.parse(init?.body ?? '{}'))
             return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
           }
           return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
@@ -2031,6 +2032,33 @@ try {
       eq(fakeMgr.heartbeatTimer, null, 'failed heartbeat write stops heartbeat timer')
       eq(orphan.signal.aborted, true, 'failed heartbeat write aborts orphaned in-flight controllers')
       ok(fakeMgr.reconnectTimer !== null, 'failed heartbeat write schedules reconnect')
+      if (fakeMgr.reconnectTimer) { clearTimeout(fakeMgr.reconnectTimer); fakeMgr.reconnectTimer = null }
+    }
+
+    // 4. stale close after failed heartbeat does not rotate credentials or clear a newer ws
+    {
+      const syncBodies = []
+      const fakeMgr = makeFakeWsManager(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }), syncBodies)
+      await fakeMgr.fetchServerStatus(true)
+      await fakeMgr.connect()
+      const staleWs = StabilityFakeWs.instances[0]
+      ok(staleWs, 'fake websocket constructed for stale close test')
+      staleWs.open()
+      eq(fakeMgr.isConnected(), true, 'stale socket connected before heartbeat failure')
+      staleWs.send = () => { throw new Error('socket write failed') }
+      fakeMgr.sendHeartbeat(true)
+      eq(fakeMgr.ws, null, 'failed heartbeat write clears stale ws before reconnect')
+      if (fakeMgr.reconnectTimer) { clearTimeout(fakeMgr.reconnectTimer); fakeMgr.reconnectTimer = null }
+      await fakeMgr.connect()
+      const newWs = StabilityFakeWs.instances[1]
+      ok(newWs && newWs !== staleWs, 'new websocket constructed after heartbeat failure')
+      eq(fakeMgr.ws, newWs, 'new websocket assigned before stale close fires')
+      const syncCountBefore = syncBodies.length
+      staleWs.serverClose()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      eq(fakeMgr.ws, newWs, 'stale socket close does not clear newer ws')
+      eq(syncBodies.length, syncCountBefore, 'stale socket close does not trigger any sync/credential rotation')
+      eq(syncBodies.some((b) => b.rotateCredential === true), false, 'stale socket close does not rotate credential')
       if (fakeMgr.reconnectTimer) { clearTimeout(fakeMgr.reconnectTimer); fakeMgr.reconnectTimer = null }
     }
   } finally {

@@ -777,6 +777,7 @@ export class SharingManager {
           else if (type === 'error') ws.onerror = fn as never
         }
         on('open', (() => {
+          if (this.ws !== ws) return
           this.wsOpened = true
           this.backoffIndex = 0
           this.rotatedOnceThisConnect = false
@@ -793,9 +794,11 @@ export class SharingManager {
           void secret
         }) as never)
         on('message', ((ev: { data: unknown }) => {
+          if (this.ws !== ws) return
           void this.handlePlatformMessage(ev?.data)
         }) as never)
         on('close', (() => {
+          if (this.ws !== ws) return
           const wasOpen = this.wsOpened
           this.wsOpened = false
           this.ws = null
