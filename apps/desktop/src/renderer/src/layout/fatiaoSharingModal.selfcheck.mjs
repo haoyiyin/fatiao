@@ -142,6 +142,7 @@ globalThis.window = {
 }
 
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
+const { isSharingEligibleProvider } = await import('./quotaRingModel.ts')
 const {
   FatiaoSharingModal,
   formatHistoryTimestamp,
@@ -545,6 +546,13 @@ try {
     JSON.stringify({
       kimi: sharingProviderState(allOnMaster, 'kimi-oauth'),
       github: sharingProviderState(allOnMaster, 'github-copilot'),
+    }))
+  check('grok-oauth is sharing eligible and follows master on',
+    isSharingEligibleProvider('grok-oauth') === true
+      && sharingProviderState(allOnMaster, 'grok-oauth') === 'on',
+    JSON.stringify({
+      eligible: isSharingEligibleProvider('grok-oauth'),
+      state: sharingProviderState(allOnMaster, 'grok-oauth'),
     }))
 
   currentSnapshot = baseSnapshot()

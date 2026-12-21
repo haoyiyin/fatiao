@@ -32,6 +32,7 @@ import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/share
 import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
 import { runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
 import { getOmpPassClientVersion, setOmpPassClientVersion } from './providers/ompPass'
+import { getGrokClientVersion, setGrokClientVersion } from './providers/grok'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
 import {
   applyAddOAuthCustomModel,
@@ -111,6 +112,11 @@ function createSharingManagerForHost(): SharingManager {
       if (cfg.ompClientVersion && cfg.ompClientVersion !== getOmpPassClientVersion()) {
         setOmpPassClientVersion(cfg.ompClientVersion)
         _discoveredModelsCache.delete('omp-pass')
+        changed = true
+      }
+      if (cfg.grokClientVersion && cfg.grokClientVersion !== getGrokClientVersion()) {
+        setGrokClientVersion(cfg.grokClientVersion)
+        _discoveredModelsCache.delete('grok-oauth')
         changed = true
       }
       if (changed) {

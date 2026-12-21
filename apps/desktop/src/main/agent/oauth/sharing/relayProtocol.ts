@@ -97,6 +97,7 @@ function normalizeReasoningEffort(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const v = value.trim().toLowerCase()
   if (!v) return undefined
+  if (v === 'none' || v === 'off' || v === 'disabled') return undefined
   if (v === 'minimal') return 'low'
   if (v === 'xhigh' || v === 'max') return 'high'
   if (v === 'low' || v === 'medium' || v === 'high') return v
@@ -439,7 +440,7 @@ export function translateToResponses(
       if (content.length) input.push({ role, content })
     }
   }
-  const out: Record<string, unknown> = { model: upstreamModelId, input, stream: true }
+  const out: Record<string, unknown> = { model: upstreamModelId, input, stream: true, store: false }
   if (instructions) out.instructions = instructions
   if (body.temperature !== undefined) out.temperature = body.temperature
   if (body.top_p !== undefined) out.top_p = body.top_p
@@ -510,7 +511,7 @@ function openAIToAnthropicJson(body: Record<string, unknown>, catalogModelId: st
   return { id: str(body.id) || `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: catalogModelId, content: content.length ? content : [{ type: 'text', text: '' }], stop_reason: tcs.length ? 'tool_use' : fr === 'length' ? 'max_tokens' : 'end_turn', stop_sequence: null, usage: { input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read_input_tokens: u.cache_read_tokens, cache_creation_input_tokens: u.cache_write_tokens } }
 }
 
-type ResponsesAggregate = { text: string; reasoning: string; toolCalls: { id: string; name: string; arguments: string }[]; usage: RelayUsage; id: string; status?: string }
+type ResponsesAggregate = { text: string; reasoning: string; toolCalls: { id: string; name: string; arguments: string }[]; usage: RelayUsage; id: string; status?: string; incomplete?: boolean }
 function aggregateResponses(completed: Record<string, unknown>, streamed: Partial<ResponsesAggregate>): ResponsesAggregate {
   const resp = rec(completed.response ?? completed)
   const out: ResponsesAggregate = { text: streamed.text ?? '', reasoning: streamed.reasoning ?? '', toolCalls: streamed.toolCalls ?? [], usage: emptyUsage(), id: str(resp.id) || 'resp_1', status: str(resp.status) }
@@ -547,14 +548,14 @@ function responsesToOpenAIJson(a: ResponsesAggregate, catalogModelId: string): R
   const message: Record<string, unknown> = { role: 'assistant', content: a.text }
   if (a.reasoning) message.reasoning_content = a.reasoning
   if (a.toolCalls.length) message.tool_calls = a.toolCalls.map((t) => ({ id: t.id || `call_${randomUUID()}`, type: 'function', function: { name: t.name, arguments: t.arguments || '{}' } }))
-  return { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: a.toolCalls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: a.usage.input_tokens, completion_tokens: a.usage.output_tokens, total_tokens: a.usage.input_tokens + a.usage.output_tokens, prompt_tokens_details: { cached_tokens: a.usage.cache_read_tokens } } }
+  return { id: `chatcmpl-${randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: catalogModelId, choices: [{ index: 0, message, finish_reason: a.toolCalls.length ? 'tool_calls' : a.incomplete ? 'length' : 'stop' }], usage: { prompt_tokens: a.usage.input_tokens, completion_tokens: a.usage.output_tokens, total_tokens: a.usage.input_tokens + a.usage.output_tokens, prompt_tokens_details: { cached_tokens: a.usage.cache_read_tokens } } }
 }
 function responsesToAnthropicJson(a: ResponsesAggregate, catalogModelId: string): Record<string, unknown> {
   const content: Record<string, unknown>[] = []
   if (a.reasoning) content.push({ type: 'thinking', thinking: a.reasoning })
   if (a.text) content.push({ type: 'text', text: a.text })
   for (const t of a.toolCalls) { let input: unknown = {}; try { input = JSON.parse(t.arguments || '{}') } catch {} content.push({ type: 'tool_use', id: t.id || `toolu_${randomUUID()}`, name: t.name, input }) }
-  return { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: catalogModelId, content: content.length ? content : [{ type: 'text', text: '' }], stop_reason: a.toolCalls.length ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: a.usage.input_tokens, output_tokens: a.usage.output_tokens, cache_read_input_tokens: a.usage.cache_read_tokens, cache_creation_input_tokens: a.usage.cache_write_tokens } }
+  return { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: catalogModelId, content: content.length ? content : [{ type: 'text', text: '' }], stop_reason: a.toolCalls.length ? 'tool_use' : a.incomplete ? 'max_tokens' : 'end_turn', stop_sequence: null, usage: { input_tokens: a.usage.input_tokens, output_tokens: a.usage.output_tokens, cache_read_input_tokens: a.usage.cache_read_tokens, cache_creation_input_tokens: a.usage.cache_write_tokens } }
 }
 
 // ── SSE parsing ──
@@ -967,20 +968,25 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
           if (rawItemId && rawItemId !== callId) state.aggTools.delete(rawItemId)
           state.aggTools.set(callId, entry)
         }
-      } else if (type === 'response.completed' || type === 'response.done') {
-        const agg = aggregateResponses(json, { ...state.agg, toolCalls: [...state.aggTools.values()] })
+      } else if (type === 'response.completed' || type === 'response.done' || type === 'response.incomplete') {
+        const resp = rec(json.response ?? json)
+        const incomplete = type === 'response.incomplete' || str(resp.status) === 'incomplete'
+        const agg: ResponsesAggregate = {
+          ...aggregateResponses(json, { ...state.agg, toolCalls: [...state.aggTools.values()] }),
+          incomplete,
+        }
         state.agg = agg
         if (agg.usage) mergeUsage(state.usage, agg.usage)
         if (wantStream && opts.vendor === 'openai') {
           if (!state.started) { emitChat({ role: 'assistant', content: '' }, null); state.started = true }
-          emitChat({}, agg.toolCalls.length ? 'tool_calls' : 'stop')
+          emitChat({}, agg.toolCalls.length ? 'tool_calls' : incomplete ? 'length' : 'stop')
           emitChat({}, null, state.usage)
           state.started = true
         } else if (wantStream) {
           // text/thinking blocks may not have opened if only completed carried content
           if (agg.reasoning && !state.anthBlocks.has('thinking')) anthBlockStart('thinking', { type: 'thinking', thinking: '' })
           if (agg.text && !state.anthBlocks.has('text')) anthBlockStart('text', { type: 'text', text: '' })
-          anthFinish(agg.toolCalls.length ? 'tool_use' : 'end_turn')
+          anthFinish(agg.toolCalls.length ? 'tool_use' : incomplete ? 'max_tokens' : 'end_turn')
           state.started = true
         }
       } else if (type === 'error' || type === 'response.error') {

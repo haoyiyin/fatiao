@@ -326,7 +326,7 @@ console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
 const expectedIds = ['chatgpt-api', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
 check('has 10 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 10, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
 check('claude-oauth is absent from DEFAULT_OAUTH_PROVIDER_CATALOG', !DEFAULT_OAUTH_PROVIDER_CATALOG.some(p => p.id === 'claude-oauth'), JSON.stringify(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => p.id)))
-check('SHARING_ELIGIBLE_PROVIDER_IDS has 4 entries', SHARING_ELIGIBLE_PROVIDER_IDS.length === 4, JSON.stringify(SHARING_ELIGIBLE_PROVIDER_IDS))
+check('SHARING_ELIGIBLE_PROVIDER_IDS has 5 entries', SHARING_ELIGIBLE_PROVIDER_IDS.length === 5, JSON.stringify(SHARING_ELIGIBLE_PROVIDER_IDS))
 check('isSharingEligibleProvider("claude-oauth") === false', isSharingEligibleProvider('claude-oauth') === false, 'claude-oauth still sharing-eligible')
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
@@ -2127,10 +2127,10 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   check('fatiaoai_sharing_changed event refreshes master badge to on', byProp(tree, 'data-ft-sharing-master-state', 'on').length === 1)
 
   // per-provider controls exist ONLY for the 5 sharing-eligible providers
-  const eligibleSharingIds = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
-  const nonEligibleSharingIds = ['kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'minimax-oauth']
+  const eligibleSharingIds = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth']
+  const nonEligibleSharingIds = ['kimi-oauth', 'nous-portal', 'github-copilot', 'minimax-oauth']
   const controlIds = elements(tree).filter(n => n.props?.['data-ft-sharing-provider-control'] !== undefined).map(n => n.props['data-ft-sharing-provider-control'])
-  check('per-provider control exists ONLY for the 4 sharing-eligible providers',
+  check('per-provider control exists ONLY for the 5 sharing-eligible providers',
     controlIds.length === eligibleSharingIds.length && eligibleSharingIds.every(id => controlIds.includes(id)) && nonEligibleSharingIds.every(id => !controlIds.includes(id)),
     `controls=${controlIds.join(',')} expected=${eligibleSharingIds.join(',')}`)
   for (const id of nonEligibleSharingIds) {
@@ -2141,6 +2141,13 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
       `row=${!!row} toggle=${byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length} limits=${byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length}`)
   }
   check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
+  {
+    const grokRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'grok-oauth')
+    const grokRowTree = grokRow ? walk(grokRow) : []
+    check('signed-in grok-oauth row renders sharing toggle and limits trigger',
+      !!grokRow && byProp(grokRowTree, 'data-ft-sharing-provider-toggle', 'grok-oauth').length === 1 && byProp(grokRowTree, 'data-ft-sharing-limits-trigger', 'grok-oauth').length === 1,
+      `row=${!!grokRow} toggle=${byProp(grokRowTree, 'data-ft-sharing-provider-toggle', 'grok-oauth').length} limits=${byProp(grokRowTree, 'data-ft-sharing-limits-trigger', 'grok-oauth').length}`)
+  }
   check('antigravity provider state is on', byProp(tree, 'data-ft-sharing-provider-state', 'on').length >= 1 && elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'google-antigravity-acp' && walk(n).some(k => k.props?.['data-ft-sharing-provider-state'] === 'on')) !== undefined)
   const pausedControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'deepseek-oauth')
   check('paused provider shows paused badge + unchecked switch', !!pausedControl && walk(pausedControl).some(k => k.props?.['data-ft-sharing-provider-state'] === 'paused') && walk(pausedControl).find(k => k.props?.['data-ft-sharing-provider-toggle'] === 'deepseek-oauth')?.props?.['aria-checked'] === false, JSON.stringify(pausedControl ? walk(pausedControl).map(k=>k.props) : null))

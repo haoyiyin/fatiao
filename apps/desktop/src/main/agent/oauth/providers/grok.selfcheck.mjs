@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { OAuthCredentialExpiredError } from '../types.ts'
-import { createGrokOAuthAdapter, grokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders } from './grok.ts'
+import { createGrokOAuthAdapter, grokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders, getGrokClientVersion, setGrokClientVersion } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
 
@@ -897,6 +897,32 @@ await test('grok selfcheck: forwardRequest passes ctx.signal to upstream fetch',
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+// === runtime Grok CLI client version configuration ===
+await test('grok selfcheck: setGrokClientVersion trims, rejects invalid, updates CLI headers, and restores default', () => {
+  try {
+    assert.strictEqual(getGrokClientVersion(), GROK_CLI_VERSION, 'default version starts at GROK_CLI_VERSION')
+    setGrokClientVersion('  2.5.7  ')
+    assert.strictEqual(getGrokClientVersion(), '2.5.7', 'version input is trimmed')
+    const headers = grokCliHeaders()
+    assert.strictEqual(headers['User-Agent'], 'grok-cli/2.5.7', 'User-Agent uses runtime version')
+    assert.strictEqual(headers['x-grok-client-version'], '2.5.7', 'client version header uses runtime version')
+    for (const bad of ['', '   ', '1.2 3', '1.2\t3', '1.2\n3', '1.2\u00003']) {
+      assert.throws(() => setGrokClientVersion(bad), Error, `invalid version ${JSON.stringify(bad)} must throw`)
+    }
+    assert.strictEqual(getGrokClientVersion(), '2.5.7', 'rejected values leave the current version unchanged')
+  } finally {
+    setGrokClientVersion(GROK_CLI_VERSION)
+  }
+  assert.strictEqual(getGrokClientVersion(), GROK_CLI_VERSION, 'version restored in finally')
+  assert.deepStrictEqual(grokCliHeaders(), {
+    'User-Agent': 'grok-cli/1.0.44',
+    'X-XAI-Token-Auth': 'xai-grok-cli',
+    'x-grok-client-version': '1.0.44',
+    'x-grok-client-identifier': 'grok-shell',
+    'x-grok-client-surface': 'cli',
+  }, 'headers restored to GROK_CLI_VERSION')
 })
 
 // === default endpoint + Grok CLI identity headers (OAuth proxy fix) ===

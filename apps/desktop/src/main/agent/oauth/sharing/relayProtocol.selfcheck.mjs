@@ -485,4 +485,63 @@ const codexParallelFrames = [
   eq(messageDelta.usage.output_tokens, 1)
 }
 
+
+// openai-responses hardening: stateless store:false + disabled reasoning omission
+{
+  const out = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'high' }, 'up', 'openai')
+  eq(out.store, false, 'responses request sets store:false')
+  const none = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'none' }, 'up', 'openai')
+  eq(none.reasoning, undefined, 'reasoning_effort none omits reasoning')
+  const off = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'off' }, 'up', 'openai')
+  eq(off.reasoning, undefined, 'reasoning_effort off omits reasoning')
+  const disabled = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], output_config: { effort: 'disabled' } }, 'up', 'anthropic')
+  eq(disabled.reasoning, undefined, 'output_config disabled omits reasoning')
+  const stored = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(responsesFrames) })
+  eq(stored.seenBody.store, false, 'executed responses upstream body carries store:false')
+}
+
+// response.incomplete terminal events: usage extraction + length/max_tokens finish
+{
+  const incompleteTextFrames = [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}',
+    'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"id":"r-inc","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":12,"output_tokens":7}}}',
+  ]
+  const oaiNon = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(incompleteTextFrames) })
+  eq(oaiNon.result.body.choices[0].finish_reason, 'length', 'incomplete OpenAI non-stream maps to length')
+  eq(oaiNon.result.body.choices[0].message.content, 'partial')
+  deep(oaiNon.result.usage, { input_tokens: 12, output_tokens: 7, cache_read_tokens: 0, cache_write_tokens: 0 }, 'incomplete OpenAI non-stream extracts real usage')
+
+  const oaiStream = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(incompleteTextFrames) })
+  const oaiChunks = oaiStream.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  ok(oaiChunks.some((c) => c.choices?.[0]?.finish_reason === 'length'), 'incomplete OpenAI stream emits finish_reason length')
+  eq(oaiStream.result.usage.input_tokens, 12, 'incomplete OpenAI stream usage input')
+  eq(oaiStream.result.usage.output_tokens, 7, 'incomplete OpenAI stream usage output')
+
+  const anthNon = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(incompleteTextFrames) })
+  eq(anthNon.result.body.stop_reason, 'max_tokens', 'incomplete Anthropic non-stream maps to max_tokens')
+  eq(anthNon.result.body.content.find((b) => b.type === 'text')?.text, 'partial')
+  deep(anthNon.result.usage, { input_tokens: 12, output_tokens: 7, cache_read_tokens: 0, cache_write_tokens: 0 }, 'incomplete Anthropic non-stream extracts real usage')
+
+  const anthStream = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: true, body: { ...anthReq, stream: true }, responder: () => sseRes(incompleteTextFrames) })
+  const anthEvents = anthStream.chunks
+    .filter((c) => c.startsWith('event: message_delta'))
+    .map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6)))
+  ok(anthEvents.some((e) => e.delta?.stop_reason === 'max_tokens'), 'incomplete Anthropic stream emits stop_reason max_tokens')
+  eq(anthStream.result.usage.output_tokens, 7, 'incomplete Anthropic stream usage output')
+  ok(anthStream.chunks.some((c) => c.includes('"text":"partial"') || c.includes('text_delta') && c.includes('partial')), 'incomplete Anthropic stream emits partial text')
+
+  // status:'incomplete' on response.completed also counts as incomplete
+  const statusIncompleteFrames = [
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r-inc2","status":"incomplete","output":[{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"}],"usage":{"input_tokens":3,"output_tokens":4}}}',
+  ]
+  const toolOai = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(statusIncompleteFrames) })
+  eq(toolOai.result.body.choices[0].finish_reason, 'tool_calls', 'incomplete with tool calls keeps tool_calls')
+  eq(toolOai.result.body.choices[0].message.tool_calls[0].function.name, 'f')
+  const toolAnth = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(statusIncompleteFrames) })
+  eq(toolAnth.result.body.stop_reason, 'tool_use', 'incomplete with tool calls keeps tool_use')
+  const toolOaiStream = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(statusIncompleteFrames) })
+  const toolChunks = toolOaiStream.chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  ok(toolChunks.some((c) => c.choices?.[0]?.finish_reason === 'tool_calls'), 'incomplete stream with tool calls keeps tool_calls finish')
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

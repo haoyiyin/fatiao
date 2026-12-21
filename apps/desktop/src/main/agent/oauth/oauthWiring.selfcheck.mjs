@@ -1887,6 +1887,63 @@ try {
       else registryModE.unregisterOAuthAdapter('chatgpt-api')
       indexModE.invalidateOAuthModelsCache('chatgpt-api')
     }
+
+    // Grok protocol_config runtime version bump updates getGrokClientVersion and
+    // invalidates the grok-oauth discovered-model cache (#65).
+    const grokModE = await import('./providers/grok.ts')
+    const originalGrokAdapter = registryModE.getOAuthAdapter('grok-oauth')
+    const originalGrokVersion = grokModE.getGrokClientVersion()
+    let grokListCalls = 0
+    const mockGrokAdapter = {
+      id: 'grok-oauth',
+      displayName: 'Mock Grok Host',
+      authKinds: ['device_code'],
+      quotaSupport: 'hybrid',
+      defaultApi: 'openai-responses',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() {
+        grokListCalls++
+        return [{ id: `mock-grok-v${grokListCalls}`, name: 'Mock Grok', api: 'openai-responses' }]
+      },
+      async forwardRequest() { return new Response('{}') },
+    }
+    registryModE.registerOAuthAdapter(mockGrokAdapter)
+    indexModE.invalidateOAuthModelsCache('grok-oauth')
+    try {
+      const grokCred = {
+        type: 'oauth',
+        access: 'GROK_WIRING_TOK',
+        refresh: 'GROK_WIRING_REF',
+        expires: Date.now() + 3600_000,
+      }
+      await indexModE.discoverProviderModels(mockGrokAdapter, grokCred)
+      assert.strictEqual(grokListCalls, 1, 'initial grok discovery hits listModels')
+      await indexModE.discoverProviderModels(mockGrokAdapter, grokCred)
+      assert.strictEqual(grokListCalls, 1, 'second grok discovery is served from cache')
+
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.welcome',
+        protocol_config: { grok_client_version: '99.0.0' },
+      }))
+      assert.strictEqual(grokModE.getGrokClientVersion(), '99.0.0', 'protocol_config updates the grok client version')
+      assert.strictEqual(grokModE.grokCliHeaders()['User-Agent'], 'grok-cli/99.0.0', 'grok headers reflect runtime version')
+      await indexModE.discoverProviderModels(mockGrokAdapter, grokCred)
+      assert.strictEqual(grokListCalls, 2, 'grok protocol version bump invalidates grok-oauth discovered-model cache')
+
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.welcome',
+        protocol_config: { grok_client_version: '99.0.0' },
+      }))
+      await indexModE.discoverProviderModels(mockGrokAdapter, grokCred)
+      assert.strictEqual(grokListCalls, 2, 'unchanged grok protocol_config must not invalidate the cache again')
+      pass('onProtocolConfig grokClientVersion updates version and invalidates grok-oauth discovered-model cache')
+    } finally {
+      grokModE.setGrokClientVersion(originalGrokVersion)
+      if (originalGrokAdapter) registryModE.registerOAuthAdapter(originalGrokAdapter)
+      else registryModE.unregisterOAuthAdapter('grok-oauth')
+      indexModE.invalidateOAuthModelsCache('grok-oauth')
+    }
   }
 
   // Step 10: Dispose and close server

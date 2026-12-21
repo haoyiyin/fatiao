@@ -189,6 +189,7 @@ export const SHARING_ELIGIBLE_PROVIDER_IDS = [
   'google-antigravity-acp',
   'deepseek-oauth',
   'omp-pass',
+  'grok-oauth',
 ] as const
 
 export function isSharingEligibleProvider(providerId: string): boolean {
