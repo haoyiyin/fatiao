@@ -38,10 +38,20 @@ function permissionOnOutsideLeft(src, label) {
 }
 
 const checks = [
-  ['default mode is skip (跳过) in every renderer fallback (user decision 2026-10-03)', () => {
-    assert.match(composer, /function toPermissionConfig[\s\S]{0,120}?if \(pm == null\) return \{ approvals: 'skip' \}/, 'composer toPermissionConfig must default to skip')
-    assert.match(newTask, /lastPermissionMode \?\? \{ approvals: 'skip' \}/, 'NewTaskPage must default to skip')
-    assert.match(context, /permissionMode: \{ approvals: 'skip' \}/, 'makeSession must default to skip')
+  ['default mode is auto (自动) in every renderer fallback', () => {
+    assert.match(composer, /function toPermissionConfig[\s\S]{0,120}?if \(pm == null\) return \{ approvals: 'auto' \}/, 'composer toPermissionConfig must default to auto')
+    assert.match(newTask, /lastPermissionMode \?\? \{ approvals: 'auto' \}/, 'NewTaskPage must default to auto')
+    assert.match(context, /permissionMode: \{ approvals: 'auto' \}/, 'makeSession must default to auto')
+    const fallbacks = bridge.match(/\?\? \{ approvals: 'auto' \}/g) ?? []
+    assert.equal(fallbacks.length, 2, 'both useAgentBridge fallbacks must default to auto')
+    assert.ok(
+      bridge.includes('opts?.permissionMode ?? session?.permissionMode ?? { approvals: \'auto\' }'),
+      'send path fallback must default to auto',
+    )
+    assert.ok(
+      bridge.includes('const permissionMode = session?.permissionMode ?? { approvals: \'auto\' }'),
+      'edit-and-rerun fallback must default to auto',
+    )
   }],
   ['bridge applies mode after session-create branch', () => {
     const branch = bridge.indexOf('if (!sid) {', bridge.indexOf('const onSend = useCallback'))

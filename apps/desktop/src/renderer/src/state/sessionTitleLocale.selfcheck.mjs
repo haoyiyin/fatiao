@@ -115,7 +115,7 @@ check('makeSession() keeps the rest of the row shape intact', () => {
   assert.equal(typeof session.createdAt, 'number')
   assert.equal(typeof session.updatedAt, 'number')
   assert.equal(session.modelOverride, null)
-  assert.deepEqual(session.permissionMode, { approvals: 'skip' })
+  assert.deepEqual(session.permissionMode, { approvals: 'auto' })
   assert.deepEqual(session.messages, [])
   assert.deepEqual(session.artifacts, [])
   assert.deepEqual(session.draftAttachments, [])

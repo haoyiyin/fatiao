@@ -183,10 +183,10 @@ check('1 empty storage ⇒ exactly one `main` row and activeSessionId === MAIN_C
   assert.equal(s.sessions[0].id, MAIN_CHAT_ID)
   assert.equal(s.sessions.filter((x) => x.id === MAIN_CHAT_ID).length, 1, '有且只有一条 main')
   assert.equal(s.activeSessionId, MAIN_CHAT_ID, `开机必须落在主 chat（got ${JSON.stringify(s.activeSessionId)}）`)
-  // makeMainChatRow 的形状（spec A2）：固定标题、skip 权限、空正文/空成果。
+  // makeMainChatRow 的形状（spec A2）：固定标题、auto 权限、空正文/空成果。
   const row = s.sessions[0]
   assert.equal(row.title, MAIN_CHAT_TITLE)
-  assert.deepEqual(row.permissionMode, { approvals: 'skip' })
+  assert.deepEqual(row.permissionMode, { approvals: 'auto' })
   assert.deepEqual(row.messages, [])
   assert.deepEqual(row.artifacts, [])
   assert.equal(typeof row.createdAt, 'number')
@@ -195,20 +195,20 @@ check('1 empty storage ⇒ exactly one `main` row and activeSessionId === MAIN_C
 
 // ── 1b. 真机回归（R03）：未落盘的 main 行开机必须继承 lastPermissionMode ─────────────
 // main chat 在首次发送前没有磁盘会话目录 ⇒ `saveSessions()` 不会把它写进
-// `fatiao.sessions.v1`。用户切到 auto 后重启，settings 里的 lastPermissionMode
-// 还在，但 makeMainChatRow 若写死 skip 就会把用户悄悄拉回不安全的 skip。
-check('1b saved lastPermissionMode=auto with no persisted main row seeds main chat as auto', () => {
+// `fatiao.sessions.v1`。用户显式选了 skip 后重启，settings 里的 lastPermissionMode
+// 还在，makeMainChatRow 必须继承它（覆盖新的 auto 默认），不能把用户悄悄改回 auto。
+check('1b saved lastPermissionMode=skip with no persisted main row seeds main chat as skip', () => {
   globalThis.localStorage.clear()
   globalThis.localStorage.setItem(
     'fatiao.settings.v1',
-    JSON.stringify({ version: 1, lastPermissionMode: { approvals: 'auto' } }),
+    JSON.stringify({ version: 1, lastPermissionMode: { approvals: 'skip' } }),
   )
   const sessionsRaw = globalThis.localStorage.getItem(KEY)
   assert.equal(sessionsRaw, null, 'precondition: no sessions payload / no main row persisted yet')
   const s = boot()
   assert.equal(s.sessions.length, 1)
   assert.equal(s.sessions[0].id, MAIN_CHAT_ID)
-  assert.deepEqual(s.sessions[0].permissionMode, { approvals: 'auto' })
+  assert.deepEqual(s.sessions[0].permissionMode, { approvals: 'skip' })
   assert.equal(s.activeSessionId, MAIN_CHAT_ID)
 })
 

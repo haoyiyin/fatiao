@@ -32,9 +32,15 @@ check('legacy approval ask migrates to auto reviewer mode', () => {
   assert.deepEqual(mod.migratePermissionMode({ approval: 'ask' }), { approvals: 'auto' })
 })
 
-check('unset mode defaults to skip (跳过, user decision 2026-10-03)', () => {
-  assert.deepEqual(mod.migratePermissionMode(null), { approvals: 'skip' })
-  assert.deepEqual(mod.migratePermissionMode(undefined), { approvals: 'skip' })
+check('unset mode defaults to auto (smart-gate auto approval)', () => {
+  assert.deepEqual(mod.migratePermissionMode(null), { approvals: 'auto' })
+  assert.deepEqual(mod.migratePermissionMode(undefined), { approvals: 'auto' })
+})
+
+check('explicit skip / full / never selections still migrate to skip', () => {
+  assert.deepEqual(mod.migratePermissionMode({ approvals: 'skip' }), { approvals: 'skip' })
+  assert.deepEqual(mod.migratePermissionMode('full'), { approvals: 'skip' })
+  assert.deepEqual(mod.migratePermissionMode({ approval: 'never' }), { approvals: 'skip' })
 })
 
 const KEY = 'fatiao.sessions.v1'
