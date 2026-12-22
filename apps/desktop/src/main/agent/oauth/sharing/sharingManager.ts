@@ -373,6 +373,7 @@ export class SharingManager {
   private inFlight = new Map<string, AbortController>()
   private inFlightByProvider = new Map<string, number>()
   private cached: CachedStatus | null = null
+  private lastSyncedModelsSig: string | null = null
   private mappings: SharableModelMapping[] = []
   private lastError: string | undefined
   private lastOrigin: string | undefined
@@ -792,6 +793,20 @@ export class SharingManager {
     })
   }
 
+  private syncModelsSignature(models: ReturnType<SharingManager['buildSyncModels']>): string {
+    return JSON.stringify(
+      models
+        .map((m) => ({
+          modelId: m.modelId,
+          maxConcurrency: m.maxConcurrency,
+          vendors: [...m.vendors].sort(),
+          supportsStreaming: m.supportsStreaming,
+          supportsTools: m.supportsTools,
+        }))
+        .sort((a, b) => a.modelId.localeCompare(b.modelId)),
+    )
+  }
+
   async sync(opts?: { rotateCredential?: boolean; enabled?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
     const settings = this.getSettings()
     if (!settings.deviceId) {
@@ -809,12 +824,35 @@ export class SharingManager {
     const res = await this.apiFetch('/v2/provider/desktop/sync', { method: 'POST', body: JSON.stringify(body) })
     const payload = await res.json().catch(() => null)
     if (!res.ok) throw new Error(extractApiError(payload, `desktop sync failed: ${res.status}`))
+    this.lastSyncedModelsSig = enabled ? this.syncModelsSignature(models) : null
     this.lastError = undefined
     if (payload) {
       const parsed = parseStatusPayload(payload)
       if (parsed.sharableModels.length) {
-        const priorPayouts = this.cached?.payouts ?? []
-        this.cached = { ...parsed, payouts: parsed.payouts.length ? parsed.payouts : priorPayouts }
+        const prior = this.cached
+        const root = rec(payload)
+        const data = rec(root.data)
+        const src = Object.keys(data).length ? { ...root, ...data } : root
+        const hasEarnings =
+          src.earnings !== undefined ||
+          src.availableUsd !== undefined ||
+          src.available_usd !== undefined ||
+          src.availableUnits !== undefined ||
+          src.available_units !== undefined ||
+          src.settledUsd !== undefined ||
+          src.settled_usd !== undefined ||
+          src.shareBps !== undefined ||
+          src.share_bps !== undefined
+        const hasPayouts = src.payouts !== undefined || src.items !== undefined
+        const hasTransfers = src.transfers !== undefined
+        const hasGiftCards = statusPayloadHasGiftCards(payload)
+        this.cached = {
+          ...parsed,
+          earnings: hasEarnings ? parsed.earnings : prior?.earnings ?? parsed.earnings,
+          payouts: hasPayouts ? parsed.payouts : prior?.payouts ?? parsed.payouts,
+          transfers: hasTransfers ? parsed.transfers : prior?.transfers ?? parsed.transfers,
+          giftCards: hasGiftCards ? parsed.giftCards : prior?.giftCards ?? parsed.giftCards,
+        }
       }
       const node = this.extractNodeCred(payload)
       const nodePublicId = node.nodePublicId ?? this.canonicalNodePublicId()
@@ -1256,6 +1294,7 @@ export class SharingManager {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.lastSyncedModelsSig = null
     this.stopChatgptAutoProbeScheduler()
     await this.stopAndDrain(2000).catch(() => {})
   }
@@ -1265,10 +1304,27 @@ export class SharingManager {
     try { const t = await this.deps.getAccessToken(); fatiaoSignedIn = !!t.accessToken } catch { fatiaoSignedIn = false }
     if (!fatiaoSignedIn) {
       this.cached = null
+      this.lastSyncedModelsSig = null
       this.lastError = undefined
     } else if (opts?.refresh) {
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
+      const refreshSettings = this.getSettings()
+      if (refreshSettings.enabled === true && this.cached !== null && !this.disposed && !this.suspended && !this.draining) {
+        const nextSig = this.syncModelsSignature(this.buildSyncModels(refreshSettings))
+        if (nextSig !== this.lastSyncedModelsSig) {
+          try {
+            await this.sync({ enabled: true })
+            if (this.wsOpened) {
+              this.sendHeartbeat(!this.draining)
+            } else if (!this.ws) {
+              void this.connect().catch(() => {})
+            }
+          } catch (err) {
+            this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+          }
+        }
+      }
     } else if (!this.cached) {
       await this.fetchServerStatus().catch(() => {})
     }
@@ -1793,6 +1849,7 @@ export class SharingManager {
   getMappings(): readonly SharableModelMapping[] { return this.mappings }
   async deleteNodeSecretForLogout(): Promise<void> {
     await this.stopAndDrain(2000).catch(() => {})
+    this.lastSyncedModelsSig = null
     this.setSettings({ enabled: false })
     await this.deleteNodeSecret()
     const s = await this.getStatus().catch(() => undefined)

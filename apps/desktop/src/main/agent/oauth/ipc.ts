@@ -235,6 +235,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       // refresh, background callers omit it and keep the 30s cooldown.
       const force = parsed.data.force === true
 
+      if (force) invalidateOAuthModelsCache(providerId)
       await refreshOAuthQuota({ providerId, force })
       invalidateModelAuthRuntime()
       notifyOAuthProvidersChanged()
