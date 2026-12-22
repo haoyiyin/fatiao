@@ -244,6 +244,13 @@ export type MessageKey =
   | 'oauth.fatiao.links.billingGuide'
   | 'oauth.fatiao.links.livePricing'
   | 'oauth.sharing.masterLabel'
+  | 'oauth.sharing.helpAriaLabel'
+  | 'oauth.sharing.helpTitle'
+  | 'oauth.sharing.helpDesc'
+  | 'oauth.sharing.helpBulletKeys'
+  | 'oauth.sharing.helpBulletControl'
+  | 'oauth.sharing.helpBulletEarnings'
+  | 'oauth.sharing.helpLearnMore'
   | 'oauth.sharing.openEarnings'
   | 'oauth.sharing.viewDetails'
   | 'oauth.sharing.statusOn'
@@ -1324,6 +1331,13 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.links.billingGuide': '计费与充值说明',
   'oauth.fatiao.links.livePricing': '实时价格表',
   'oauth.sharing.masterLabel': '模型共享',
+  'oauth.sharing.helpAriaLabel': '什么是模型共享？',
+  'oauth.sharing.helpTitle': '什么是模型共享？',
+  'oauth.sharing.helpDesc': '开启后，可将你已登录且闲置的大模型订阅额度共享给社区其他用户调用，按实际用量自动获得收益（可提现至 BSC USDT 或转入 FatiaoAI 余额）。',
+  'oauth.sharing.helpBulletKeys': '账号与密钥仅保存在本机，绝不上传',
+  'oauth.sharing.helpBulletControl': '支持按供应商单独开关、自定义并发/速率限制，随时暂停',
+  'oauth.sharing.helpBulletEarnings': '每笔共享调用与分成明细公开透明可查',
+  'oauth.sharing.helpLearnMore': '查看完整共享说明 ↗',
   'oauth.sharing.openEarnings': '提现',
   'oauth.sharing.viewDetails': '共享明细',
   'oauth.sharing.statusOn': '开启',
@@ -2416,6 +2430,13 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.links.billingGuide': 'Billing & Top-Up Guide',
   'oauth.fatiao.links.livePricing': 'Live Pricing',
   'oauth.sharing.masterLabel': 'Model Sharing',
+  'oauth.sharing.helpAriaLabel': 'What is Model Sharing?',
+  'oauth.sharing.helpTitle': 'What is Model Sharing?',
+  'oauth.sharing.helpDesc': 'Share idle quota from your signed-in AI subscriptions with other community users and earn automatically based on actual usage (withdraw to BSC USDT or transfer to FatiaoAI balance).',
+  'oauth.sharing.helpBulletKeys': 'Credentials stay on your device and are never uploaded',
+  'oauth.sharing.helpBulletControl': 'Toggle per provider, set concurrency/RPM limits, or pause anytime',
+  'oauth.sharing.helpBulletEarnings': 'Every shared call and earning record is transparent and auditable',
+  'oauth.sharing.helpLearnMore': 'Read full sharing guide ↗',
   'oauth.sharing.openEarnings': 'Withdraw',
   'oauth.sharing.viewDetails': 'Sharing Details',
   'oauth.sharing.statusOn': 'On',

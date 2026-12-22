@@ -1553,8 +1553,9 @@ tree = await mount()
 const loadingAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'loading')
 check('no snapshot yet → localized loading copy', loadingAmount && texts(walk(loadingAmount)).join('') === t('en', 'oauth.fatiao.balanceLoading'), JSON.stringify(loadingAmount ? texts(walk(loadingAmount)).join('') : null))
 const loadingTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]
-check('loading state still renders the popover trigger inside <Popover>', !!loadingTrigger && byType(tree, 'popover').length === 1 && walk(byType(tree, 'popover')[0]).includes(loadingTrigger))
-byType(tree, 'popover')[0].props.onOpenChange(true)
+const loadingPopover = byType(tree, 'popover').find(n => walk(n).includes(loadingTrigger))
+check('loading state still renders the popover trigger inside <Popover>', !!loadingTrigger && !!loadingPopover && byType(tree, 'popover').length === 2)
+loadingPopover?.props.onOpenChange(true)
 tree = render()
 const loadingMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
 check('loading state popover still exposes Top Up/Pricing/Usage/Docs',
@@ -1565,7 +1566,8 @@ tree = await mount()
 const unavailableAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'unavailable')
 check('unavailable snapshot → oauth.quota.unavailable copy', unavailableAmount && texts(walk(unavailableAmount)).join('') === t('en', 'oauth.quota.unavailable'), JSON.stringify(unavailableAmount ? texts(walk(unavailableAmount)).join('') : null))
 const unavailableTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]
-check('unavailable state still renders the popover trigger inside <Popover>', !!unavailableTrigger && byType(tree, 'popover').length === 1 && walk(byType(tree, 'popover')[0]).includes(unavailableTrigger))
+const unavailablePopover = byType(tree, 'popover').find(n => walk(n).includes(unavailableTrigger))
+check('unavailable state still renders the popover trigger inside <Popover>', !!unavailableTrigger && !!unavailablePopover && byType(tree, 'popover').length === 2)
 
 console.log('[F6] FatiaoAI email/password form in the login card')
 providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
@@ -2689,6 +2691,147 @@ console.log('\n[F12] OAuth subscribe links on all 10 provider rows')
     const value = hostLocales[code]?.['oauth.sharing.openEarnings']
     check(`locale-${code} oauth.sharing.openEarnings is the single-word ${expected}`, value === expected, JSON.stringify(value))
   }
+  providersList = []
+  quotasMap = {}
+}
+
+console.log('\n[F13] Model sharing help popover + guide link')
+{
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingSetEnabled = async (enabled) => {
+    calls.push({ method: 'modelAuthSharingSetEnabled', enabled })
+    return sharingSetEnabledHandler(enabled)
+  }
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+  quotasMap = {}
+  sharingSnapshot = defaultSharingSnapshot()
+
+  const helpKeys = [
+    'oauth.sharing.helpAriaLabel',
+    'oauth.sharing.helpTitle',
+    'oauth.sharing.helpDesc',
+    'oauth.sharing.helpBulletKeys',
+    'oauth.sharing.helpBulletControl',
+    'oauth.sharing.helpBulletEarnings',
+    'oauth.sharing.helpLearnMore',
+  ]
+
+  const mountHelp = async (loc) => {
+    setLocale(loc)
+    Runtime.reset()
+    let tTree = await mount()
+    for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+    await new Promise((r) => setTimeout(r, 10))
+    tTree = render()
+    const pop = byType(tTree, 'popover').find((p) => walk(p).some((n) => n.props?.['data-ft-sharing-help-trigger'] === '1'))
+    pop?.props.onOpenChange(true)
+    tTree = render()
+    return tTree
+  }
+
+  const enTree = await mountHelp('en')
+  const enBar = byProp(enTree, 'data-ft-sharing-master-bar', '1')[0]
+  const enTrigger = byProp(enTree, 'data-ft-sharing-help-trigger', '1')[0]
+  check('[F13] sharing bar renders help trigger inside master bar',
+    !!enBar && !!enTrigger && walk(enBar).includes(enTrigger) &&
+      enTrigger.props?.type === 'button' &&
+      String(enTrigger.props?.className ?? '').includes('ft-sharing-help-trigger') &&
+      enTrigger.props?.['aria-label'] === t('en', 'oauth.sharing.helpAriaLabel') &&
+      enTrigger.props?.title === t('en', 'oauth.sharing.helpAriaLabel') &&
+      texts(walk(enTrigger)).join('').trim() === '?',
+    JSON.stringify(enTrigger?.props))
+  const enPopover = byType(enTree, 'popover').find((p) => walk(p).some((n) => n.props?.['data-ft-sharing-help-trigger'] === '1'))
+  check('[F13] help Popover uses hover+click trigger and bottomLeft placement',
+    !!enPopover && JSON.stringify(enPopover.props?.trigger) === JSON.stringify(['hover', 'click']) &&
+      enPopover.props?.placement === 'bottomLeft' && enPopover.props?.open === true,
+    JSON.stringify(enPopover?.props))
+  const enContent = byProp(enTree, 'data-ft-sharing-help-popover', '1')[0]
+  const enTitle = elements(enTree).find((n) => n.props?.className === 'ft-sharing-help-title')
+  const enDesc = elements(enTree).find((n) => n.props?.className === 'ft-sharing-help-desc')
+  const enList = elements(enTree).find((n) => n.props?.className === 'ft-sharing-help-list')
+  const enBullets = enList ? elements(walk(enList)).filter((n) => n.type === 'li').map((n) => texts(walk(n)).join('')) : []
+  const enLink = byProp(enTree, 'data-ft-sharing-help-link', '1')[0]
+  check('[F13] popover renders title, plain-language description, 3 reassurance bullets and guide link',
+    !!enContent && String(enContent.props?.className ?? '').includes('ft-sharing-help-popover') &&
+      !!enTitle && texts(walk(enTitle)).join('') === t('en', 'oauth.sharing.helpTitle') &&
+      !!enDesc && texts(walk(enDesc)).join('') === t('en', 'oauth.sharing.helpDesc') &&
+      enBullets.length === 3 &&
+      enBullets[0] === t('en', 'oauth.sharing.helpBulletKeys') &&
+      enBullets[1] === t('en', 'oauth.sharing.helpBulletControl') &&
+      enBullets[2] === t('en', 'oauth.sharing.helpBulletEarnings') &&
+      !!enLink && String(enLink.props?.className ?? '').includes('ft-sharing-help-link') &&
+      texts(walk(enLink)).join('') === t('en', 'oauth.sharing.helpLearnMore'),
+    JSON.stringify({ title: enTitle ? texts(walk(enTitle)) : null, desc: enDesc ? texts(walk(enDesc)) : null, bullets: enBullets, link: enLink ? texts(walk(enLink)) : null }))
+  calls.length = 0
+  await enLink?.props.onClick()
+  check('[F13] en guide link opens https://fatiaoai.com/share?lang=en',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/share?lang=en'),
+    JSON.stringify(calls))
+  const enAfter = render()
+  check('[F13] clicking guide link closes the popover',
+    byProp(enAfter, 'data-ft-sharing-help-popover', '1').length === 0 &&
+      byProp(enAfter, 'data-ft-sharing-help-trigger', '1')[0]?.props?.['aria-expanded'] === false,
+    JSON.stringify(byProp(enAfter, 'data-ft-sharing-help-trigger', '1')[0]?.props))
+
+  const zhTree = await mountHelp('zh')
+  const zhTrigger = byProp(zhTree, 'data-ft-sharing-help-trigger', '1')[0]
+  const zhContent = byProp(zhTree, 'data-ft-sharing-help-popover', '1')[0]
+  const zhTitle = elements(zhTree).find((n) => n.props?.className === 'ft-sharing-help-title')
+  const zhDesc = elements(zhTree).find((n) => n.props?.className === 'ft-sharing-help-desc')
+  const zhList = elements(zhTree).find((n) => n.props?.className === 'ft-sharing-help-list')
+  const zhBullets = zhList ? elements(walk(zhList)).filter((n) => n.type === 'li').map((n) => texts(walk(n)).join('')) : []
+  const zhLink = byProp(zhTree, 'data-ft-sharing-help-link', '1')[0]
+  check('[F13] zh popover renders localized trigger, title, desc, 3 bullets and guide link',
+    !!zhTrigger && zhTrigger.props?.['aria-label'] === t('zh', 'oauth.sharing.helpAriaLabel') &&
+      !!zhContent && !!zhTitle && texts(walk(zhTitle)).join('') === '什么是模型共享？' &&
+      !!zhDesc && texts(walk(zhDesc)).join('') === t('zh', 'oauth.sharing.helpDesc') &&
+      zhBullets.length === 3 && zhBullets[0] === t('zh', 'oauth.sharing.helpBulletKeys') &&
+      zhBullets[1] === t('zh', 'oauth.sharing.helpBulletControl') &&
+      zhBullets[2] === t('zh', 'oauth.sharing.helpBulletEarnings') &&
+      !!zhLink && texts(walk(zhLink)).join('') === '查看完整共享说明 ↗',
+    JSON.stringify({ trigger: zhTrigger?.props?.['aria-label'], title: zhTitle ? texts(walk(zhTitle)) : null, bullets: zhBullets, link: zhLink ? texts(walk(zhLink)) : null }))
+  calls.length = 0
+  await zhLink?.props.onClick()
+  check('[F13] zh guide link opens https://fatiaoai.com/share?lang=zh',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/share?lang=zh'),
+    JSON.stringify(calls))
+  const zhAfter = render()
+  check('[F13] zh clicking guide link closes the popover',
+    byProp(zhAfter, 'data-ft-sharing-help-popover', '1').length === 0 &&
+      byProp(zhAfter, 'data-ft-sharing-help-trigger', '1')[0]?.props?.['aria-expanded'] === false,
+    JSON.stringify(byProp(zhAfter, 'data-ft-sharing-help-trigger', '1')[0]?.props))
+
+  check('[F13] all 7 help keys exist in host zh and en dicts',
+    helpKeys.every((k) => typeof t('zh', k) === 'string' && t('zh', k).length > 0 && t('zh', k) !== k &&
+      typeof t('en', k) === 'string' && t('en', k).length > 0 && t('en', k) !== k),
+    JSON.stringify(helpKeys.filter((k) => !t('zh', k) || t('zh', k) === k || !t('en', k) || t('en', k) === k)))
+  for (const code of localeCodes) {
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
+    const missing = helpKeys.filter((k) => typeof hostLocales[code]?.[k] !== 'string' || !hostLocales[code][k].trim())
+    check(`[F13] all 7 help keys exist in locale-${code} pack`, missing.length === 0, JSON.stringify(missing))
+  }
+  check('[F13] OAuthProvidersSection.tsx remains free of document keydown listeners for help popover',
+    !oauthSectionSrc.includes("document.addEventListener('keydown'") && !oauthSectionSrc.includes('document.addEventListener("keydown"'),
+    'unexpected global keydown listener')
+  check('[F13] App.css ft-sharing-help styles use only tokens, no box-shadow/hex/rgb',
+    (() => {
+      const start = appCssSrc.indexOf('.ft-sharing-help-trigger')
+      const end = appCssSrc.indexOf('.ft-sharing-earnings', start)
+      const block = appCssSrc.slice(start, end > start ? end : undefined)
+      return start >= 0 && block.length > 0 &&
+        !/box-shadow\s*:/.test(block) &&
+        !/#[0-9a-fA-F]{3,8}\b/.test(block) &&
+        !/rgba?\(/.test(block) &&
+        block.includes('var(--ft-radius-pill)') &&
+        block.includes('var(--ft-border)')
+    })(),
+    'help CSS guard failed')
+
+  delete window.api.modelAuthSharingGetStatus
+  delete window.api.modelAuthSharingSetEnabled
   providersList = []
   quotasMap = {}
 }
