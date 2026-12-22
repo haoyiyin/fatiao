@@ -426,6 +426,8 @@ export function FatiaoSharingModal({
   const [deletingGiftCardId, setDeletingGiftCardId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const openRef = useRef(open)
+  const createdCardRef = useRef<HTMLDivElement | null>(null)
+  const createdCopyBtnRef = useRef<HTMLButtonElement | null>(null)
   openRef.current = open
 
   useEffect(() => {
@@ -446,6 +448,17 @@ export function FatiaoSharingModal({
     setDeletingGiftCardId(null)
     setCopiedId(null)
   }, [open])
+
+  useEffect(() => {
+    if (!open || tab !== 'giftCards' || !createdCard?.code) return
+    const modalBody = createdCardRef.current?.closest?.('.ant-modal-body') as HTMLElement | null | undefined
+    if (modalBody && typeof modalBody.scrollTop === 'number') {
+      modalBody.scrollTop = 0
+    } else {
+      createdCardRef.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+    createdCopyBtnRef.current?.focus?.({ preventScroll: true })
+  }, [open, tab, createdCard?.id, createdCard?.code])
 
   const earnings = status?.earnings ?? null
   const availableUnits =
@@ -637,10 +650,15 @@ export function FatiaoSharingModal({
       const created = extractCreatedGiftCard(raw)
       await applyResult(raw)
       if (openRef.current) {
-        if (created) setCreatedCard(created)
+        if (created && created.code) {
+          setCreatedCard(created)
+          setSuccessText(null)
+        } else {
+          setCreatedCard(null)
+          setSuccessText(t(locale, 'oauth.sharing.giftCardCreateSuccess'))
+        }
         setGiftCardAmount('')
         setGiftCardNote('')
-        setSuccessText(t(locale, 'oauth.sharing.giftCardCreateSuccess'))
       }
     } catch {
       if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
@@ -695,6 +713,7 @@ export function FatiaoSharingModal({
     <Modal
       open={open}
       onCancel={onClose}
+      centered
       footer={null}
       title={t(locale, 'oauth.sharing.modalTitle')}
       className="ft-sharing-modal"
@@ -897,6 +916,43 @@ export function FatiaoSharingModal({
           </div>
         ) : (
           <div className="ft-sharing-pane" data-ft-sharing-pane="giftCards">
+            {createdCard && createdCard.code && (
+              <div
+                className="ft-sharing-giftcard-created"
+                data-ft-sharing-giftcard-created="1"
+                role="status"
+                ref={createdCardRef}
+              >
+                <div className="ft-sharing-giftcard-created-head">
+                  <div className="ft-sharing-giftcard-created-title">
+                    {t(locale, 'oauth.sharing.giftCardCreatedTitle')}
+                  </div>
+                  <span className="ft-sharing-giftcard-amount" data-ft-sharing-giftcard-created-amount="1">
+                    {historyAmountText(createdCard.amountUsd, createdCard.amountUnits)}
+                  </span>
+                </div>
+                <div className="ft-sharing-giftcard-created-hint">
+                  {t(locale, 'oauth.sharing.giftCardCreatedHint')}
+                </div>
+                <div className="ft-sharing-giftcard-created-row">
+                  <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-created-code="1">
+                    {createdCard.code}
+                  </code>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-copy="created"
+                    ref={createdCopyBtnRef}
+                    onClick={() => { void handleCopy('created', createdCard.code) }}
+                  >
+                    {copiedId === 'created'
+                      ? t(locale, 'oauth.sharing.giftCardCopied')
+                      : t(locale, 'oauth.sharing.giftCardCopy')}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="ft-sharing-hint" data-ft-sharing-giftcard-hint="1">
               {t(locale, 'oauth.sharing.giftCardsHint')}
             </div>
@@ -960,32 +1016,6 @@ export function FatiaoSharingModal({
               {giftCardBusy ? t(locale, 'oauth.sharing.giftCardCreating') : t(locale, 'oauth.sharing.giftCardSubmit')}
             </button>
 
-            {createdCard && createdCard.code && (
-              <div className="ft-sharing-giftcard-created" data-ft-sharing-giftcard-created="1">
-                <div className="ft-sharing-giftcard-created-title">
-                  {t(locale, 'oauth.sharing.giftCardCreatedTitle')}
-                </div>
-                <div className="ft-sharing-giftcard-created-hint">
-                  {t(locale, 'oauth.sharing.giftCardCreatedHint')}
-                </div>
-                <div className="ft-sharing-giftcard-created-row">
-                  <code className="ft-sharing-giftcard-code" data-ft-sharing-giftcard-created-code="1">
-                    {createdCard.code}
-                  </code>
-                  <button
-                    type="button"
-                    className="ft-oauth-btn ft-oauth-btn-ghost"
-                    data-ft-sharing-giftcard-copy="created"
-                    onClick={() => { void handleCopy('created', createdCard.code) }}
-                  >
-                    {copiedId === 'created'
-                      ? t(locale, 'oauth.sharing.giftCardCopied')
-                      : t(locale, 'oauth.sharing.giftCardCopy')}
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div className="ft-sharing-history" data-ft-sharing-giftcard-list="1">
               <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.giftCardListTitle')}</div>
               {giftCards.length === 0 ? (
@@ -1008,7 +1038,7 @@ export function FatiaoSharingModal({
                       <span className="ft-sharing-giftcard-amount">
                         {historyAmountText(card.amountUsd, card.amountUnits)}
                       </span>
-                      <span className="ft-sharing-giftcard-status" data-ft-sharing-giftcard-status={card.status}>
+                      <span className={`ft-sharing-giftcard-status ft-sharing-giftcard-status--${card.status}`} data-ft-sharing-giftcard-status={card.status}>
                         {t(locale, statusKey)}
                       </span>
                     </div>
