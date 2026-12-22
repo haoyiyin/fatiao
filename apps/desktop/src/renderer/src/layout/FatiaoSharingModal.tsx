@@ -16,6 +16,13 @@ import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
 import { buildFatiaoWebUrl, isSharingEligibleProvider } from './quotaRingModel'
 
+declare global {
+  interface FatiaoSharingProviderItem {
+    maxConcurrencyLimit?: number
+    maxRpmLimit?: number
+  }
+}
+
 export interface FatiaoSharingModalProps {
   open: boolean
   locale: string
@@ -66,9 +73,39 @@ function snapshotRecord(rec: Record<string, unknown> | null): Record<string, unk
 }
 
 export function defaultSharingLimitsForProvider(providerId?: string): { maxConcurrency: number; maxRpm: number } {
+  if (providerId === 'deepseek-oauth') return { maxConcurrency: 500, maxRpm: 2000 }
   return providerId === 'google-antigravity-acp'
     ? { maxConcurrency: 5, maxRpm: 30 }
     : { maxConcurrency: 3, maxRpm: 20 }
+}
+
+export interface SharingLimitBounds {
+  minConcurrency: number
+  maxConcurrency: number
+  minRpm: number
+  maxRpm: number
+}
+
+export function defaultSharingLimitBoundsForProvider(providerId?: string): SharingLimitBounds {
+  return providerId === 'deepseek-oauth'
+    ? { minConcurrency: 1, maxConcurrency: 500, minRpm: 1, maxRpm: 2000 }
+    : { minConcurrency: 1, maxConcurrency: 16, minRpm: 1, maxRpm: 120 }
+}
+
+export function sharingLimitBoundsForProvider(
+  providerId: string | undefined,
+  status: FatiaoSharingStatusSnapshot | null | undefined,
+): SharingLimitBounds {
+  const fallback = defaultSharingLimitBoundsForProvider(providerId)
+  const item = providerId ? status?.providers?.find((p) => p.providerId === providerId) : undefined
+  const maxConcurrency = readLimitNumber(item?.maxConcurrencyLimit, fallback.maxConcurrency)
+  const maxRpm = readLimitNumber(item?.maxRpmLimit, fallback.maxRpm)
+  return {
+    minConcurrency: fallback.minConcurrency,
+    maxConcurrency,
+    minRpm: fallback.minRpm,
+    maxRpm,
+  }
 }
 
 function readLimitNumber(value: unknown, fallback: number): number {
@@ -179,6 +216,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     if (!providerId) continue
     const paused = rec.paused === true
     const defaults = defaultSharingLimitsForProvider(providerId)
+    const limitBounds = defaultSharingLimitBoundsForProvider(providerId)
     const matchedModels = Array.isArray(rec.matchedModels)
       ? rec.matchedModels.map((model) => readText(model)).filter((model): model is string => model !== null)
       : []
@@ -192,6 +230,11 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       matchedModels,
       maxConcurrency: readLimitNumber(rec.maxConcurrency, defaults.maxConcurrency),
       maxRpm: readLimitNumber(rec.maxRpm, defaults.maxRpm),
+      maxConcurrencyLimit: readLimitNumber(
+        rec.maxConcurrencyLimit ?? rec.max_concurrency_limit,
+        limitBounds.maxConcurrency,
+      ),
+      maxRpmLimit: readLimitNumber(rec.maxRpmLimit ?? rec.max_rpm_limit, limitBounds.maxRpm),
     }
     const autoPauseReason = readText(rec.autoPauseReason)
     if (autoPauseReason) provider.autoPauseReason = autoPauseReason
@@ -399,6 +442,70 @@ export function formatHistoryTimestamp(raw: string, locale: string): string {
   } catch {
     return raw
   }
+}
+
+export type PayoutStatusClass = 'withdrawing' | 'completed' | 'failed'
+
+const PAYOUT_COMPLETED_STATUSES = new Set(['confirmed', 'completed', 'succeeded', 'paid'])
+const PAYOUT_FAILED_STATUSES = new Set(['failed', 'rejected', 'cancelled', 'canceled'])
+const PAYOUT_EXPLORER_TX_RE = /^0x[0-9a-fA-F]{64}$/
+
+/**
+ * Collapse the backend's payout lifecycle into three calm user-facing buckets.
+ * Anything unknown or still in flight stays in the in-progress bucket so an
+ * operator-side state name never leaks into the UI.
+ */
+export function classifyPayoutStatus(status: string): PayoutStatusClass {
+  const normalized = String(status ?? '').trim().toLowerCase()
+  if (PAYOUT_COMPLETED_STATUSES.has(normalized)) return 'completed'
+  if (PAYOUT_FAILED_STATUSES.has(normalized)) return 'failed'
+  return 'withdrawing'
+}
+
+export function formatPayoutStatus(status: string, locale: string): string {
+  const bucket = classifyPayoutStatus(status)
+  if (bucket === 'completed') return t(locale, 'oauth.sharing.payoutStatusCompleted')
+  if (bucket === 'failed') return t(locale, 'oauth.sharing.payoutStatusFailed')
+  return t(locale, 'oauth.sharing.payoutStatusWithdrawing')
+}
+
+const PAYOUT_FAILURE_KEY_BY_TOKEN: Array<[RegExp, string]> = [
+  [/tx_reverted|reverted|tx_failed|execution_reverted/, 'oauth.sharing.payoutFailureTxReverted'],
+  [/broadcast|send_failed|sendfailed/, 'oauth.sharing.payoutFailureBroadcast'],
+  [/timeout|timed_out|time_out|deadline/, 'oauth.sharing.payoutFailureTimeout'],
+  [/invalid_address|address_invalid|bad_address/, 'oauth.sharing.payoutFailureInvalidAddress'],
+]
+
+/**
+ * Explain a failed payout in calm localized copy and reassure the user that the
+ * committed amount was released back to withdrawable earnings. Returns `null`
+ * for in-progress/completed rows (operator refill/hot-wallet reasons are never
+ * surfaced) and never echoes the raw backend failure string.
+ */
+export function formatPayoutFailureNotice(
+  status: string,
+  failureReason: string | null | undefined,
+  locale: string,
+): string | null {
+  if (classifyPayoutStatus(status) !== 'failed') return null
+  const normalized = String(failureReason ?? '').trim().toLowerCase()
+  for (const [pattern, key] of PAYOUT_FAILURE_KEY_BY_TOKEN) {
+    if (pattern.test(normalized)) return t(locale, key)
+  }
+  return t(locale, 'oauth.sharing.payoutFailureNotice')
+}
+
+/** Shorten a 42-char address / 66-char tx hash for inline display. */
+export function truncateHexId(value: string, head = 6, tail = 4): string {
+  const trimmed = String(value ?? '').trim()
+  if (trimmed.length > head + tail + 2) {
+    return `${trimmed.slice(0, head)}…${trimmed.slice(-tail)}`
+  }
+  return trimmed
+}
+
+export function isValidPayoutTxHash(value: string | null | undefined): value is string {
+  return typeof value === 'string' && PAYOUT_EXPLORER_TX_RE.test(value.trim())
 }
 
 function makeIdempotencyKey(prefix: string): string {
@@ -853,16 +960,81 @@ export function FatiaoSharingModal({
               <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.payoutHistory')}</div>
               {payouts.length === 0 ? (
                 <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.payoutHistoryEmpty')}</div>
-              ) : payouts.map((payout, idx) => (
-                <div key={payout.id || idx} className="ft-sharing-history-row">
-                  <span>{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
-                  <span>{payout.destinationAddress}</span>
-                  <span>{payout.status}</span>
-                  <span title={payout.createdAt}>{formatHistoryTimestamp(payout.createdAt, locale)}</span>
-                  {payout.txHash && <span>{payout.txHash}</span>}
-                  {payout.failureReason && <span className="ft-sharing-history-failure" data-ft-sharing-payout-failure="1">{payout.failureReason}</span>}
-                </div>
-              ))}
+              ) : payouts.map((payout, idx) => {
+                const key = payout.id || String(idx)
+                const statusBucket = classifyPayoutStatus(payout.status)
+                const failureNotice = formatPayoutFailureNotice(payout.status, payout.failureReason, locale)
+                const addressCopyId = `payout-addr-${key}`
+                const txCopyId = `payout-tx-${key}`
+                const canExploreTx = isValidPayoutTxHash(payout.txHash)
+                return (
+                  <div key={key} className="ft-sharing-history-row" data-ft-sharing-payout-row={key}>
+                    <div className="ft-sharing-history-row-main">
+                      <span className="ft-sharing-history-amount">{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
+                      <span
+                        className={`ft-sharing-history-status ft-sharing-history-status--${statusBucket}`}
+                        data-ft-sharing-payout-status={statusBucket}
+                      >
+                        {formatPayoutStatus(payout.status, locale)}
+                      </span>
+                      <span className="ft-sharing-history-time" title={payout.createdAt}>{formatHistoryTimestamp(payout.createdAt, locale)}</span>
+                    </div>
+                    {payout.destinationAddress && (
+                      <div className="ft-sharing-history-row-sub">
+                        <span className="ft-sharing-history-id" title={payout.destinationAddress}>
+                          {truncateHexId(payout.destinationAddress)}
+                        </span>
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-payout-copy-address={key}
+                          onClick={() => { void handleCopy(addressCopyId, payout.destinationAddress) }}
+                        >
+                          {copiedId === addressCopyId
+                            ? t(locale, 'oauth.sharing.payoutCopied')
+                            : t(locale, 'oauth.sharing.payoutCopy')}
+                        </button>
+                      </div>
+                    )}
+                    {payout.txHash && (
+                      <div className="ft-sharing-history-row-sub">
+                        <span className="ft-sharing-history-id" title={payout.txHash}>
+                          {truncateHexId(payout.txHash)}
+                        </span>
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-payout-copy-tx={key}
+                          onClick={() => { void handleCopy(txCopyId, payout.txHash) }}
+                        >
+                          {copiedId === txCopyId
+                            ? t(locale, 'oauth.sharing.payoutCopied')
+                            : t(locale, 'oauth.sharing.payoutCopy')}
+                        </button>
+                        {canExploreTx && (
+                          <button
+                            type="button"
+                            className="ft-oauth-btn ft-oauth-btn-ghost"
+                            data-ft-sharing-payout-explorer={key}
+                            onClick={() => {
+                              const hash = String(payout.txHash ?? '').trim()
+                              if (!isValidPayoutTxHash(hash)) return
+                              void window.api?.modelAuthOAuthOpenExternal?.(`https://bscscan.com/tx/${encodeURIComponent(hash)}`)
+                            }}
+                          >
+                            {t(locale, 'oauth.sharing.payoutViewExplorer')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {failureNotice && (
+                      <div className="ft-sharing-history-failure" data-ft-sharing-payout-failure="1">
+                        {failureNotice}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
         ) : tab === 'transfer' ? (

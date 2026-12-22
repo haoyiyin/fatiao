@@ -15,8 +15,8 @@
  * The check also confirms the pixels are monochrome (black shapes, transparent background),
  * which is what lets macOS tint them for light/dark menu bars.
  *
- * tray.ts value-imports electron, which is stubbed here because only the
- * pure top-level helpers (trayIconCandidates) are under test — setupTray() never runs.
+ * tray.ts value-imports electron, which is stubbed here so the pure helpers and
+ * setupTray()/setTrayLocale() menu wiring can be exercised without loading Electron.
  */
 import { registerHooks } from 'node:module'
 import { readFileSync, existsSync } from 'node:fs'
@@ -43,8 +43,23 @@ registerHooks({
       return {
         format: 'module',
         source:
-          'export const app = {}; export const Menu = {}; export const Tray = class Tray {};' +
-          'export const nativeImage = {};',
+          'const stub = { relaunchCalls: 0, releaseLockCalls: 0, lastTray: null };' +
+          'globalThis.__trayElectronStub = stub;' +
+          'export const app = {' +
+          '  getLocale: () => "zh",' +
+          '  getAppPath: () => globalThis.__trayAppPath,' +
+          '  relaunch: () => { stub.relaunchCalls++ },' +
+          '  releaseSingleInstanceLock: () => { stub.releaseLockCalls++ },' +
+          '};' +
+          'export const Menu = { buildFromTemplate: (template) => template };' +
+          'export const Tray = class Tray {' +
+          '  constructor(icon) { this.icon = icon; this.contextMenu = null; stub.lastTray = this }' +
+          '  setToolTip() {}' +
+          '  setContextMenu(menu) { this.contextMenu = menu }' +
+          '  on() {}' +
+          '  destroy() {}' +
+          '};' +
+          'export const nativeImage = { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) };',
         shortCircuit: true,
       }
     }
@@ -128,7 +143,7 @@ function isMonochromeBlack(ihdr, raw) {
   return true
 }
 
-const { trayIconCandidates } = await import('./tray.ts')
+const { trayIconCandidates, buildTrayMenuTemplate, setupTray, setTrayLocale, destroyTray } = await import('./tray.ts')
 
 // ── (a) platform ordering ─────────────────────────────────────────────────────
 const RES = '/App/Contents/Resources'
@@ -181,6 +196,82 @@ if (existsSync(png1) && existsSync(png2)) {
   check(isMonochromeBlack(a.ihdr, inflateSync(a.idat)), 'trayTemplate.png is monochrome black-on-transparent (template)')
   check(isMonochromeBlack(b.ihdr, inflateSync(b.idat)), 'trayTemplate@2x.png is monochrome black-on-transparent (template)')
 }
+
+// ── (d) tray menu template + locale switching ────────────────────────────────
+const shape = (template) =>
+  template.map((item) => (item.type === 'separator' ? 'separator' : item.label))
+
+const zhTemplate = buildTrayMenuTemplate('zh', { show() {}, restart() {}, quit() {} })
+const enTemplate = buildTrayMenuTemplate('en-US', { show() {}, restart() {}, quit() {} })
+check(
+  JSON.stringify(shape(zhTemplate)) === JSON.stringify(['显示主窗', 'separator', '重启', '退出']),
+  `zh template order/labels (got ${JSON.stringify(shape(zhTemplate))})`,
+)
+check(
+  JSON.stringify(shape(enTemplate)) === JSON.stringify(['Show', 'separator', 'Restart', 'Quit']),
+  `en template order/labels (got ${JSON.stringify(shape(enTemplate))})`,
+)
+
+const electronStub = globalThis.__trayElectronStub
+let showCalls = 0
+let restartCalls = 0
+let quitCalls = 0
+globalThis.__trayAppPath = join(here, '..', '..')
+process.resourcesPath = join(here, '..', '..')
+let setupOk = false
+const handlers = {
+  show: () => { showCalls++ },
+  restart: () => { restartCalls++ },
+  quit: () => { quitCalls++ },
+}
+setupOk = setupTray({
+  getMainWindow: () => null,
+  requestQuit: handlers.quit,
+  requestRestart: handlers.restart,
+})
+check(setupOk, 'setupTray succeeds with stub electron/icon assets')
+const getMenu = () => {
+  const t = electronStub?.lastTray
+  return Array.isArray(t?.contextMenu) ? t.contextMenu : t?.contextMenu?.items ?? []
+}
+check(
+  JSON.stringify(shape(getMenu())) === JSON.stringify(['显示主窗', 'separator', '重启', '退出']),
+  `setupTray initial menu is Chinese (got ${JSON.stringify(shape(getMenu()))})`,
+)
+const menu = getMenu()
+menu[2]?.click?.()
+menu[3]?.click?.()
+check(restartCalls === 1, `clicking Restart invokes requestRestart once (got ${restartCalls})`)
+check(quitCalls === 1, `clicking Quit invokes requestQuit once (got ${quitCalls})`)
+void showCalls
+
+setTrayLocale('en')
+check(
+  JSON.stringify(shape(getMenu())) === JSON.stringify(['Show', 'separator', 'Restart', 'Quit']),
+  `setTrayLocale('en') rebuilds menu in English (got ${JSON.stringify(shape(getMenu()))})`,
+)
+setTrayLocale('zh')
+check(
+  JSON.stringify(shape(getMenu())) === JSON.stringify(['显示主窗', 'separator', '重启', '退出']),
+  `setTrayLocale('zh') switches back to Chinese (got ${JSON.stringify(shape(getMenu()))})`,
+)
+destroyTray()
+
+// ── (e) index.ts source guard: restart ordering ──────────────────────────────
+const indexSrc = readFileSync(join(here, 'index.ts'), 'utf8')
+const restartIdx = indexSrc.indexOf('requestRestart:')
+const restartBlock = restartIdx >= 0 ? indexSrc.slice(restartIdx, restartIdx + 500) : ''
+const relaunchPos = restartBlock.indexOf('app.relaunch()')
+const releasePos = restartBlock.indexOf('app.releaseSingleInstanceLock()')
+const quitPos = restartBlock.indexOf('app.quit()')
+check(restartIdx >= 0, 'index.ts wires requestRestart in setupTray')
+check(relaunchPos >= 0, 'requestRestart calls app.relaunch()')
+check(releasePos >= 0, 'requestRestart calls app.releaseSingleInstanceLock()')
+check(
+  relaunchPos >= 0 && releasePos > relaunchPos && quitPos > releasePos,
+  'requestRestart calls app.relaunch() then releaseSingleInstanceLock() before app.quit()',
+)
+check(/isRestarting/.test(restartBlock), 'requestRestart guards against double clicks with isRestarting')
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

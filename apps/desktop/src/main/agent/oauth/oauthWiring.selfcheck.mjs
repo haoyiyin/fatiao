@@ -212,6 +212,7 @@ try {
     displayName: 'Mock OAuth Provider',
     authKinds: ['pkce'],
     quotaSupport: 'active',
+    subscribeUrl: 'https://example.com/subscribe',
     defaultApi: 'openai-completions',
 
     async login(ctx) {
@@ -322,6 +323,7 @@ try {
     displayName: 'Mock Extra Provider',
     authKinds: ['pkce'],
     quotaSupport: 'active',
+    subscribeUrl: 'https://example.com/extra-subscribe',
     defaultApi: 'openai-completions',
     async login(ctx) {},
     async status(ctx, cred) {
@@ -389,6 +391,35 @@ try {
   }
   assert(getOAuthAdapter('claude-oauth') === undefined, 'claude-oauth must not be registered')
   pass('ensureBuiltinOAuthAdaptersRegistered() registers all 10 builtin providers')
+
+  // F5: all 10 builtin adapters declare a non-empty valid https:// subscribeUrl,
+  // and listOAuthProviderStatuses() propagates it even when signed out.
+  {
+    const adaptersById = new Map(listOAuthAdapters().map((a) => [a.id, a]))
+    const assertHttpsSubscribeUrl = (value, label) => {
+      assert(typeof value === 'string' && value.trim().length > 0, `${label} must declare a non-empty subscribeUrl`)
+      let parsed
+      try {
+        parsed = new URL(value)
+      } catch {
+        assert.fail(`${label} subscribeUrl must be a valid URL, got ${JSON.stringify(value)}`)
+      }
+      assert.equal(parsed.protocol, 'https:', `${label} subscribeUrl must use https:, got ${parsed.protocol}`)
+    }
+    for (const id of expectedBuiltinIds) {
+      const adapter = adaptersById.get(id)
+      assert(adapter !== undefined, `listOAuthAdapters() should contain ${id}`)
+      assertHttpsSubscribeUrl(adapter.subscribeUrl, `${id} adapter`)
+      const row = statuses.find((s) => s.providerId === id)
+      assert(row !== undefined, `${id} signed-out status should exist`)
+      assert.equal(row.signedIn, false, `${id} should be signed out in the builtin status snapshot`)
+      assert.equal(row.subscribeUrl, adapter.subscribeUrl, `${id} signed-out status must propagate adapter.subscribeUrl`)
+    }
+    for (const row of statuses) {
+      assertHttpsSubscribeUrl(row.subscribeUrl, `${row.providerId} signed-out status`)
+    }
+    pass('all 10 adapters declare a valid https subscribeUrl and propagate it in signed-out statuses')
+  }
 
   // claude-oauth removal: a legacy credential must not resurrect the provider
   // in status listing or the worker bridge.
@@ -584,6 +615,27 @@ try {
       for (const token of syntheticTokens) {
         assert(!syntheticStatusesJson.includes(token), `statuses should NOT contain ${token}`)
       }
+
+      // F5: signed-in provider statuses also carry the adapter's https subscribeUrl.
+      const adaptersById = new Map(listOAuthAdapters().map((a) => [a.id, a]))
+      for (const id of ['deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']) {
+        const row = syntheticStatuses.find((s) => s.providerId === id)
+        assert(row !== undefined && row.signedIn === true, `${id} signed-in status should exist`)
+        const adapter = adaptersById.get(id)
+        assert(adapter !== undefined, `listOAuthAdapters() should contain ${id}`)
+        assert.equal(row.subscribeUrl, adapter.subscribeUrl, `${id} signed-in status must propagate adapter.subscribeUrl`)
+      }
+      for (const row of syntheticStatuses) {
+        assert(typeof row.subscribeUrl === 'string' && row.subscribeUrl.trim().length > 0, `${row.providerId} status must have a non-empty subscribeUrl`)
+        let parsed
+        try {
+          parsed = new URL(row.subscribeUrl)
+        } catch {
+          assert.fail(`${row.providerId} status subscribeUrl must be a valid URL, got ${JSON.stringify(row.subscribeUrl)}`)
+        }
+        assert.equal(parsed.protocol, 'https:', `${row.providerId} status subscribeUrl must use https:`)
+      }
+      pass('listOAuthProviderStatuses() propagates subscribeUrl on signed-in provider statuses')
 
       const offlineRuntime = {
         registeredProviders: [],

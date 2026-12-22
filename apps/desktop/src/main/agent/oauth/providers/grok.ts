@@ -43,12 +43,20 @@ export function getGrokClientVersion(): string {
  * malformed payload) and by the UI before the first successful discovery. Order is
  * newest-first so a degraded catalog still offers the current flagship.
  */
+export const GROK_THINKING_LEVEL_MAP = Object.freeze({
+    minimal: 'minimal',
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    xhigh: 'xhigh',
+} as const)
+
 export const GROK_FALLBACK_MODELS: OAuthModelDef[] = [
-    { id: 'grok-4.7', name: 'Grok 4.7', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
-    { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
-    { id: 'grok-4.6', name: 'Grok 4.6', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
-    { id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 500_000, maxTokens: 30_000 },
-    { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 256_000, maxTokens: 30_000 },
+    { id: 'grok-4.7', name: 'Grok 4.7', api: 'openai-responses', reasoning: true, thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', api: 'openai-responses', reasoning: true, thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.6', name: 'Grok 4.6', api: 'openai-responses', reasoning: true, thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true, thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP }, input: ['text'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true, thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP }, input: ['text'], contextWindow: 256_000, maxTokens: 30_000 },
 ]
 
 /** Identity headers the Grok CLI proxy requires on inference and listing calls. */
@@ -93,11 +101,13 @@ function mapGrokModel(m: any, id: string): OAuthModelDef {
     const name = typeof m?.name === 'string' && m.name.trim()
         ? m.name.trim()
         : (typeof m?.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : id)
+    const reasoning = typeof m?.reasoning === 'boolean' ? m.reasoning : true
     return {
         id,
         name,
         api: 'openai-responses',
-        reasoning: typeof m?.reasoning === 'boolean' ? m.reasoning : true,
+        reasoning,
+        ...(reasoning ? { thinkingLevelMap: { ...GROK_THINKING_LEVEL_MAP } } : {}),
         input: parseGrokInput(m),
         contextWindow: pickPositiveInt(500_000, m?.context_window, m?.context_length, m?.max_input_tokens),
         maxTokens: pickPositiveInt(30_000, m?.max_output_tokens, m?.max_tokens),
@@ -277,6 +287,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         displayName: 'Grok',
         authKinds: ['device_code'] as const,
         quotaSupport: 'hybrid' as const,
+        subscribeUrl: 'https://grok.com/plans',
         defaultApi: 'openai-responses',
 
         async login(ctx: OAuthLoginContext): Promise<void> {

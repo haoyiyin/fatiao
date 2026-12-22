@@ -39,10 +39,9 @@ import {
   withAddModelRow,
   isAddModelValue,
   parseOAuthLoginModelProvider,
-  isOAuthLoginModelValue,
 } from './composerModelOptions'
 import { ModelPicker } from './ModelPicker'
-import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
+import { ThinkingLevelPicker } from './ThinkingLevelPicker'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage, openSettingsModelForOAuthLogin } from '../layout/settingsNav'
 import { loadHeroDraft, saveHeroDraft } from '../state/storage'
@@ -671,6 +670,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
           ) : (
             <ModelPicker
               className="ft-composer-model"
+              locale={locale}
               value={resolved}
               onOpen={refreshFatiaoAi}
               onChange={(val) => {
@@ -687,24 +687,21 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
               }}
               options={withAddModelRow(
                 [
-                  ...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
-                  ...loginPromptOptions.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                  ...options.map((o) => ({
+                    label: o.label,
+                    value: o.value,
+                    badge: o.badge,
+                    providerId: o.providerId,
+                  })),
+                  ...loginPromptOptions.map((o) => ({
+                    label: o.label,
+                    value: o.value,
+                    badge: o.badge,
+                    providerId: o.providerId,
+                  })),
                 ],
                 t(locale, 'composer.model.addCustom'),
               )}
-              // Same rows and the same per-row thinking-level control as ChatComposer
-              // (#238): brain for a model, plus for the add-model row, and the level
-              // column on the right of every model row.
-              renderRowTrailing={(modelValue) => {
-                if (isOAuthLoginModelValue(modelValue)) return null
-                return (
-                  <ThinkingLevelRowControl
-                    modelValue={modelValue}
-                    locale={locale}
-                    modelLabel={options.find((o) => o.value === modelValue)?.label}
-                  />
-                )
-              }}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')
@@ -718,6 +715,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
               clearSearchLabel={t(locale, 'common.close')}
             />
           )}
+          <ThinkingLevelPicker locale={locale} />
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
             <HostSlotOutlet name="conversation.input.right" />
           </div>

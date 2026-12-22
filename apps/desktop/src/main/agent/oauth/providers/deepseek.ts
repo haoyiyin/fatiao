@@ -59,12 +59,28 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   JPY: '¥',
 }
 
+/**
+ * DeepSeek OAuth uses `anthropic-messages`. pi-ai's legacy budget path clamps
+ * `xhigh`/`max` to the `high` budget (no effort string is sent), while adaptive
+ * models consult `thinkingLevelMap[level]`; identity entries keep all positive
+ * product levels resolvable without sending an unsupported effort value.
+ */
+export const DEEPSEEK_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+} as const)
+
 export const DEEPSEEK_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
     id: 'deepseek-flash',
     name: 'DeepSeek-V4.1-Flash',
     api: 'anthropic-messages',
     reasoning: true,
+    thinkingLevelMap: { ...DEEPSEEK_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     maxTokens: DEFAULT_MAX_TOKENS,
@@ -74,6 +90,7 @@ export const DEEPSEEK_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     name: 'DeepSeek-V4-Pro',
     api: 'anthropic-messages',
     reasoning: true,
+    thinkingLevelMap: { ...DEEPSEEK_THINKING_LEVEL_MAP },
     input: ['text'],
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     maxTokens: DEFAULT_MAX_TOKENS,
@@ -808,6 +825,8 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
     authKinds: ['pkce'] as const,
     quotaSupport: 'active' as const,
     usageUrl: 'https://platform.deepseek.com/usage',
+    // DeepSeek API/account balance top-up page
+    subscribeUrl: 'https://platform.deepseek.com/top_up',
     defaultApi: 'anthropic-messages',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
@@ -1025,6 +1044,7 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
             name,
             api: 'anthropic-messages',
             reasoning: true,
+            thinkingLevelMap: { ...DEEPSEEK_THINKING_LEVEL_MAP },
             input: mapInputModalities(entry.input_modalities),
             contextWindow: positiveSafeInteger(entry.context_window) ?? DEFAULT_CONTEXT_WINDOW,
             maxTokens: positiveSafeInteger(entry.max_output_tokens) ?? DEFAULT_MAX_TOKENS,

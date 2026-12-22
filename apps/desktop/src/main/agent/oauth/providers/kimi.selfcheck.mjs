@@ -5,7 +5,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { createKimiOAuthAdapter } from './kimi.ts'
+import { createKimiOAuthAdapter, KIMI_OPENAI_COMPAT } from './kimi.ts'
+import { mergeOAuthProviderModels } from '../modelOverrides.ts'
+import { resolveThinkingRequest } from '../../thinkingLevel.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import { parseKimiUsageResponse } from './kimiUsage.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -914,6 +916,140 @@ await test('kimi selfcheck: onPassiveResponse returns rejected snapshot on 429 a
   assert.deepEqual(limited.windows, [
     { id: 'rate_limit', name: 'Rate limit', used: 100, limit: 100, status: 'rejected' },
   ])
+})
+
+// === Kimi OpenAI compat: every OAuth model must use Moonshot/Kimi compat ===
+const KIMI_COMPAT_FIELDS = {
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  supportsReasoningEffort: false,
+  maxTokensField: 'max_tokens',
+  supportsStrictMode: false,
+  thinkingFormat: 'deepseek',
+  requiresReasoningContentOnAssistantMessages: true,
+}
+
+function assertKimiCompat(model, label) {
+  assert.ok(model && model.compat && typeof model.compat === 'object', `${label}: model must carry compat`)
+  for (const [key, expected] of Object.entries(KIMI_COMPAT_FIELDS)) {
+    assert.strictEqual(model.compat[key], expected, `${label}: compat.${key} must be ${JSON.stringify(expected)}`)
+  }
+}
+
+await test('kimi selfcheck: KIMI_OPENAI_COMPAT and adapter.defaultModelCompat pin Kimi compat fields', () => {
+  assert.deepEqual({ ...KIMI_OPENAI_COMPAT }, KIMI_COMPAT_FIELDS)
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  assert.deepEqual(adapter.defaultModelCompat, KIMI_COMPAT_FIELDS)
+})
+
+await test('kimi selfcheck: fallback listModels attaches full KIMI_OPENAI_COMPAT to every model', async () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  const cred = { type: 'oauth', access: 'tok', region: 'global' }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('internal error', { status: 500 })
+  try {
+    const models = await adapter.listModels({ dataRoot: '' }, cred)
+    assert.ok(models.length >= 2, 'fallback must return models')
+    for (const model of models) {
+      assertKimiCompat(model, `fallback ${model.id}`)
+    }
+    const coding = models.find(m => m.id === 'kimi-for-coding')
+    assert.ok(coding, 'fallback includes kimi-for-coding')
+    assert.strictEqual(coding.reasoning, true, 'kimi-for-coding must keep reasoning enabled')
+    const k25 = models.find(m => m.id === 'kimi-k2.5')
+    assert.ok(k25 && k25.reasoning === true, 'kimi-k2.5 must keep reasoning enabled')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('kimi selfcheck: discovered listModels attaches full KIMI_OPENAI_COMPAT in both regions', async () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  const realFetch = globalThis.fetch
+  const requestedUrls = []
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    requestedUrls.push(url)
+    return new Response(JSON.stringify({
+      data: [
+        { id: 'kimi-for-coding', name: 'Kimi for Coding', supports_reasoning: true },
+        { id: 'k3.1-pro', name: 'K3.1 Pro', supports_reasoning: true },
+        { id: 'k3.2-flash', name: 'K3.2 Flash', reasoning: false },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    for (const [region, expectedUrl] of [
+      ['mainland-cn', 'https://api.kimi.com/coding/v1/models'],
+      ['global', 'https://api.kimi.ai/coding/v1/models'],
+    ]) {
+      requestedUrls.length = 0
+      const cred = { type: 'oauth', access: 'tok', region }
+      const models = await adapter.listModels({ dataRoot: '' }, cred)
+      assert.deepEqual(requestedUrls, [expectedUrl], `${region}: discovery must hit the regional models endpoint`)
+      const ids = models.map(m => m.id)
+      for (const id of ['kimi-for-coding', 'k3.1-pro', 'k3.2-flash']) {
+        assert.ok(ids.includes(id), `${region}: discovered models must include ${id}`)
+      }
+      for (const model of models) {
+        assertKimiCompat(model, `${region} discovered ${model.id}`)
+      }
+    }
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('kimi selfcheck: custom OAuth model inherits defaultModelCompat via mergeOAuthProviderModels', () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  const discovered = [
+    { id: 'k3.1-pro', name: 'K3.1 Pro', api: 'openai-completions', reasoning: true, compat: { ...KIMI_OPENAI_COMPAT } },
+  ]
+  const merged = mergeOAuthProviderModels(
+    discovered,
+    { customModels: [{ id: 'k3.2-custom' }] },
+    'openai-completions',
+    adapter.defaultModelCompat,
+  )
+  const custom = merged.effectiveModels.find(m => m.id === 'k3.2-custom')
+  assert.ok(custom, 'custom model must be emitted')
+  assertKimiCompat(custom, 'custom k3.2-custom')
+
+  const negative = mergeOAuthProviderModels(
+    discovered,
+    { customModels: [{ id: 'k3.2-custom' }] },
+    'openai-completions',
+  )
+  const customNoCompat = negative.effectiveModels.find(m => m.id === 'k3.2-custom')
+  assert.ok(customNoCompat, 'custom model must be emitted without defaultCompat')
+  assert.strictEqual('compat' in customNoCompat, false, 'omitting defaultCompat must not inject an empty compat')
+})
+
+await test('kimi selfcheck: reasoning resolution combines with KIMI_OPENAI_COMPAT without developer role', async () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: '' })
+  const cred = { type: 'oauth', access: 'tok', region: 'mainland-cn' }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    data: [{ id: 'kimi-for-coding', name: 'Kimi for Coding', supports_reasoning: true }],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const models = await adapter.listModels({ dataRoot: '' }, cred)
+    const model = models.find(m => m.id === 'kimi-for-coding')
+    assert.ok(model && model.reasoning === true, 'Kimi reasoning model must be discovered')
+    const patch = resolveThinkingRequest(model, 'medium')
+    assert.ok(patch, 'reasoning model must resolve a thinking patch for medium')
+    assert.ok(
+      ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(patch.reasoning),
+      `resolved reasoning must be a valid pi level, got ${patch.reasoning}`,
+    )
+    const combined = { ...model, compat: { ...KIMI_OPENAI_COMPAT } }
+    assert.strictEqual(combined.compat.supportsDeveloperRole, false)
+    // Mirrors pi-ai openai-completions: useDeveloperRole = model.reasoning && compat.supportsDeveloperRole.
+    const emitsDeveloperRole = Boolean(combined.reasoning && combined.compat.supportsDeveloperRole)
+    assert.strictEqual(emitsDeveloperRole, false, 'compat must prevent role:"developer" from being emitted')
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

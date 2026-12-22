@@ -3,7 +3,7 @@ import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { resolveThinkingRequest } from './thinkingLevel'
-import { getThinkingLevel } from '../settings/store'
+import { getGlobalThinkingLevel } from '../settings/store'
 import {
   createRunModelRuntime,
   getModelAuthGeneration,
@@ -676,27 +676,23 @@ export async function runPiGoal(
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
-  // #238 — the run's thinking level is decided HERE, once, from the preference
-  // saved for THIS `(provider, model)` pair. `getThinkingLevel` answers the
-  // product rung (`low|medium|high|ultra`, default `medium`);
+  // #84 — the run's thinking level is decided HERE, once, from the single global
+  // preference (`minimal|low|medium|high|xhigh|max|ultra`, default `medium`).
   // `resolveThinkingRequest` turns it into the pi vocabulary (`SimpleStreamOptions
   // .reasoning`) for what this model actually declares in `thinkingLevelMap`:
-  // `low` takes the model's LOWEST usable rung, `ultra` its HIGHEST, and
-  // `medium`/`high` walk DOWN, clamping to the floor only when nothing below
-  // exists. `null` happens only for a model with no positive rung at all and
-  // means "send no reasoning override" (the pre-#238 behaviour). A product label
-  // can never reach pi or a provider wire field.
-  const thinkingLevel = resolveThinkingRequest(
-    model,
-    getThinkingLevel(model.provider, model.id),
-  )?.reasoning
+  // `minimal..max` walk DOWN from the target (up-clamp to the floor only when the
+  // model has nothing at/below it), `ultra` takes the model's HIGHEST positive
+  // rung. `null` happens only for a model with no positive rung at all and means
+  // "send no reasoning override". A product label can never reach pi or a wire field.
+  const requestedThinking = getGlobalThinkingLevel()
+  const thinkingLevel = resolveThinkingRequest(model, requestedThinking)?.reasoning
   appendDiag(dataRoot, {
     phase: 'thinking.level',
     sessionId,
     runId,
     ts: Date.now(),
     ok: true,
-    message: `${model.provider}/${model.id} → ${thinkingLevel ?? 'no override'}`,
+    message: `${model.provider}/${model.id} requested=${requestedThinking} → ${thinkingLevel ?? 'no override'}`,
   })
 
   // Phase 1 peel: pi packages are externalized (ESM-only) — load via dynamic

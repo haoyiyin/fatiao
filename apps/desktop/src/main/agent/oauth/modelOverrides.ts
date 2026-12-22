@@ -208,11 +208,15 @@ export function sanitizeOAuthModelOverrides(raw: unknown): OAuthModelOverridesMa
 
 // ── merging ──
 
-function customEntryToDef(entry: OAuthCustomModelEntry, defaultApi: OAuthApiType): OAuthModelDef {
+function customEntryToDef(
+  entry: OAuthCustomModelEntry,
+  defaultApi: OAuthApiType,
+  defaultCompat?: Record<string, unknown>,
+): OAuthModelDef {
   const id = entry.id.trim()
   const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : id
   const input = normalizeInputList(entry.input)
-  return {
+  const def: OAuthModelDef = {
     id,
     name,
     api: isApiType(entry.api) ? entry.api : defaultApi,
@@ -221,6 +225,8 @@ function customEntryToDef(entry: OAuthCustomModelEntry, defaultApi: OAuthApiType
     contextWindow: isPositiveInteger(entry.contextWindow) ? entry.contextWindow : DEFAULT_CUSTOM_CONTEXT_WINDOW,
     maxTokens: isPositiveInteger(entry.maxTokens) ? entry.maxTokens : DEFAULT_CUSTOM_MAX_TOKENS,
   }
+  if (defaultCompat !== undefined) def.compat = { ...defaultCompat }
+  return def
 }
 
 function managedItemFromDef(
@@ -259,6 +265,7 @@ export function mergeOAuthProviderModels(
   discovered: readonly OAuthModelDef[],
   overrides: OAuthProviderModelOverrides | undefined,
   defaultApi: OAuthApiType,
+  defaultCompat?: Record<string, unknown>,
 ): MergedOAuthModelsResult {
   const hiddenSet = new Set<string>()
   for (const candidate of overrides?.hiddenModelIds ?? []) {
@@ -287,7 +294,7 @@ export function mergeOAuthProviderModels(
 
     const custom = customById.get(id)
     if (custom) {
-      const def = customEntryToDef(custom, defaultApi)
+      const def = customEntryToDef(custom, defaultApi, defaultCompat)
       effectiveModels.push(def)
       managedItems.push(managedItemFromDef(def, defaultApi, 'custom', false))
       emittedCustom.add(id)
@@ -299,6 +306,9 @@ export function mergeOAuthProviderModels(
       ...model,
       id,
       name: typeof model.name === 'string' && model.name.trim() ? model.name : id,
+      ...(defaultCompat !== undefined
+        ? { compat: { ...defaultCompat, ...(model.compat ?? {}) } }
+        : {}),
     }
     if (!hidden) effectiveModels.push(def)
     managedItems.push(managedItemFromDef(def, defaultApi, 'discovered', hidden))
@@ -306,7 +316,7 @@ export function mergeOAuthProviderModels(
 
   for (const [id, custom] of customById) {
     if (emittedCustom.has(id)) continue
-    const def = customEntryToDef(custom, defaultApi)
+    const def = customEntryToDef(custom, defaultApi, defaultCompat)
     effectiveModels.push(def)
     managedItems.push(managedItemFromDef(def, defaultApi, 'custom', false))
   }

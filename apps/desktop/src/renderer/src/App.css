@@ -2016,12 +2016,41 @@ html[data-platform="darwin"] .ft-sidebar-brand {
    colour, and the same light/dark tokens as the rows under it. */
 .ft-model-picker-search {
   display: flex;
-  flex-direction: row;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 4px;
   flex: 0 0 auto;
   padding: 2px 2px 4px;
   border-bottom: 1px solid var(--ft-border-color);
+}
+.ft-model-picker-search-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-model-picker-provider-select {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  outline: none;
+  cursor: pointer;
+}
+.ft-model-picker-provider-select:hover {
+  color: var(--ft-text);
+}
+.ft-model-picker-provider-select:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
 }
 .ft-model-picker-search-input {
   flex: 1 1 auto;
@@ -2139,50 +2168,52 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-model-picker-badge-free {
   color: var(--ft-ok);
 }
-.ft-model-picker-badge-downgraded {
-  color: var(--ft-warn);
-}
-/* The level slot is pushed to the row's RIGHT edge and never shrinks: the level
-   word is 1–2 glyphs, the model label takes every remaining pixel and ellipsizes. */
-.ft-composer-level-slot {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  margin-inline-start: 8px;
-}
-.ft-thinking-level {
+/* Global #84 thinking selector beside the model picker: flat compact trigger that
+   matches the composer model selector (transparent, no border, 12px label). */
+.ft-thinking-picker {
   position: relative;
   display: inline-flex;
-  align-items: center;
-}
-.ft-thinking-level-btn {
   flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+}
+.ft-thinking-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 11em;
+  min-width: 0;
   margin: 0;
-  padding: 1px 6px;
-  border: 1px solid transparent;
+  padding: 2px 4px;
+  border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--ft-text-secondary);
-  font-size: 11px;
-  line-height: 1.5;
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
   cursor: pointer;
+  text-align: start;
 }
-.ft-thinking-level-btn:hover {
-  border-color: var(--ft-border-color);
+.ft-thinking-picker-trigger:hover {
   color: var(--ft-text);
 }
-.ft-thinking-level-btn:focus-visible {
+.ft-thinking-picker-trigger:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 1px;
 }
-.ft-thinking-level-btn[aria-expanded='true'] {
-  border-color: var(--ft-border-color);
-  color: var(--ft-text);
+.ft-thinking-picker-icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
 }
-.ft-thinking-level-static {
-  padding: 1px 6px;
-  font-size: 11px;
-  color: var(--ft-text-muted);
+.ft-thinking-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 /* The level menu is PORTALED to <body> and placed with inline `position: fixed`
    inline styles computed from the button's rect (see ThinkingLevelPicker), because
@@ -7169,39 +7200,34 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-wrap: wrap;
   gap: 8px;
 }
-.ft-topup-giftcard {
+/* FatiaoAI gift-card redemption modal. Flat surfaces only: no shadow, no literal
+   colour, token radii — the OAuth/quota CSS gate audits this whole block. */
+.ft-giftcard-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: var(--ft-border);
-  border-radius: var(--ft-radius-md);
-  background: var(--ft-bg-surface);
+  gap: 12px;
+  min-width: 0;
+  padding-top: 12px;
 }
-.ft-topup-giftcard-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ft-text-title);
-}
-.ft-topup-giftcard-desc {
+.ft-giftcard-desc {
   font-size: 12px;
   line-height: 1.45;
   color: var(--ft-text-secondary);
 }
-.ft-topup-giftcard-field {
+.ft-giftcard-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-.ft-topup-giftcard-row {
+.ft-giftcard-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.ft-topup-giftcard-input {
+.ft-giftcard-input {
   flex: 1;
   min-width: 0;
   padding: 8px 10px;
@@ -7213,11 +7239,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-family: var(--ft-mono);
   font-size: 12px;
 }
-.ft-topup-giftcard-input:focus-visible {
+.ft-giftcard-input:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 1px;
 }
-.ft-topup-giftcard-status {
+.ft-giftcard-status {
   padding: 8px 10px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-sm);
@@ -7225,13 +7251,35 @@ html[data-platform="darwin"] .ft-bot-rail {
   line-height: 1.45;
   color: var(--ft-text);
 }
-.ft-topup-giftcard-status--succeeded {
+.ft-giftcard-status--succeeded {
   background: var(--ft-ok-bg);
   color: var(--ft-ok);
 }
-.ft-topup-giftcard-status--error {
+.ft-giftcard-status--error {
   background: var(--ft-danger-bg);
   color: var(--ft-danger);
+}
+.ft-oauth-subscribe-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ft-focus);
+  font-size: 11px;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ft-oauth-subscribe-link:hover {
+  color: var(--ft-primary);
+  text-decoration: underline;
+}
+.ft-oauth-subscribe-link:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
 }
 
 /* Steam-owner prompt for the $5 FatiaoAI credit. It is the first child of
@@ -7886,6 +7934,30 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-chatgpt-recheck-btn--prominent {
   font-weight: 600;
 }
+.ft-giftcard-modal .ant-modal-content {
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text);
+  border: var(--ft-border-strong);
+}
+.ft-giftcard-modal .ant-modal-header {
+  background: transparent;
+  border: none;
+  border-bottom: none;
+  box-shadow: none;
+  padding: 0 28px 0 0;
+  margin-bottom: 12px;
+}
+.ft-giftcard-modal .ant-modal-title {
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  color: var(--ft-text-title);
+}
+.ft-giftcard-modal .ant-modal-close {
+  background: transparent;
+  border: none;
+}
 .ft-sharing-modal {
   padding-bottom: 0;
   margin-block: 0;
@@ -7901,6 +7973,23 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-modal .ant-modal-header {
   flex: 0 0 auto;
+  background: transparent;
+  border: none;
+  border-bottom: none;
+  box-shadow: none;
+  padding: 0 28px 0 0;
+  margin-bottom: 12px;
+}
+.ft-sharing-modal .ant-modal-title {
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  color: var(--ft-text-title);
+}
+.ft-sharing-modal .ant-modal-close {
+  background: transparent;
+  border: none;
 }
 .ft-sharing-modal .ant-modal-body {
   flex: 1 1 auto;
@@ -8046,10 +8135,74 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-history-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-surface);
   color: var(--ft-text-secondary);
   font-size: 13px;
+}
+.ft-sharing-history-row-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.ft-sharing-history-amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-sharing-history-status {
+  padding: 1px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-elevated);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ft-sharing-history-status--withdrawing {
+  color: var(--ft-warn);
+  background: var(--ft-warn-bg);
+  border-color: var(--ft-warn);
+}
+.ft-sharing-history-status--completed {
+  color: var(--ft-ok);
+  background: var(--ft-ok-bg);
+  border-color: var(--ft-ok);
+}
+.ft-sharing-history-status--failed {
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-color: var(--ft-danger);
+}
+.ft-sharing-history-time {
+  margin-inline-start: auto;
+  color: var(--ft-text-muted);
+  font-size: 12px;
+}
+.ft-sharing-history-row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-sharing-history-id {
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  color: var(--ft-text);
+  overflow-wrap: anywhere;
+}
+.ft-sharing-history-failure {
+  color: var(--ft-danger-text);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .ft-sharing-pane {
   display: flex;

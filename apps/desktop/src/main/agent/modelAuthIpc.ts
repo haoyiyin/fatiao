@@ -33,11 +33,11 @@ import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
 import { setAuthInteractionWindow, registerAuthPromptAnswerIpc } from './modelAuthInteraction'
 import { registerOAuthIpc } from './oauth/ipc'
 import {
+  DEFAULT_THINKING_LEVEL,
   THINKING_LEVELS,
-  getMainSettings,
-  isThinkingKeySegment,
+  getGlobalThinkingLevel,
+  setGlobalThinkingLevel,
   setMainSettings,
-  setThinkingLevel,
   type ThinkingLevel,
 } from '../settings/store'
 
@@ -95,22 +95,14 @@ const SetDefaultModelSchema = z.object({
 // ── #238 thinking level ──
 
 /**
- * `{ providerId, modelId, level }` — the frozen renderer shape, nothing else.
- *
- * `level` is the PRODUCT rung (`low|medium|high|ultra`) as chosen by the user, not
- * a provider wire value: the wire value depends on the model's own `thinkingLevelMap`
- * and is derived by the core resolver on every apply, so a persisted preference stays
- * meaningful even if a model's capability declaration later changes.
- *
- * The two id fields are validated by `isThinkingKeySegment`, not merely `min(1)`:
- * rejecting `::` inside a segment is what keeps `providerId::modelId` injective (see
- * `settings/store.ts#thinkingLevelKey`). `level` is a strict enum, so an unknown
- * external value is REJECTED rather than coerced to the default — the issue requires
- * invalid external values to be refused.
+ * `{ level }` is the global shape; legacy `{ providerId?, modelId?, level }` is
+ * tolerated during transition (the ids are ignored). `level` is the strict
+ * seven-rung product ladder — `off` and unknown values are REJECTED rather than
+ * coerced to the default.
  */
 const SetThinkingLevelSchema = z.object({
-  providerId: z.string().refine(isThinkingKeySegment, 'providerId must be a non-empty id without "::"'),
-  modelId: z.string().refine(isThinkingKeySegment, 'modelId must be a non-empty id without "::"'),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
   level: z.enum(THINKING_LEVELS),
 })
 
@@ -331,42 +323,40 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   })
 
 
-  // ── #238 thinking level ──
+  // ── #84 global thinking level ──
   //
-  // Frozen renderer shape (issue #238):
-  //   getThinkingLevels(): Promise<Record<string, ThinkingLevel>>
-  //   setThinkingLevel({providerId, modelId, level}): Promise<Result<{key, level}>>
+  //   getThinkingLevel(): Promise<ThinkingLevel> (raw string, fallback 'medium')
+  //   setThinkingLevel({level} | {providerId?, modelId?, level}): Promise<Result<{level}>>
   //
-  // `getThinkingLevels` answers the RAW map (no `{ok,value}` envelope), exactly as
-  // frozen, because a failed read and an empty map must be indistinguishable to the
-  // renderer: both mean "no preference stored", and every absent key reads as
-  // `DEFAULT_THINKING_LEVEL` = `medium` on the way out (`getThinkingLevel`). So the
-  // failure path answers `{}` rather than an error the picker would have to render —
-  // a settings.json hiccup must never break the composer.
+  // `getThinkingLevels` stays registered (temporarily answering `{}`) until the
+  // renderer migrates off the deprecated per-model map in Lane F6.
+  ipcMain.handle('modelAuth:getThinkingLevel', async (e): Promise<ThinkingLevel> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return DEFAULT_THINKING_LEVEL
+    try {
+      return getGlobalThinkingLevel()
+    } catch {
+      return DEFAULT_THINKING_LEVEL
+    }
+  })
+
   ipcMain.handle('modelAuth:getThinkingLevels', async (e): Promise<Record<string, ThinkingLevel>> => {
     if (!isTrustedSenderForEvent(e, getMainWindow)) return {}
     try {
-      return { ...(getMainSettings().thinkingLevels ?? {}) }
+      return {}
     } catch {
       return {}
     }
   })
 
-  // The stored value is the product rung, validated twice on purpose: this schema
-  // rejects the request before it can touch disk, and `store.setThinkingLevel`
-  // re-validates + re-reads the current map so two concurrent writes cannot drop
-  // each other's entries. Success echoes the exact `key` written, so the renderer
-  // never has to re-derive the persistence key format itself.
   ipcMain.handle(
     'modelAuth:setThinkingLevel',
-    async (e, params: unknown): Promise<Result<{
-    key: string; level: ThinkingLevel }>> => {
-    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    async (e, params: unknown): Promise<Result<{ level: ThinkingLevel }>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
       try {
         const parsed = SetThinkingLevelSchema.safeParse(params)
         if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-        const { providerId, modelId, level } = parsed.data
-        return success(setThinkingLevel(providerId, modelId, level))
+        const level = setGlobalThinkingLevel(parsed.data.level)
+        return success({ level })
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }

@@ -820,6 +820,8 @@ export function createOmpPassOAuthAdapter(opts?: OmpPassAdapterOptions): OAuthSu
     quotaSupport: 'hybrid' as const,
     defaultApi: 'openai-completions',
     usageUrl: OMP_PASS_USAGE_URL,
+    // OMP Pass official onboarding & subscription portal
+    subscribeUrl: 'https://pass.omp.sh',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
       const verifier = base64Url(randomBytes(48))

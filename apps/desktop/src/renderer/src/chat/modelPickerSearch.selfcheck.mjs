@@ -30,8 +30,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ADD_MODEL_OPTION_VALUE, withAddModelRow } from './composerModelOptions.ts'
-import { filterModelPickerOptions } from './modelPickerSearch.ts'
+import {
+  ADD_MODEL_OPTION_VALUE,
+  makeOAuthLoginModelValue,
+  withAddModelRow,
+} from './composerModelOptions.ts'
+import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch.ts'
 import { t } from '../i18n/i18n.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -244,6 +248,77 @@ check('the filter never mutates its input',
 check('a row with no label still matches on its value',
   filterModelPickerOptions([{ label: '', value: 'openai::gpt-5' }], 'gpt-5').matchCount === 1)
 
+
+/* ── 1b. provider extraction + provider filter (#86) ───────────────────────── */
+
+const PROVIDER_ROWS = [
+  { label: 'DeepSeek / V4 Pro', value: 'deepseek-oauth::v4-pro' },
+  { label: 'MiniMax · M3', value: 'minimax-oauth::m3' },
+  { label: 'DeepSeek / Flash', value: 'deepseek-oauth::flash' },
+  { label: 'FatiaoAI / GLM-5', value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5') },
+  { label: 'Add custom model', value: ADD_MODEL_OPTION_VALUE },
+]
+const PROVIDERS = extractModelPickerProviders(PROVIDER_ROWS)
+
+check('extractModelPickerProviders derives unique ids in first-seen order, skipping the add row',
+  JSON.stringify(PROVIDERS) === JSON.stringify([
+    { id: 'deepseek-oauth', label: 'DeepSeek' },
+    { id: 'minimax-oauth', label: 'MiniMax' },
+    { id: 'fatiaoai-oauth', label: 'FatiaoAI' },
+  ]))
+check('extractModelPickerProviders parses the OAuth login sentinel provider',
+  PROVIDERS.some((p) => p.id === 'fatiaoai-oauth'))
+check('extractModelPickerProviders honours explicit providerId and providerLabel',
+  JSON.stringify(extractModelPickerProviders([
+    { label: 'Ignored prefix / Model A', value: 'x::a', providerId: 'custom_p', providerLabel: 'My Provider' },
+    { label: 'Model B', value: 'y::b', providerId: 'custom_p' },
+    { label: 'Model C', value: 'z::c', providerId: 'custom_q' },
+  ])) === JSON.stringify([
+    { id: 'custom_p', label: 'My Provider' },
+    { id: 'custom_p', label: 'My Provider' },
+    { id: 'custom_q', label: 'custom_q' },
+  ].filter((p, i, arr) => i === 0 || p.id !== arr[i - 1].id)))
+check('extractModelPickerProviders falls back to providerId when the label has no prefix',
+  JSON.stringify(extractModelPickerProviders([{ label: 'Just a model', value: 'prov::m' }])) ===
+    JSON.stringify([{ id: 'prov', label: 'prov' }]))
+check('extractModelPickerProviders tolerates garbage input',
+  Array.isArray(extractModelPickerProviders(null)) && extractModelPickerProviders(null).length === 0 &&
+    Array.isArray(extractModelPickerProviders([null, {}, { label: '', value: '' }])))
+
+const deepseekOnly = filterModelPickerOptions(PROVIDER_ROWS, '', 'deepseek-oauth')
+check('provider filter alone keeps only that provider models, add row still last',
+  deepseekOnly.matchCount === 2 &&
+    deepseekOnly.hasQuery === true &&
+    deepseekOnly.hasFilter === true &&
+    JSON.stringify(valuesOf(deepseekOnly)) === JSON.stringify(['deepseek-oauth::v4-pro', 'deepseek-oauth::flash', ADD_MODEL_OPTION_VALUE]))
+const providerAndQuery = filterModelPickerOptions(PROVIDER_ROWS, 'flash', 'deepseek-oauth')
+check('provider filter AND text query narrows combined',
+  providerAndQuery.matchCount === 1 &&
+    providerAndQuery.options[0].value === 'deepseek-oauth::flash' &&
+    providerAndQuery.options[1].value === ADD_MODEL_OPTION_VALUE)
+check('provider filter combined with a non-matching query returns zero models but keeps add row',
+  (() => {
+    const r = filterModelPickerOptions(PROVIDER_ROWS, 'glm', 'deepseek-oauth')
+    return r.matchCount === 0 && r.options.length === 1 && r.options[0].value === ADD_MODEL_OPTION_VALUE
+  })())
+check('an empty provider argument is equivalent to all providers',
+  JSON.stringify(filterModelPickerOptions(PROVIDER_ROWS, '', '')) === JSON.stringify(filterModelPickerOptions(PROVIDER_ROWS, '')) &&
+    filterModelPickerOptions(PROVIDER_ROWS, '', '').hasFilter === false)
+check('an unknown provider leaves only the add row',
+  (() => {
+    const r = filterModelPickerOptions(PROVIDER_ROWS, '', 'no-such-provider')
+    return r.matchCount === 0 && r.options.length === 1 && r.options[0].value === ADD_MODEL_OPTION_VALUE
+  })())
+check('provider matching uses explicit providerId when present',
+  (() => {
+    const rows = [
+      { label: 'A', value: 'value-provider::m', providerId: 'explicit-provider' },
+      { label: 'B', value: 'other::m' },
+    ]
+    const r = filterModelPickerOptions(rows, '', 'explicit-provider')
+    return r.matchCount === 1 && r.options[0].providerId === 'explicit-provider'
+  })())
+
 /* ── 2e. the stylesheet keeps the field pinned and the chrome flat ─────────── */
 
 /** Comments out, then the body of the FIRST rule whose selector list starts with `selector`. */
@@ -441,8 +516,8 @@ function emptyStateGuardFailures(text) {
 /** 2d. the rows painted are the FILTERED ones (never the raw prop array). */
 function filteredRowsGuardFailures(text) {
   const failures = []
-  if (!text.includes('filterModelPickerOptions(options, query)')) {
-    failures.push('the picker no longer filters through the pure helper')
+  if (!text.includes('filterModelPickerOptions(options, query, selectedProvider)')) {
+    failures.push('the picker no longer filters through the pure helper with the provider filter')
   }
   if (!text.includes('visibleOptions.map((option, index)')) {
     failures.push('the rows are not painted from the filtered list')
@@ -455,6 +530,42 @@ function filteredRowsGuardFailures(text) {
   }
   if (!text.includes('rowRefs.current.length = visibleOptions.length')) {
     failures.push('stale row refs are left pointing at rows of a previous query')
+  }
+  return failures
+}
+
+
+/** 2e. the #86 provider filter: inside the pinned header, accessible, clears text only. */
+function providerFilterGuardFailures(text) {
+  const failures = []
+  if (!text.includes('data-ft-model-picker-provider-filter="1"')) {
+    failures.push('the provider filter lost its data-ft-model-picker-provider-filter hook')
+  }
+  if (!text.includes('className="ft-model-picker-provider-select"')) {
+    failures.push('the provider filter select is gone')
+  }
+  if (!text.includes("aria-label={t(locale, 'composer.model.providerFilterLabel')}")) {
+    failures.push('the provider filter lost its translated aria-label')
+  }
+  if (!text.includes("t(locale, 'composer.model.allProviders')")) {
+    failures.push('the provider filter lost the All providers option label')
+  }
+  if (!text.includes('extractModelPickerProviders(options)')) {
+    failures.push('the picker no longer extracts providers from the live options')
+  }
+  if (!text.includes("const [selectedProvider, setSelectedProvider] = useState('')")) {
+    failures.push('the selected provider state is gone')
+  }
+  if (!text.includes('providers.some((p) => p.id === selectedProvider)')) {
+    failures.push('a vanished provider is no longer reset automatically')
+  }
+  const button = searchButtonText(text)
+  if (button.includes('setSelectedProvider')) {
+    failures.push('the search clear button clears the provider filter too (must keep it)')
+  }
+  const bar = searchBarText(text)
+  if (!bar.includes('data-ft-model-picker-provider-filter="1"')) {
+    failures.push('the provider filter is not inside the pinned search header')
   }
   return failures
 }
@@ -549,6 +660,7 @@ const PICKER_GUARDS = [
   ['the trailing slot is stateful (search → clear)', picker, searchButtonGuardFailures],
   ['the empty state only paints beside the add-model row', picker, emptyStateGuardFailures],
   ['the rows painted are the filtered ones', picker, filteredRowsGuardFailures],
+  ['the provider filter is wired in the pinned header', picker, providerFilterGuardFailures],
   ['the field owns ↑/↓/Enter/Escape/Tab', picker, searchKeysGuardFailures],
   ['focus stays in the field while the highlight moves', picker, focusDisciplineGuardFailures],
   ['the popup keeps its side while filtering', picker, stablePlacementGuardFailures],
@@ -593,6 +705,20 @@ check('both dicts declare each key exactly once (union + zh + en = 3 mentions)',
 check('the clear button reuses an existing translated key',
   t('zh', CLEAR_KEY) !== CLEAR_KEY && t('en', CLEAR_KEY) !== CLEAR_KEY)
 
+const PROVIDER_FILTER_KEY = 'composer.model.providerFilterLabel'
+const ALL_PROVIDERS_KEY = 'composer.model.allProviders'
+check('provider filter keys are declared in the MessageKey union',
+  i18nSrc.includes(`| '${PROVIDER_FILTER_KEY}'`) && i18nSrc.includes(`| '${ALL_PROVIDERS_KEY}'`))
+check('zh/en carry the provider filter copy',
+  t('zh', PROVIDER_FILTER_KEY) === '按提供商筛选' &&
+    t('en', PROVIDER_FILTER_KEY) === 'Filter by provider' &&
+    t('zh', ALL_PROVIDERS_KEY) === '全部提供商' &&
+    t('en', ALL_PROVIDERS_KEY) === 'All providers')
+check('both dicts declare the provider filter keys exactly once (union + zh + en = 3 mentions)',
+  countOf(i18nSrc, `'${PROVIDER_FILTER_KEY}'`) === 3 && countOf(i18nSrc, `'${ALL_PROVIDERS_KEY}'`) === 3)
+check('composer.model.badge.downgraded is removed from i18n and packs',
+  !i18nSrc.includes('composer.model.badge.downgraded'))
+
 /** The exact translation each shipped pack must carry (no English placeholders). */
 const PACK_COPY = {
   ar: ['البحث عن نموذج…', 'لا توجد نماذج مطابقة'],
@@ -616,6 +742,15 @@ for (const [code, [searchCopy, noMatchCopy]] of Object.entries(PACK_COPY)) {
     dict?.[NO_MATCH_KEY] === noMatchCopy)
   check(`locale-${code}: the copy is not the English fallback`,
     dict?.[SEARCH_KEY] !== 'Search models…' || code === 'en')
+  check(`locale-${code}: carries both provider-filter keys`,
+    typeof dict?.[PROVIDER_FILTER_KEY] === 'string' && dict[PROVIDER_FILTER_KEY].length > 0 &&
+      typeof dict?.[ALL_PROVIDERS_KEY] === 'string' && dict[ALL_PROVIDERS_KEY].length > 0)
+  check(`locale-${code}: drops the removed downgraded badge key`,
+    !('composer.model.badge.downgraded' in dict))
+  check(`locale-${code}: carries all seven global thinking level keys`,
+    ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].every(
+      (lvl) => typeof dict?.[`composer.thinking.level.${lvl}`] === 'string' && dict[`composer.thinking.level.${lvl}`].length > 0,
+    ))
 }
 
 /* ── 5. negative controls ──────────────────────────────────────────────────── */
@@ -672,8 +807,8 @@ expectRed(
 expectRed(
   'clearing drops the caret (one more click to keep typing)',
   picker,
-  "                    if (query.length > 0) setQuery('')\n                    searchInputRef.current?.focus()",
-  "                    if (query.length > 0) setQuery('')",
+  "                      if (query.length > 0) setQuery('')\n                      searchInputRef.current?.focus()",
+  "                      if (query.length > 0) setQuery('')",
   searchButtonGuardFailures,
 )
 expectRed(
@@ -808,6 +943,36 @@ expectRed(
   '.ft-model-picker-empty {\n  padding: 10px 8px;',
   '.ft-model-picker-empty {\n  box-shadow: 0 1px 2px var(--ft-shadow-sm);\n  padding: 10px 8px;',
   pinnedSearchCssFailures,
+)
+
+
+expectRed(
+  'the provider filter select is removed',
+  picker,
+  'data-ft-model-picker-provider-filter="1"',
+  'data-ft-model-picker-provider-filter="0"',
+  providerFilterGuardFailures,
+)
+expectRed(
+  'the provider filter stops extracting live providers',
+  picker,
+  'extractModelPickerProviders(options)',
+  '[]',
+  providerFilterGuardFailures,
+)
+expectRed(
+  'the provider filter loses its translated aria-label',
+  picker,
+  "aria-label={t(locale, 'composer.model.providerFilterLabel')}",
+  'aria-label="Provider"',
+  providerFilterGuardFailures,
+)
+expectRed(
+  'the search clear button clears the provider filter too',
+  picker,
+  "                      if (query.length > 0) setQuery('')\n                      searchInputRef.current?.focus()",
+  "                      if (query.length > 0) setQuery('')\n                      setSelectedProvider('')\n                      searchInputRef.current?.focus()",
+  providerFilterGuardFailures,
 )
 
 console.log(`\nmodelPickerSearch selfcheck: ${passed} passed, ${failed} failed`)

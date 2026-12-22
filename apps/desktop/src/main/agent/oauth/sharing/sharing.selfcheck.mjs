@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
-import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
+import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
@@ -437,15 +437,37 @@ try {
     if (providerId === 'google-antigravity-acp') {
       eq(limits.maxConcurrency, 5, 'google-antigravity-acp default maxConcurrency is 5')
       eq(limits.maxRpm, 30, 'google-antigravity-acp default maxRpm is 30')
+    } else if (providerId === 'deepseek-oauth') {
+      eq(limits.maxConcurrency, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, 'deepseek-oauth default maxConcurrency is 500')
+      eq(limits.maxRpm, DEEPSEEK_DEFAULT_MAX_RPM, 'deepseek-oauth default maxRpm is 2000')
     } else {
       eq(limits.maxConcurrency, DEFAULT_PROVIDER_MAX_CONCURRENCY, `${providerId} default maxConcurrency is 3`)
       eq(limits.maxRpm, DEFAULT_PROVIDER_MAX_RPM, `${providerId} default maxRpm is 20`)
     }
   }
+  deep(providerLimitBounds('deepseek-oauth'), {
+    minConcurrency: 1,
+    maxConcurrency: DEEPSEEK_MAX_PROVIDER_CONCURRENCY,
+    minRpm: 1,
+    maxRpm: DEEPSEEK_MAX_PROVIDER_RPM,
+  }, 'deepseek-oauth bounds are 1..500 / 1..2000')
+  deep(providerLimitBounds('chatgpt-api'), {
+    minConcurrency: 1,
+    maxConcurrency: MAX_PROVIDER_MAX_CONCURRENCY,
+    minRpm: 1,
+    maxRpm: MAX_PROVIDER_MAX_RPM,
+  }, 'non-deepseek bounds stay 1..16 / 1..120')
   ok(st0.providers.every((p) => {
-    if (p.providerId === 'google-antigravity-acp') return p.maxConcurrency === 5 && p.maxRpm === 30
-    return p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM
-  }), 'status exposes per-provider default limits')
+    if (p.providerId === 'google-antigravity-acp') {
+      return p.maxConcurrency === 5 && p.maxRpm === 30 && p.maxConcurrencyLimit === 16 && p.maxRpmLimit === 120
+    }
+    if (p.providerId === 'deepseek-oauth') {
+      return p.maxConcurrency === DEEPSEEK_DEFAULT_MAX_CONCURRENCY && p.maxRpm === DEEPSEEK_DEFAULT_MAX_RPM &&
+        p.maxConcurrencyLimit === DEEPSEEK_MAX_PROVIDER_CONCURRENCY && p.maxRpmLimit === DEEPSEEK_MAX_PROVIDER_RPM
+    }
+    return p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM &&
+      p.maxConcurrencyLimit === MAX_PROVIDER_MAX_CONCURRENCY && p.maxRpmLimit === MAX_PROVIDER_MAX_RPM
+  }), 'status exposes per-provider defaults and exact limit caps')
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
 
   const st1 = await mgr.setEnabled(true)
@@ -462,24 +484,43 @@ try {
   deep(Object.keys(sonnetModel).sort(), ['maxConcurrency', 'modelId', 'supportsStreaming', 'supportsTools', 'vendors'])
   deep(sonnetModel.vendors, ['openai', 'anthropic'])
   eq(sonnetModel.supportsStreaming, true); eq(sonnetModel.supportsTools, true)
-  eq(sonnetModel.maxConcurrency, 3) // default per-provider maxConcurrency
+  eq(sonnetModel.maxConcurrency, DEEPSEEK_DEFAULT_MAX_CONCURRENCY) // deepseek-oauth default maxConcurrency (500, not clamped to 32)
   const m1Model = syncBody.models.find((m) => m.modelId === 'model-m1')
   ok(m1Model, 'deduped model-m1 included')
   eq(m1Model.maxConcurrency, 8) // chatgpt-api default 3 + google-antigravity-acp default 5
-  eq(mgr.getProviderLimits('deepseek-oauth').maxConcurrency, 3)
-  eq(mgr.getProviderLimits('deepseek-oauth').maxRpm, 20)
+  eq(mgr.getProviderLimits('deepseek-oauth').maxConcurrency, DEEPSEEK_DEFAULT_MAX_CONCURRENCY)
+  eq(mgr.getProviderLimits('deepseek-oauth').maxRpm, DEEPSEEK_DEFAULT_MAX_RPM)
   const stLimits = await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 4, maxRpm: 10 })
   eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxConcurrency, 4)
   eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxRpm, 10)
+  eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxConcurrencyLimit, DEEPSEEK_MAX_PROVIDER_CONCURRENCY)
+  eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxRpmLimit, DEEPSEEK_MAX_PROVIDER_RPM)
   eq(settings.providerLimits['deepseek-oauth'].maxConcurrency, 4)
   eq(settings.providerLimits['deepseek-oauth'].maxRpm, 10)
   const limitsSync = syncBodies[syncBodies.length - 1]
   eq(limitsSync.models.find((m) => m.modelId === 'claude-sonnet-4.6').maxConcurrency, 4)
-  for (const [mc, rpm] of [[0, 20], [17, 20], [3, 0], [3, 121]]) {
+  for (const [mc, rpm] of [[0, 20], [501, 20], [3, 0], [3, 2001]]) {
     let rejected = false
     try { await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: mc, maxRpm: rpm }) } catch { rejected = true }
-    ok(rejected, `limits rejected ${mc}/${rpm}`)
+    ok(rejected, `deepseek limits rejected ${mc}/${rpm}`)
   }
+  {
+    let rejected = false
+    try { await mgr.setProviderLimits('chatgpt-api', { maxConcurrency: 17, maxRpm: 20 }) } catch { rejected = true }
+    ok(rejected, 'non-deepseek provider rejects maxConcurrency 17')
+    rejected = false
+    try { await mgr.setProviderLimits('chatgpt-api', { maxConcurrency: 16, maxRpm: 121 }) } catch { rejected = true }
+    ok(rejected, 'non-deepseek provider rejects maxRpm 121')
+  }
+  const stDeepMax = await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 500, maxRpm: 2000 })
+  eq(stDeepMax.providers.find((p) => p.providerId === 'deepseek-oauth').maxConcurrency, 500)
+  eq(stDeepMax.providers.find((p) => p.providerId === 'deepseek-oauth').maxRpm, 2000)
+  eq(stDeepMax.providers.find((p) => p.providerId === 'deepseek-oauth').maxConcurrencyLimit, 500)
+  eq(stDeepMax.providers.find((p) => p.providerId === 'deepseek-oauth').maxRpmLimit, 2000)
+  eq(settings.providerLimits['deepseek-oauth'].maxConcurrency, 500)
+  eq(settings.providerLimits['deepseek-oauth'].maxRpm, 2000)
+  const deepMaxSync = syncBodies[syncBodies.length - 1]
+  eq(deepMaxSync.models.find((m) => m.modelId === 'claude-sonnet-4.6').maxConcurrency, 500, 'sync advertises DeepSeek 500 concurrency')
   {
     let rejected = false
     try { await mgr.setProviderLimits('fatiaoai-oauth', { maxConcurrency: 3, maxRpm: 20 }) } catch { rejected = true }
@@ -526,13 +567,15 @@ try {
   await waitFor(() => received.some((m) => m.type === 'provider.response'))
   const resp = received.find((m) => m.type === 'provider.response')
   eq(resp.usage.input_tokens, 3); eq(resp.body.choices[0].message.content, 'hello')
-  deep(Object.keys(resp).sort(), ['body', 'request_id', 'type', 'usage'])
+  eq(resp.adapter_id, 'deepseek-oauth')
+  deep(Object.keys(resp).sort(), ['adapter_id', 'body', 'request_id', 'type', 'usage'])
 
   // top-level stream:true + body omitting stream => streaming chunk + done frames
   await waitFor(() => received.some((m) => m.type === 'provider.done' && m.request_id === 'req-stream'))
   ok(received.some((m) => m.type === 'provider.chunk' && m.request_id === 'req-stream' && typeof m.data === 'string'), 'stream chunk emitted')
   const streamDone = received.find((m) => m.type === 'provider.done' && m.request_id === 'req-stream')
-  deep(Object.keys(streamDone).sort(), ['request_id', 'type', 'usage'])
+  eq(streamDone.adapter_id, 'deepseek-oauth')
+  deep(Object.keys(streamDone).sort(), ['adapter_id', 'request_id', 'type', 'usage'])
   ok(!received.some((m) => m.type === 'provider.response' && m.request_id === 'req-stream'), 'no response frame for stream')
   ok(streamCallCount >= 1, 'upstream called with stream')
 
@@ -815,7 +858,12 @@ try {
           enabled: 'not-a-bool',
           pausedProviders: 'bad',
           maxConcurrencyPerProvider: 999,
-          providerLimits: { 'deepseek-oauth': { maxConcurrency: 999, maxRpm: -5 }, broken: 7 },
+          providerLimits: {
+            'deepseek-oauth': { maxConcurrency: 999, maxRpm: 9999 },
+            'chatgpt-api': { maxConcurrency: 999, maxRpm: 999 },
+            'google-antigravity-acp': { maxConcurrency: -5, maxRpm: -5 },
+            broken: 7,
+          },
           chatgptDowngrade: { downgraded: 'nope' },
         },
       }))
@@ -827,8 +875,12 @@ try {
       eq(sanitized.enabled, false)
       deep(sanitized.pausedProviders, {})
       eq(sanitized.maxConcurrencyPerProvider, 16)
-      eq(sanitized.providerLimits['deepseek-oauth'].maxConcurrency, 16)
-      eq(sanitized.providerLimits['deepseek-oauth'].maxRpm, 1)
+      eq(sanitized.providerLimits['deepseek-oauth'].maxConcurrency, 500)
+      eq(sanitized.providerLimits['deepseek-oauth'].maxRpm, 2000)
+      eq(sanitized.providerLimits['chatgpt-api'].maxConcurrency, 16)
+      eq(sanitized.providerLimits['chatgpt-api'].maxRpm, 120)
+      eq(sanitized.providerLimits['google-antigravity-acp'].maxConcurrency, 1)
+      eq(sanitized.providerLimits['google-antigravity-acp'].maxRpm, 1)
       eq(sanitized.providerLimits.broken, undefined)
       eq(sanitized.chatgptDowngrade, undefined)
     } finally {

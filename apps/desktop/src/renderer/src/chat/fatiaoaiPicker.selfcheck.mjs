@@ -557,21 +557,17 @@ function hookGuardFailures(src) {
   if (!src.includes('const downgradedProviders = new Set<string>(')) {
     failures.push('hook no longer builds the downgraded provider set')
   }
-  if (!src.includes('const isDowngraded = downgradedProviders.has(m.providerId)')) {
-    failures.push('runnable model rows no longer detect downgraded providers')
+  if (!src.includes('if (downgradedProviders.has(m.providerId)) continue')) {
+    failures.push('downgraded provider rows are not skipped')
   }
-  if (!src.includes('formatDowngradedBadge(resolvedLocale)')) {
-    failures.push('downgraded model rows are not tagged with formatDowngradedBadge')
+  if (src.includes('formatDowngradedBadge')) {
+    failures.push('hook still references the removed formatDowngradedBadge helper')
   }
-  if (!src.includes('...(isDowngraded ? { downgraded: true } : {})')) {
-    failures.push('downgraded model rows lost their downgraded flag')
+  if (src.includes('downgraded: true')) {
+    failures.push('hook still emits a downgraded flag on model options')
   }
-  if (src.includes('if (isDowngraded) continue')) {
-    failures.push('downgraded provider rows must stay in opts')
-  }
-  if (!src.includes('if (o.downgraded === true) {') ||
-      !src.includes('formatDowngradedBadge(locale ?? getCurrentLocale())')) {
-    failures.push('withLocalizedBadge no longer re-localizes downgraded badges')
+  if (src.includes('o.downgraded === true')) {
+    failures.push('withLocalizedBadge still handles the removed downgraded flag')
   }
   return failures
 }
@@ -581,10 +577,10 @@ function composerGuardFailures(src, mount) {
   if (!/const \{ options, loginPromptOptions(?:, loading: modelsLoading)?(?:, refreshFatiaoAi)? \} = useChatModelOptions\(\)/.test(src)) {
     failures.push('composer does not read loginPromptOptions + refreshFatiaoAi from useChatModelOptions')
   }
-  if (!src.includes('...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),')) {
-    failures.push('composer drops the badge from runnable model rows')
+  if (!src.includes('label: o.label,') || !src.includes('value: o.value,') || !src.includes('badge: o.badge,') || !src.includes('providerId: o.providerId,')) {
+    failures.push('composer drops badge/providerId from model rows')
   }
-  if (!src.includes('...loginPromptOptions.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),')) {
+  if (!src.includes('...loginPromptOptions.map((o) => ({')) {
     failures.push('composer does not pass loginPromptOptions into ModelPicker')
   }
   if (!/import \{[^}]*openSettingsModelForOAuthLogin[^}]*\} from '\.\.\/layout\/settingsNav'/.test(src)) {
@@ -609,20 +605,18 @@ function composerGuardFailures(src, mount) {
   if (loginGuard !== -1 && anchor !== -1 && !(loginGuard < anchor)) {
     failures.push(`login guard is not before ${anchorText}`)
   }
-  if (!src.includes('if (isOAuthLoginModelValue(modelValue)) return null')) {
-    failures.push('composer no longer suppresses the thinking-level control for login rows')
+  if (src.includes('<ThinkingLevelRowControl') || src.includes('renderRowTrailing')) {
+    failures.push('composer still wires the superseded per-row thinking control')
   }
-  const suppressAt = src.indexOf('if (isOAuthLoginModelValue(modelValue)) return null')
-  const controlAt = src.indexOf('<ThinkingLevelRowControl')
-  if (!(suppressAt !== -1 && controlAt !== -1 && suppressAt < controlAt)) {
-    failures.push('login rows can still mount ThinkingLevelRowControl')
+  if (!src.includes('<ThinkingLevelPicker locale={locale} />')) {
+    failures.push('composer does not mount the global ThinkingLevelPicker')
   }
   return failures
 }
 
 function pickerGuardFailures(src) {
   const failures = []
-  if (!/badge\?: \{ text: string; tone: 'discount' \| 'free' \| 'downgraded' \}/.test(src)) {
+  if (!/badge\?: \{ text: string; tone: 'discount' \| 'free' \}/.test(src)) {
     failures.push('ModelPickerOption lost its badge shape')
   }
   const labelToken = '<span className="ft-composer-option-label">{option.label}</span>'
@@ -704,9 +698,8 @@ function cssGuardFailures(cssText) {
   if (free === null || !/color:\s*var\(--ft-ok\)/.test(free)) {
     failures.push('.ft-model-picker-badge-free must use var(--ft-ok)')
   }
-  const downgraded = cssRuleBody(cssText, '.ft-model-picker-badge-downgraded {')
-  if (downgraded === null || !/color:\s*var\(--ft-warn\)/.test(downgraded)) {
-    failures.push('.ft-model-picker-badge-downgraded must use var(--ft-warn)')
+  if (cssText.includes('.ft-model-picker-badge-downgraded')) {
+    failures.push('.ft-model-picker-badge-downgraded should be gone (downgraded rows are hidden)')
   }
   return failures
 }
@@ -874,18 +867,17 @@ check(
 )
 
 check(
-  'red: hook stops marking downgraded provider rows',
+  'red: hook stops skipping downgraded provider rows',
   hookGuardFailures(
-    mutate(hookSrc, '...(isDowngraded ? { downgraded: true } : {})', ''),
+    mutate(hookSrc, 'if (downgradedProviders.has(m.providerId)) continue', 'void 0'),
   ).length > 0,
 )
 check(
-  'red: App.css downgraded colour swapped to danger',
+  'red: App.css downgraded badge rule creeps back',
   cssGuardFailures(
-    mutate(
-      cssSrc,
-      '.ft-model-picker-badge-downgraded {\n  color: var(--ft-warn);\n}',
-      '.ft-model-picker-badge-downgraded {\n  color: var(--ft-danger);\n}',
+    cssSrc.replace(
+      '.ft-model-picker-badge-free {\n  color: var(--ft-ok);\n}',
+      '.ft-model-picker-badge-free {\n  color: var(--ft-ok);\n}\n.ft-model-picker-badge-downgraded {\n  color: var(--ft-warn);\n}',
     ),
   ).length > 0,
 )

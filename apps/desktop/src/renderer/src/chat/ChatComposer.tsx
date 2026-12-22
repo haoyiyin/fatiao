@@ -59,10 +59,9 @@ import {
   withAddModelRow,
   isAddModelValue,
   parseOAuthLoginModelProvider,
-  isOAuthLoginModelValue,
 } from './composerModelOptions'
 import { ModelPicker } from './ModelPicker'
-import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
+import { ThinkingLevelPicker } from './ThinkingLevelPicker'
 import {
   uploadErrorText,
   localizeUploadWarnings,
@@ -1276,31 +1275,27 @@ export default function ChatComposer({
           ) : (
             <ModelPicker
               className="ft-composer-model"
+              locale={locale}
               value={displayModelValue}
               onChange={handleModelChange}
               onOpen={refreshFatiaoAi}
               options={withAddModelRow(
                 [
-                  ...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
-                  ...loginPromptOptions.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                  ...options.map((o) => ({
+                    label: o.label,
+                    value: o.value,
+                    badge: o.badge,
+                    providerId: o.providerId,
+                  })),
+                  ...loginPromptOptions.map((o) => ({
+                    label: o.label,
+                    value: o.value,
+                    badge: o.badge,
+                    providerId: o.providerId,
+                  })),
                 ],
                 t(locale, 'composer.model.addCustom'),
               )}
-              // Every row is one line: a leading 16px glyph (brain for a model, plus
-              // for the add-model action) then the label. The model's thinking-level
-              // control rides the row's trailing slot (#238) — it shows the current
-              // 低/中/高/极致 and opens only that model's level menu, never selecting
-              // the model and never closing this dropdown.
-              renderRowTrailing={(modelValue) => {
-                if (isOAuthLoginModelValue(modelValue)) return null
-                return (
-                  <ThinkingLevelRowControl
-                    modelValue={modelValue}
-                    locale={locale}
-                    modelLabel={options.find((o) => o.value === modelValue)?.label}
-                  />
-                )
-              }}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')
@@ -1315,6 +1310,7 @@ export default function ChatComposer({
               clearSearchLabel={t(locale, 'common.close')}
             />
           )}
+          <ThinkingLevelPicker locale={locale} />
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
             <HostSlotOutlet name="conversation.input.right" />
           </div>

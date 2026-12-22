@@ -37,6 +37,8 @@ import {
   resolveFatiaoAiOrigin,
   DEFAULT_FATIAOAI_ORIGIN,
   FATIAOAI_ORIGIN_ENV,
+  FATIAOAI_FALLBACK_MODELS,
+  FATIAOAI_THINKING_LEVEL_MAP,
   FATIAOAI_FALLBACK_CATALOG_ITEMS,
   clearFatiaoAiPublicCatalogCache,
   extractFatiaoAiCatalogDiscount,
@@ -616,6 +618,8 @@ try {
       maxTokens: 16384,
     })
     assert.equal(models[1].reasoning, true, 'sonnet id matches reasoning heuristic')
+    assert.deepEqual(models[1].thinkingLevelMap, { ...FATIAOAI_THINKING_LEVEL_MAP }, 'reasoning catalog model carries full 6-level map')
+    assert.equal(models[0].thinkingLevelMap, undefined, 'non-reasoning catalog model has no thinkingLevelMap')
     assert.equal(models[1].name, 'Claude Sonnet 4.5')
     assert.equal(models[1].contextWindow, 128000)
     assert.equal(models[1].maxTokens, 8192)
@@ -669,6 +673,14 @@ try {
     )
     assert.equal(isFallbackModelList(emptyModels), true, 'empty-catalog fallback must be marked')
     assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
+    assert.ok(
+      emptyModels.every((m) => m.reasoning === true && JSON.stringify(m.thinkingLevelMap) === JSON.stringify(FATIAOAI_THINKING_LEVEL_MAP)),
+      'every fallback reasoning model carries the full thinkingLevelMap',
+    )
+    assert.ok(
+      FATIAOAI_FALLBACK_MODELS.every((m) => m.reasoning !== true || JSON.stringify(m.thinkingLevelMap) === JSON.stringify(FATIAOAI_THINKING_LEVEL_MAP)),
+      'exported fallback definitions all carry the full thinkingLevelMap',
+    )
 
     const offlineAdapter = createFatiaoAiOAuthAdapter({
       origin: 'http://127.0.0.1:9',
@@ -724,6 +736,13 @@ try {
     assert.equal(byId['kimi-k3.1-pro'].reasoning, true, 'kimi-k3 heuristic')
     assert.equal(byId['plain-chat'].reasoning, false, 'plain-chat is not reasoning')
     assert.equal(byId['gpt-4o-mini'].reasoning, false, 'gpt-4o-mini is not reasoning')
+    for (const id of ['gpt-6-sol-explicit', 'plain-explicit', 'gpt-6-heuristic', 'gemini-helium', 'claude-fable-5-2', 'claude-haiku-4-5', 'deepseek-v4-pro', 'kimi-k3.1-pro']) {
+      if (byId[id]?.reasoning) {
+        assert.deepEqual(byId[id].thinkingLevelMap, { ...FATIAOAI_THINKING_LEVEL_MAP }, `${id} reasoning model carries full thinkingLevelMap`)
+      }
+    }
+    assert.equal(byId['gpt-6-sol'].thinkingLevelMap, undefined, 'explicit reasoning:false carries no map')
+    assert.equal(byId['plain-chat'].thinkingLevelMap, undefined, 'non-reasoning carries no map')
     assert.equal(isFallbackModelList(models), false, 'live expanded-heuristic results must not be marked fallback')
   })
 
@@ -1188,9 +1207,22 @@ try {
   await test('toFatiaoAiOAuthModels preserves id/name/reasoning/input/contextWindow/maxTokens and defaults', () => {
     const input = [{ id: 'a', name: 'A', reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 }, { id: 'b', name: 'B' }]
     const models = toFatiaoAiOAuthModels(input)
-    assert.deepEqual(models[0], { id: 'a', name: 'A', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 })
+    assert.deepEqual(models[0], { id: 'a', name: 'A', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 })
     assert.deepEqual(models[1], { id: 'b', name: 'B', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 8192 })
     assert.notEqual(models[0].input, input[0].input, 'input must be copied')
+    assert.notEqual(models[0].thinkingLevelMap, FATIAOAI_THINKING_LEVEL_MAP, 'thinkingLevelMap must be copied')
+  })
+
+  await test('FATIAOAI_THINKING_LEVEL_MAP covers all six positive pi levels including xhigh/max', () => {
+    assert.deepEqual(FATIAOAI_THINKING_LEVEL_MAP, {
+      minimal: 'minimal',
+      low: 'low',
+      medium: 'medium',
+      high: 'high',
+      xhigh: 'xhigh',
+      max: 'max',
+    })
+    assert.ok(Object.isFrozen(FATIAOAI_THINKING_LEVEL_MAP))
   })
 
   await test('public catalog IPC + preload wiring is registered with sender check', () => {

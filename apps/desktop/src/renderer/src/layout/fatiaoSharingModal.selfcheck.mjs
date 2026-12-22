@@ -183,14 +183,19 @@ const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
 const { isSharingEligibleProvider } = await import('./quotaRingModel.ts')
 const {
   FatiaoSharingModal,
+  classifyPayoutStatus,
   formatHistoryTimestamp,
+  formatPayoutFailureNotice,
+  formatPayoutStatus,
   formatUsdFromUnits,
   isValidBscAddress,
+  isValidPayoutTxHash,
   normalizeChatgptDowngrade,
   normalizeSharingSnapshot,
   parseUsdToUnits,
   sharingMasterState,
   sharingProviderState,
+  truncateHexId,
   unitsToInputUsd,
 } = await import('./FatiaoSharingModal.tsx')
 const Runtime = globalThis.__ftReactRuntime
@@ -337,10 +342,19 @@ try {
   check('min payout hint shows $5.00', texts(tree).join(' ').includes('$5.00'))
   check('bsc enabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.bscEnabledHint')))
   check('payout submit disabled before valid input', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
-  check('payout history lists existing payouts', byProp(tree, 'data-ft-sharing-payout-history', '1').length === 1 && texts(tree).join(' ').includes('pay-1') === false && texts(tree).join(' ').includes('0x1111'))
-  check('payout history shows netUsd with grossUsd fallback and failureReason',
-    texts(tree).join(' ').includes('$5.82') && texts(tree).join(' ').includes('$1.00') && texts(tree).join(' ').includes('gas too low'),
-    texts(tree).join(' '))
+  const basePayoutText = texts(tree).join(' ')
+  check('payout history lists existing payouts with truncated address (no full hex inline)',
+    byProp(tree, 'data-ft-sharing-payout-history', '1').length === 1 &&
+      !basePayoutText.includes('pay-1') &&
+      !basePayoutText.includes('0x1111111111111111111111111111111111111111') &&
+      basePayoutText.includes('0x1111…1111'),
+    basePayoutText)
+  check('payout history shows netUsd with grossUsd fallback and calm failure notice (no raw reason)',
+    basePayoutText.includes('$5.82') &&
+      basePayoutText.includes('$1.00') &&
+      basePayoutText.includes(t('en', 'oauth.sharing.payoutFailureNotice')) &&
+      !basePayoutText.includes('gas too low'),
+    basePayoutText)
   // invalid address
   byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '0xzz' } })
   tree = render()
@@ -518,10 +532,15 @@ try {
       { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'on', paused: false },
     ],
   }))
-  check('normalizeSharingSnapshot defaults other providers maxConcurrency=3 and maxRpm=20 when absent',
-    nonAntigravityDefaults?.providers.every((p) => p.maxConcurrency === 3 && p.maxRpm === 20) === true
+  check('normalizeSharingSnapshot defaults deepseek-oauth to 500/2000 and other providers to 3/20 when absent (#90)',
+    nonAntigravityDefaults?.providers[0]?.providerId === 'deepseek-oauth'
+      && nonAntigravityDefaults?.providers[0]?.maxConcurrency === 500
+      && nonAntigravityDefaults?.providers[0]?.maxRpm === 2000
+      && nonAntigravityDefaults?.providers[0]?.maxConcurrencyLimit === 500
+      && nonAntigravityDefaults?.providers[0]?.maxRpmLimit === 2000
+      && nonAntigravityDefaults?.providers.slice(1).every((p) => p.maxConcurrency === 3 && p.maxRpm === 20 && p.maxConcurrencyLimit === 16 && p.maxRpmLimit === 120) === true
       && nonAntigravityDefaults?.providers.map((p) => p.providerId).join(',') === 'deepseek-oauth,omp-pass,chatgpt-api',
-    JSON.stringify(nonAntigravityDefaults?.providers.map((p) => ({ providerId: p.providerId, maxConcurrency: p.maxConcurrency, maxRpm: p.maxRpm }))))
+    JSON.stringify(nonAntigravityDefaults?.providers.map((p) => ({ providerId: p.providerId, maxConcurrency: p.maxConcurrency, maxRpm: p.maxRpm, maxConcurrencyLimit: p.maxConcurrencyLimit, maxRpmLimit: p.maxRpmLimit }))))
 
   const providerDowngrade = {
     downgraded: true,
@@ -1006,6 +1025,197 @@ try {
     /\.ft-sharing-giftcard-status--voided\s*\{[^}]*background\s*:\s*var\(--ft-danger-bg\)\s*;[^}]*color\s*:\s*var\(--ft-danger-text\)\s*;/.test(giftCss) &&
       /\.ft-sharing-modal button:focus-visible\s*\{[^}]*outline\s*:\s*2px solid var\(--ft-focus\)\s*;/.test(giftCss),
     'danger/focus token declarations missing')
+
+  // ── #92 / #93 — readable payout history + modal title box removal ─────────
+  console.log('\n[16] #92 readable payout history, calm status, operator failure suppression')
+  const expectClass = (status, expected) => classifyPayoutStatus(status) === expected
+  check('classifyPayoutStatus maps in-progress/unknown states to withdrawing',
+    ['queued', 'waiting_refill', 'guardrail_paused', 'sending', 'processing', 'pending', 'some_new_state', ''].every((x) => expectClass(x, 'withdrawing')),
+    ['queued', 'waiting_refill', 'guardrail_paused', 'sending', 'processing', 'pending', 'some_new_state'].map((x) => `${x}=${classifyPayoutStatus(x)}`).join(','))
+  check('classifyPayoutStatus maps completed states to completed',
+    ['confirmed', 'completed', 'succeeded', 'paid', 'CONFIRMED'].every((x) => expectClass(x, 'completed')))
+  check('classifyPayoutStatus maps failed states to failed',
+    ['failed', 'rejected', 'cancelled', 'FAILED'].every((x) => expectClass(x, 'failed')))
+  const rawStatuses = ['queued', 'waiting_refill', 'guardrail_paused', 'sending', 'processing', 'pending', 'confirmed', 'completed', 'succeeded', 'paid', 'failed', 'rejected', 'cancelled']
+  check('formatPayoutStatus zh maps calm labels exactly',
+    formatPayoutStatus('queued', 'zh') === '提现中' &&
+      formatPayoutStatus('waiting_refill', 'zh') === '提现中' &&
+      formatPayoutStatus('guardrail_paused', 'zh') === '提现中' &&
+      formatPayoutStatus('sending', 'zh') === '提现中' &&
+      formatPayoutStatus('confirmed', 'zh') === '已到账' &&
+      formatPayoutStatus('completed', 'zh') === '已到账' &&
+      formatPayoutStatus('failed', 'zh') === '提现失败',
+    ['queued', 'confirmed', 'failed'].map((x) => formatPayoutStatus(x, 'zh')).join('|'))
+  check('formatPayoutStatus en maps calm labels exactly',
+    formatPayoutStatus('queued', 'en') === 'Withdrawing' &&
+      formatPayoutStatus('guardrail_paused', 'en') === 'Withdrawing' &&
+      formatPayoutStatus('confirmed', 'en') === 'Completed' &&
+      formatPayoutStatus('failed', 'en') === 'Failed')
+  check('formatPayoutStatus never returns a raw backend status string',
+    rawStatuses.every((raw) => {
+      const zh = formatPayoutStatus(raw, 'zh')
+      const en = formatPayoutStatus(raw, 'en')
+      return zh !== raw && en !== raw
+    }))
+  check('formatPayoutFailureNotice is null for all in-progress states even with operator reasons',
+    ['queued', 'waiting_refill', 'guardrail_paused', 'sending', 'processing', 'pending'].every((st) =>
+      formatPayoutFailureNotice(st, 'hot_wallet_low_usdt', 'en') === null &&
+      formatPayoutFailureNotice(st, '热钱包余额不足', 'zh') === null &&
+      formatPayoutFailureNotice(st, null, 'en') === null))
+  check('formatPayoutFailureNotice is null for completed states',
+    formatPayoutFailureNotice('confirmed', 'any', 'en') === null &&
+      formatPayoutFailureNotice('completed', 'any', 'zh') === null)
+  const failTxEn = formatPayoutFailureNotice('failed', 'tx_reverted', 'en')
+  const failTxZh = formatPayoutFailureNotice('failed', 'tx_reverted', 'zh')
+  const failBroadcastZh = formatPayoutFailureNotice('failed', 'broadcast_failed', 'zh')
+  const failInvalidZh = formatPayoutFailureNotice('failed', 'invalid_address', 'zh')
+  const failTimeoutEn = formatPayoutFailureNotice('failed', 'timeout', 'en')
+  const failGenericEn = formatPayoutFailureNotice('failed', 'weird_operator_copy', 'en')
+  check('failed payout notices are calm, localized, mention returned earnings, and never echo raw codes',
+    typeof failTxEn === 'string' && failTxEn.includes('returned to withdrawable earnings') && !failTxEn.includes('tx_reverted') &&
+      typeof failTxZh === 'string' && failTxZh.includes('退回可提现收益') && !failTxZh.includes('tx_reverted') &&
+      typeof failBroadcastZh === 'string' && failBroadcastZh.includes('网络广播超时') && failBroadcastZh.includes('退回可提现收益') &&
+      typeof failInvalidZh === 'string' && failInvalidZh.includes('退回可提现收益') &&
+      typeof failTimeoutEn === 'string' && failTimeoutEn.includes('returned') &&
+      typeof failGenericEn === 'string' && failGenericEn.includes('returned to withdrawable earnings') && !failGenericEn.includes('weird_operator_copy') &&
+      !failTxEn.includes('hot_wallet') && !failBroadcastZh.includes('guarda'),
+    JSON.stringify({ failTxEn, failTxZh, failBroadcastZh, failInvalidZh, failTimeoutEn, failGenericEn }))
+  check('truncateHexId shortens 42-char address and 66-char tx hash, leaves short values intact',
+    truncateHexId('0xc257428d4E3EDA6F42912CaC93A88993dfbDd71a') === '0xc257…d71a' &&
+      truncateHexId('0x' + 'a'.repeat(64)) === '0xaaaa…aaaa' &&
+      truncateHexId('0xabc') === '0xabc' &&
+      truncateHexId('  0x' + '12'.repeat(20) + '  ') === '0x1212…1212',
+    truncateHexId('0xc257428d4E3EDA6F42912CaC93A88993dfbDd71a'))
+  check('isValidPayoutTxHash accepts only 0x + 64 hex chars',
+    isValidPayoutTxHash('0x' + 'ab'.repeat(32)) === true &&
+      isValidPayoutTxHash('0x1234') === false &&
+      isValidPayoutTxHash('javascript:alert(1)') === false &&
+      isValidPayoutTxHash(null) === false)
+
+  const LONG_ADDR = '0x' + 'cD'.repeat(20)
+  const LONG_TX = '0x' + '1234abcd'.repeat(8)
+  currentSnapshot = baseSnapshot({
+    payouts: [
+      { id: 'p-wait', status: 'waiting_refill', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '5.00000000', netUsd: '4.85000000', txHash: null, failureReason: 'hot_wallet_low_usdt', createdAt: '2026-02-01T10:00:00.000Z', completedAt: null },
+      { id: 'p-guard', status: 'guardrail_paused', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '3.00000000', netUsd: '2.91000000', txHash: null, failureReason: '热钱包余额不足', createdAt: '2026-02-02T10:00:00.000Z', completedAt: null },
+      { id: 'p-gas', status: 'sending', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '2.00000000', netUsd: '1.94000000', txHash: null, failureReason: 'gas too low', createdAt: '2026-02-03T10:00:00.000Z', completedAt: null },
+      { id: 'p-done', status: 'confirmed', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '1.00000000', netUsd: '0.97000000', txHash: LONG_TX, failureReason: null, createdAt: '2026-02-04T10:00:00.000Z', completedAt: '2026-02-04T11:00:00.000Z' },
+      { id: 'p-fail', status: 'failed', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '4.00000000', netUsd: '3.88000000', txHash: null, failureReason: 'tx_reverted', createdAt: '2026-02-05T10:00:00.000Z', completedAt: null },
+    ],
+  })
+  copiedTexts.length = 0; calls.length = 0
+  tree = await mount()
+  const payoutTreeText = texts(tree).join(' ')
+  check('in-progress payout rows render Withdrawing and suppress all operator/refill reasons',
+    payoutTreeText.includes(t('en', 'oauth.sharing.payoutStatusWithdrawing')) &&
+      !payoutTreeText.includes('waiting_refill') &&
+      !payoutTreeText.includes('guardrail_paused') &&
+      !payoutTreeText.includes('hot_wallet_low_usdt') &&
+      !payoutTreeText.includes('热钱包余额不足') &&
+      !payoutTreeText.includes('gas too low') &&
+      !payoutTreeText.includes('queued') &&
+      !payoutTreeText.includes('sending'),
+    payoutTreeText)
+  check('completed payout row renders Completed and failed row renders Failed (no raw status)',
+    payoutTreeText.includes(t('en', 'oauth.sharing.payoutStatusCompleted')) &&
+      payoutTreeText.includes(t('en', 'oauth.sharing.payoutStatusFailed')) &&
+      !payoutTreeText.includes('confirmed') &&
+      !payoutTreeText.includes('tx_reverted'),
+    payoutTreeText)
+  const failureNotices = byProp(tree, 'data-ft-sharing-payout-failure', '1')
+  check('only the failed row renders a failure notice, reassuring funds returned to withdrawable earnings',
+    failureNotices.length === 1 &&
+      textOf(failureNotices[0]) === formatPayoutFailureNotice('failed', 'tx_reverted', 'en') &&
+      textOf(failureNotices[0]).includes('returned to withdrawable earnings'),
+    JSON.stringify(failureNotices.map((n) => textOf(n))))
+  check('full 42-char address is not visible inline; truncated form carries full title',
+    !payoutTreeText.includes(LONG_ADDR) &&
+      payoutTreeText.includes(truncateHexId(LONG_ADDR)) &&
+      elements(tree).some((n) => n.props?.title === LONG_ADDR && texts(walk(n)).join('') === truncateHexId(LONG_ADDR)),
+    truncateHexId(LONG_ADDR))
+  check('full 66-char txHash is not visible inline; truncated form carries full title and explorer link',
+    !payoutTreeText.includes(LONG_TX) &&
+      payoutTreeText.includes(truncateHexId(LONG_TX)) &&
+      elements(tree).some((n) => n.props?.title === LONG_TX && texts(walk(n)).join('') === truncateHexId(LONG_TX)) &&
+      byProp(tree, 'data-ft-sharing-payout-explorer', 'p-done').length === 1 &&
+      textOf(byProp(tree, 'data-ft-sharing-payout-explorer', 'p-done')[0]) === t('en', 'oauth.sharing.payoutViewExplorer'),
+    JSON.stringify({ txTruncated: truncateHexId(LONG_TX), explorer: byProp(tree, 'data-ft-sharing-payout-explorer', 'p-done').length }))
+  const addrCopyBtn = byProp(tree, 'data-ft-sharing-payout-copy-address', 'p-done')[0]
+  const txCopyBtn = byProp(tree, 'data-ft-sharing-payout-copy-tx', 'p-done')[0]
+  check('payout address copy button exists and copies full address with copied feedback',
+    !!addrCopyBtn && byProp(tree, 'data-ft-sharing-payout-copy-address', 'p-wait').length === 1)
+  addrCopyBtn?.props.onClick()
+  await tick()
+  tree = render()
+  check('clicking address copy writes full address and shows Copied',
+    copiedTexts.includes(LONG_ADDR) &&
+      textOf(byProp(tree, 'data-ft-sharing-payout-copy-address', 'p-done')[0]) === t('en', 'oauth.sharing.payoutCopied'),
+    JSON.stringify({ copiedTexts, label: textOf(byProp(tree, 'data-ft-sharing-payout-copy-address', 'p-done')[0]) }))
+  copiedTexts.length = 0
+  txCopyBtn?.props.onClick()
+  await tick()
+  tree = render()
+  check('clicking txHash copy writes full txHash and shows Copied',
+    copiedTexts.includes(LONG_TX) &&
+      textOf(byProp(tree, 'data-ft-sharing-payout-copy-tx', 'p-done')[0]) === t('en', 'oauth.sharing.payoutCopied'),
+    JSON.stringify({ copiedTexts }))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-payout-explorer', 'p-done')[0]?.props.onClick()
+  check('explorer link opens BscScan tx URL via modelAuthOAuthOpenExternal',
+    calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === `https://bscscan.com/tx/${encodeURIComponent(LONG_TX)}`),
+    JSON.stringify(calls))
+  // invalid/absent txHash must not produce an explorer link even if crafted
+  currentSnapshot = baseSnapshot({
+    payouts: [
+      { id: 'p-bad-tx', status: 'confirmed', asset: 'USDT', chain: 'BSC', destinationAddress: LONG_ADDR, grossUsd: '1.00000000', netUsd: '0.97000000', txHash: 'not-a-tx', failureReason: null, createdAt: '2026-02-04', completedAt: null },
+    ],
+  })
+  tree = await mount()
+  check('malformed txHash renders no explorer link (and never builds an unsafe URL)',
+    byProp(tree, 'data-ft-sharing-payout-explorer', 'p-bad-tx').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-copy-tx', 'p-bad-tx').length === 1)
+  currentSnapshot = baseSnapshot()
+
+  console.log('\n[17] #93 sharing modal title has no unexpected border/background box')
+  const cssRulesOf = (src, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const out = []
+    const re = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g')
+    let m
+    while ((m = re.exec(src))) out.push(m[1])
+    return out.join('\n')
+  }
+  const shareHeaderCss = cssRulesOf(appCssSrc, '.ft-sharing-modal .ant-modal-header')
+  const shareTitleCss = cssRulesOf(appCssSrc, '.ft-sharing-modal .ant-modal-title')
+  check('#93 .ft-sharing-modal .ant-modal-header clears border/border-bottom/background/box-shadow',
+    /background\s*:\s*transparent/.test(shareHeaderCss) &&
+      /border\s*:\s*none/.test(shareHeaderCss) &&
+      /border-bottom\s*:\s*none/.test(shareHeaderCss) &&
+      /box-shadow\s*:\s*none/.test(shareHeaderCss),
+    shareHeaderCss)
+  check('#93 .ft-sharing-modal .ant-modal-title clears border/outline/background/box-shadow',
+    /background\s*:\s*transparent/.test(shareTitleCss) &&
+      /border\s*:\s*none/.test(shareTitleCss) &&
+      /outline\s*:\s*none/.test(shareTitleCss) &&
+      /box-shadow\s*:\s*none/.test(shareTitleCss),
+    shareTitleCss)
+  check('#93 .ft-sharing-modal .ant-modal-close stays transparent with no border',
+    /background\s*:\s*transparent/.test(cssRulesOf(appCssSrc, '.ft-sharing-modal .ant-modal-close')) &&
+      /border\s*:\s*none/.test(cssRulesOf(appCssSrc, '.ft-sharing-modal .ant-modal-close')))
+  check('#93 no other App.css rule repaints a background/border on a sharing modal title',
+    (() => {
+      const re = /([^{}]*ant-modal-title[^{}]*)\{([^}]*)\}/g
+      let m
+      while ((m = re.exec(appCssSrc))) {
+        const sel = m[1].trim()
+        const body = m[2]
+        if (!sel.includes('ft-sharing-modal')) continue
+        const bg = /(?:^|;)\s*background\s*:\s*([^;]+)/.exec(body)?.[1]?.trim().toLowerCase() ?? ''
+        const border = /(?:^|;)\s*border\s*:\s*([^;]+)/.exec(body)?.[1]?.trim().toLowerCase() ?? ''
+        if ((bg && !bg.startsWith('transparent')) || (border && !border.startsWith('none'))) return false
+      }
+      return true
+    })())
 
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)
