@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 
 import {
   ADD_MODEL_OPTION_VALUE,
-  formatDowngradedBadge,
+  formatFatiaoAiDiscountBadge,
   isAddModelValue,
   withAddModelRow,
 } from './composerModelOptions.ts'
@@ -55,15 +55,22 @@ check('isAddModelValue(undefined) false', isAddModelValue(undefined) === false)
 check('isAddModelValue(x::y) false', isAddModelValue('x::y') === false)
 check('isAddModelValue("") false', isAddModelValue('') === false)
 
-const zhDowngraded = formatDowngradedBadge('zh')
+const zhDiscount = formatFatiaoAiDiscountBadge({ savingsPct: 60 }, 'zh')
 check(
-  "formatDowngradedBadge('zh') returns localized downgraded badge",
-  zhDowngraded.text === '已降智' && zhDowngraded.tone === 'downgraded',
+  "formatFatiaoAiDiscountBadge('zh') keeps the discount tone",
+  zhDiscount?.text === '省60%' && zhDiscount?.tone === 'discount',
 )
-const enDowngraded = formatDowngradedBadge('en')
+const enFree = formatFatiaoAiDiscountBadge({ isFree: true }, 'en')
 check(
-  "formatDowngradedBadge('en') returns localized downgraded badge",
-  enDowngraded.text === 'Downgraded' && enDowngraded.tone === 'downgraded',
+  "formatFatiaoAiDiscountBadge('en') keeps the free tone",
+  enFree?.text === 'Free' && enFree?.tone === 'free',
+)
+check(
+  'formatDowngradedBadge is gone (downgraded providers are hidden instead)',
+  !Object.prototype.hasOwnProperty.call(
+    await import('./composerModelOptions.ts'),
+    'formatDowngradedBadge',
+  ),
 )
 
 // ---- source guards ------------------------------------------------------

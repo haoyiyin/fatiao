@@ -2016,12 +2016,41 @@ html[data-platform="darwin"] .ft-sidebar-brand {
    colour, and the same light/dark tokens as the rows under it. */
 .ft-model-picker-search {
   display: flex;
-  flex-direction: row;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 4px;
   flex: 0 0 auto;
   padding: 2px 2px 4px;
   border-bottom: 1px solid var(--ft-border-color);
+}
+.ft-model-picker-search-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-model-picker-provider-select {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  outline: none;
+  cursor: pointer;
+}
+.ft-model-picker-provider-select:hover {
+  color: var(--ft-text);
+}
+.ft-model-picker-provider-select:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
 }
 .ft-model-picker-search-input {
   flex: 1 1 auto;
@@ -2139,50 +2168,52 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-model-picker-badge-free {
   color: var(--ft-ok);
 }
-.ft-model-picker-badge-downgraded {
-  color: var(--ft-warn);
-}
-/* The level slot is pushed to the row's RIGHT edge and never shrinks: the level
-   word is 1–2 glyphs, the model label takes every remaining pixel and ellipsizes. */
-.ft-composer-level-slot {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  margin-inline-start: 8px;
-}
-.ft-thinking-level {
+/* Global #84 thinking selector beside the model picker: flat compact trigger that
+   matches the composer model selector (transparent, no border, 12px label). */
+.ft-thinking-picker {
   position: relative;
   display: inline-flex;
-  align-items: center;
-}
-.ft-thinking-level-btn {
   flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+}
+.ft-thinking-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 11em;
+  min-width: 0;
   margin: 0;
-  padding: 1px 6px;
-  border: 1px solid transparent;
+  padding: 2px 4px;
+  border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--ft-text-secondary);
-  font-size: 11px;
-  line-height: 1.5;
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
   cursor: pointer;
+  text-align: start;
 }
-.ft-thinking-level-btn:hover {
-  border-color: var(--ft-border-color);
+.ft-thinking-picker-trigger:hover {
   color: var(--ft-text);
 }
-.ft-thinking-level-btn:focus-visible {
+.ft-thinking-picker-trigger:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 1px;
 }
-.ft-thinking-level-btn[aria-expanded='true'] {
-  border-color: var(--ft-border-color);
-  color: var(--ft-text);
+.ft-thinking-picker-icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
 }
-.ft-thinking-level-static {
-  padding: 1px 6px;
-  font-size: 11px;
-  color: var(--ft-text-muted);
+.ft-thinking-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 /* The level menu is PORTALED to <body> and placed with inline `position: fixed`
    inline styles computed from the button's rect (see ThinkingLevelPicker), because

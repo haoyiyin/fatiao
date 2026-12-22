@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * #238 thinking-level persistence selfcheck — run from the repo root:
+ * #84 global seven-level thinking persistence selfcheck — run from the repo root:
  *   node apps/desktop/src/main/settings/thinkingLevel.selfcheck.mjs
  *
- * Covers Lane B's whole contract end-to-end WITHOUT electron and WITHOUT the core
- * resolver (`agent/thinkingLevel.ts`, Lane A): store schema + sanitize + default +
- * key injectivity, then the REAL IPC handlers driven through a stubbed `ipcMain`,
- * then the REAL preload source (read as text — it imports electron, so it cannot be
- * imported here) so the renderer-visible surface cannot drift from main's channels.
+ * Replaces the superseded #238 per-model `thinkingLevels` map gate. Covers:
+ *   * the frozen seven-rung ladder + default `medium`;
+ *   * `getGlobalThinkingLevel` / `setGlobalThinkingLevel` persistence to settings.json;
+ *   * the REAL IPC handlers (`modelAuth:getThinkingLevel`,
+ *     `modelAuth:setThinkingLevel({level})`) through a stubbed ipcMain;
+ *   * rejection of `off` / unknown / malformed external values;
+ *   * the legacy per-model `thinkingLevels` map being ignored WITHOUT migration;
+ *   * the REAL preload source exposing the global read/write members.
  *
  * Why a fake ipcMain instead of launching Electron: `registerModelAuthIpc` is the
- * production call site (`main/index.ts:889`), so invoking its registered handlers is
- * the same code path the renderer hits, and it is the only way to assert that
- * invalid external input is rejected by the Zod schema BEFORE it reaches disk.
+ * production call site, so invoking its registered handlers exercises the same code
+ * path the renderer hits, including the Zod schema before anything reaches disk.
  */
 import { registerHooks } from 'node:module'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
@@ -22,7 +24,6 @@ import { fileURLToPath } from 'node:url'
 
 // ── electron stub: only `ipcMain.handle` and the window type are touched ──
 const handlers = new Map()
-const calls = []
 const electronStub = `
 export const ipcMain = {
   handle(channel, fn) { globalThis.__ipcHandlers.set(channel, fn) },
@@ -60,6 +61,8 @@ const store = await import('./store.ts')
 const ipc = await import('../agent/modelAuthIpc.ts')
 ipc.registerModelAuthIpc(() => null)
 
+const LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
 let failed = 0
 function check(cond, label) {
   if (cond) {
@@ -94,264 +97,175 @@ async function call(channel, params) {
 }
 
 try {
-  // ── 0. the channel set exists at all (mount gate) ──
-  check(handlers.has('modelAuth:getThinkingLevels'), 'registers modelAuth:getThinkingLevels')
+  // ── 0. frozen ladder + channel mount gate ──
+  checkEq([...store.THINKING_LEVELS], LEVELS, 'store ladder is exactly the frozen seven')
+  check(store.DEFAULT_THINKING_LEVEL === 'medium', 'DEFAULT_THINKING_LEVEL is medium')
+  check(store.parseThinkingLevel('off') === null, 'parseThinkingLevel rejects off')
+  check(store.parseThinkingLevel('unknown') === null, 'parseThinkingLevel rejects unknown')
+  check(store.parseThinkingLevel(' HIGH ') === 'high', 'parseThinkingLevel trims and lowercases')
+  check(typeof store.getGlobalThinkingLevel === 'function', 'store exports getGlobalThinkingLevel')
+  check(typeof store.setGlobalThinkingLevel === 'function', 'store exports setGlobalThinkingLevel')
+  check(handlers.has('modelAuth:getThinkingLevel'), 'registers modelAuth:getThinkingLevel')
   check(handlers.has('modelAuth:setThinkingLevel'), 'registers modelAuth:setThinkingLevel')
 
-  // ── 1. default: a missing setting reads as `medium`, and nothing is written ──
+  // ── 1. default: missing setting reads as medium and writes nothing ──
   {
     const root = freshRoot('default')
-    checkEq(await call('modelAuth:getThinkingLevels'), {}, 'fresh install: map is empty (no invented entries)')
-    check(store.DEFAULT_THINKING_LEVEL === 'medium', 'DEFAULT_THINKING_LEVEL is medium')
-    check(
-      store.getThinkingLevel('openai', 'gpt-5') === 'medium',
-      'getThinkingLevel: absent key → medium',
-    )
+    check(await call('modelAuth:getThinkingLevel') === 'medium', 'fresh install: global read defaults to medium')
+    check(store.getGlobalThinkingLevel() === 'medium', 'getGlobalThinkingLevel defaults to medium')
     check(readDisk(root) === null, 'a pure read writes nothing to disk')
   }
 
-  // ── 2. happy-path round trip through the REAL IPC handler ──
+  // ── 2. happy-path set({level}) → disk → cold reload ──
   {
     const root = freshRoot('roundtrip')
+    const res = await call('modelAuth:setThinkingLevel', { level: 'ultra' })
+    checkEq(res, { ok: true, value: { level: 'ultra' } }, 'setThinkingLevel({level}) returns {level}')
+    check(await call('modelAuth:getThinkingLevel') === 'ultra', 'set → get round trip')
+    checkEq(readDisk(root).thinkingLevel, 'ultra', 'the global value reached settings.json')
+    check(!('thinkingLevels' in readDisk(root)), 'settings.json has no legacy thinkingLevels map')
+
+    // Survives a cold reload (fresh module state, same dir): the file is the SoR.
+    store.setSettingsDataRoot(root)
+    check(await call('modelAuth:getThinkingLevel') === 'ultra', 'persisted level reloads from disk')
+    check(store.getGlobalThinkingLevel() === 'ultra', 'getGlobalThinkingLevel honours the stored value')
+    check(store.getThinkingLevel('openai', 'gpt-5') === 'ultra', 'legacy getThinkingLevel alias reads the global level')
+  }
+
+  // ── 3. every rung round-trips; each write replaces the one global value ──
+  {
+    freshRoot('ladder')
+    for (const level of LEVELS) {
+      const res = await call('modelAuth:setThinkingLevel', { level })
+      check(res && res.ok === true && res.value.level === level, `level "${level}" is accepted verbatim`)
+      check(await call('modelAuth:getThinkingLevel') === level, `getThinkingLevel returns "${level}"`)
+    }
+    check(await call('modelAuth:getThinkingLevel') === 'ultra', 'the last write wins (one global level, not a map)')
+  }
+
+  // ── 4. legacy {providerId, modelId, level} shape updates the same global value ──
+  {
+    const root = freshRoot('legacy-args')
     const res = await call('modelAuth:setThinkingLevel', {
       providerId: 'anthropic',
       modelId: 'claude-sonnet-4-5',
-      level: 'ultra',
+      level: 'high',
     })
-    checkEq(res, { ok: true, value: { key: 'anthropic::claude-sonnet-4-5', level: 'ultra' } }, 'setThinkingLevel returns {key,level}')
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      { 'anthropic::claude-sonnet-4-5': 'ultra' },
-      'set → get round trip in the same process',
-    )
-    checkEq(readDisk(root).thinkingLevels, { 'anthropic::claude-sonnet-4-5': 'ultra' }, 'the value reached settings.json')
-
-    // Survives a cold reload (fresh module state, same dir): the SoR is the file.
-    store.setSettingsDataRoot(root)
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      { 'anthropic::claude-sonnet-4-5': 'ultra' },
-      'persisted value reloads from disk',
-    )
-    check(store.getThinkingLevel('anthropic', 'claude-sonnet-4-5') === 'ultra', 'getThinkingLevel honours the stored value')
+    check(res && res.ok === true && res.value.level === 'high', 'legacy id args are tolerated and ignored')
+    check(await call('modelAuth:getThinkingLevel') === 'high', 'legacy shape writes the one global level')
+    checkEq(readDisk(root).thinkingLevel, 'high', 'only the global field is persisted')
   }
 
-  // ── 3. per-model independence, NOT a global level ──
-  {
-    freshRoot('independence')
-    await call('modelAuth:setThinkingLevel', { providerId: 'openai', modelId: 'gpt-5', level: 'low' })
-    await call('modelAuth:setThinkingLevel', { providerId: 'openai', modelId: 'gpt-5-mini', level: 'ultra' })
-    await call('modelAuth:setThinkingLevel', { providerId: 'anthropic', modelId: 'gpt-5', level: 'high' })
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      {
-        'openai::gpt-5': 'low',
-        'openai::gpt-5-mini': 'ultra',
-        // same modelId under a different provider is a DIFFERENT key
-        'anthropic::gpt-5': 'high',
-      },
-      'three models keep three independent levels (same modelId, different provider included)',
-    )
-    // later write to one key must not disturb the others
-    await call('modelAuth:setThinkingLevel', { providerId: 'openai', modelId: 'gpt-5', level: 'high' })
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      { 'openai::gpt-5': 'high', 'openai::gpt-5-mini': 'ultra', 'anthropic::gpt-5': 'high' },
-      'updating one key leaves the other two untouched',
-    )
-  }
-
-  // ── 4. invalid EXTERNAL values are rejected, and rejected writes never land ──
+  // ── 5. invalid EXTERNAL values are rejected and rejected writes never land ──
   {
     const root = freshRoot('reject')
+    await call('modelAuth:setThinkingLevel', { level: 'medium' })
+    const before = readDisk(root)
     const bad = [
-      ['unknown level string', { providerId: 'openai', modelId: 'gpt-5', level: 'maximum' }],
-      ['product label instead of a level', { providerId: 'openai', modelId: 'gpt-5', level: '极致' }],
-      ['null level', { providerId: 'openai', modelId: 'gpt-5', level: null }],
-      ['numeric level', { providerId: 'openai', modelId: 'gpt-5', level: 3 }],
-      ['missing level', { providerId: 'openai', modelId: 'gpt-5' }],
-      ['empty providerId', { providerId: '', modelId: 'gpt-5', level: 'low' }],
-      ['empty modelId', { providerId: 'openai', modelId: '', level: 'low' }],
-      ['non-object params', 'openai::gpt-5'],
+      ['off level', { level: 'off' }],
+      ['unknown level string', { level: 'maximum' }],
+      ['product label instead of a level', { level: '极致' }],
+      ['null level', { level: null }],
+      ['numeric level', { level: 3 }],
+      ['missing level', {}],
+      ['non-object params', 'ultra'],
       ['null params', null],
       ['array params', []],
-      // separator smuggling: this would alias another model's preference
-      ['providerId containing ::', { providerId: 'openai::evil', modelId: 'gpt-5', level: 'low' }],
-      ['modelId containing ::', { providerId: 'openai', modelId: 'gpt-5::evil', level: 'low' }],
-      ['over-long id', { providerId: 'p'.repeat(201), modelId: 'gpt-5', level: 'low' }],
     ]
     for (const [label, params] of bad) {
       const res = await call('modelAuth:setThinkingLevel', params)
       check(res && res.ok === false && typeof res.message === 'string' && res.message.length > 0, `rejects ${label}`)
     }
-    checkEq(await call('modelAuth:getThinkingLevels'), {}, 'a rejected write leaves the map empty')
-    checkEq(readDisk(root) ?? {}, {}, 'a rejected write creates no settings.json entry')
+    check(await call('modelAuth:getThinkingLevel') === 'medium', 'a rejected write leaves the global level unchanged')
+    checkEq(readDisk(root), before, 'a rejected write does not touch settings.json')
 
-    // Defense in depth, asserted explicitly: the STORE refuses the same input on its
-    // own, not only via the IPC schema. Without this the Zod layer could be the only
-    // guard and a second (future) caller of `setThinkingLevel` would write junk.
-    for (const [label, args] of [
-      ['an off-ladder level', ['openai', 'gpt-5', 'maximum']],
-      ['a `::` in providerId', ['openai::evil', 'gpt-5', 'low']],
-      ['a `::` in modelId', ['openai', 'gpt-5::evil', 'low']],
-      ['an empty providerId', ['', 'gpt-5', 'low']],
-      ['an over-long modelId', ['openai', 'm'.repeat(201), 'low']],
-    ]) {
+    // Defense in depth: the STORE refuses invalid values on its own, not only via Zod.
+    for (const badLevel of ['off', 'maximum', '', null, 5]) {
       let threw = null
       try {
-        store.setThinkingLevel(...args)
+        store.setGlobalThinkingLevel(badLevel)
       } catch (err) {
         threw = err
       }
-      check(threw instanceof Error && threw.message.length > 0, `store.setThinkingLevel itself refuses ${label}`)
+      check(threw instanceof Error && threw.message.length > 0, `store.setGlobalThinkingLevel itself refuses ${JSON.stringify(badLevel)}`)
     }
-    checkEq(await call('modelAuth:getThinkingLevels'), {}, 'the store-layer refusals wrote nothing either')
+    check(await call('modelAuth:getThinkingLevel') === 'medium', 'store-layer refusals wrote nothing either')
   }
 
-  // ── 5. invalid STORED values are sanitized on load, one entry at a time ──
+  // ── 6. legacy per-model thinkingLevels map is ignored WITHOUT migration ──
   {
-    const root = freshRoot('sanitize')
+    const root = freshRoot('legacy-map')
     writeFileSync(
       join(root, 'settings.json'),
       JSON.stringify({
         version: 2,
         agentSandbox: false,
         thinkingLevels: {
-          'openai::gpt-5': 'ultra', // valid
-          'openai::gpt-5-mini': 'HIGH', // case is normalized, not dropped
-          'openai::bad-level': 'maximum', // not a rung → dropped
-          'no-separator': 'low', // unreachable key → dropped
-          'a::b::c': 'low', // ambiguous (3 segments) → dropped
-          '::gpt-5': 'low', // empty provider → dropped
-          'openai::': 'low', // empty model → dropped
-          'openai::nulled': null, // not a string → dropped
+          'openai::gpt-5': 'ultra',
+          'anthropic::claude': 'high',
         },
       }),
       'utf-8',
     )
     store.setSettingsDataRoot(root)
-    const m = await call('modelAuth:getThinkingLevels')
-    checkEq(m, { 'openai::gpt-5': 'ultra', 'openai::gpt-5-mini': 'high' }, 'stored values sanitized per entry, case normalized')
-    check(!('openai::bad-level' in m), 'an off-ladder stored value is dropped, not clamped')
-    check(
-      store.getThinkingLevel('openai', 'bad-level') === 'medium',
-      'a dropped entry reads back as the medium default',
-    )
-    // Crucially: a junk thinkingLevels field must NOT reset the rest of the profile.
-    check(store.getMainSettings().agentSandbox === false, 'a bad thinkingLevels entry does not reset unrelated settings')
+    check(await call('modelAuth:getThinkingLevel') === 'medium', 'legacy map alone reads as the medium default')
+    check(store.getGlobalThinkingLevel() === 'medium', 'getGlobalThinkingLevel ignores the legacy map')
+    check(store.getMainSettings().agentSandbox === false, 'the legacy map does not reset unrelated settings')
+    const before = readDisk(root)
+    check(!('thinkingLevel' in before), 'a pure read does not migrate the legacy map into thinkingLevel')
+
+    // A later write persists the global field and drops the stripped legacy key.
+    await call('modelAuth:setThinkingLevel', { level: 'high' })
+    const after = readDisk(root)
+    checkEq(after.thinkingLevel, 'high', 'a write persists the global field')
+    check(!('thinkingLevels' in after), 'a write does not carry the legacy per-model map forward')
   }
 
-  // ── 6. a non-object thinkingLevels field costs only that field ──
-  for (const junk of ['nope', 42, [['openai::gpt-5', 'ultra']], true]) {
-    const root = freshRoot('junk')
+  // ── 7. invalid stored thinkingLevel folds to medium, keeping the rest ──
+  {
+    for (const junk of ['off', 'nope', 42, null, true, ['high']]) {
+      const root = freshRoot('junk')
+      writeFileSync(
+        join(root, 'settings.json'),
+        JSON.stringify({ version: 2, agentSandbox: false, thinkingLevel: junk }),
+        'utf-8',
+      )
+      store.setSettingsDataRoot(root)
+      check(await call('modelAuth:getThinkingLevel') === 'medium', `thinkingLevel=${JSON.stringify(junk)} folds to medium`)
+      check(store.getMainSettings().agentSandbox === false, `thinkingLevel=${JSON.stringify(junk)} keeps the rest of the profile`)
+    }
+    const root = freshRoot('case')
     writeFileSync(
       join(root, 'settings.json'),
-      JSON.stringify({ version: 2, agentSandbox: false, thinkingLevels: junk }),
+      JSON.stringify({ version: 2, thinkingLevel: ' XHIGH ' }),
       'utf-8',
     )
     store.setSettingsDataRoot(root)
-    checkEq(await call('modelAuth:getThinkingLevels'), {}, `thinkingLevels=${JSON.stringify(junk)} degrades to {}`)
-    check(
-      store.getMainSettings().agentSandbox === false,
-      `thinkingLevels=${JSON.stringify(junk)} keeps the rest of the profile`,
-    )
+    check(await call('modelAuth:getThinkingLevel') === 'xhigh', 'stored thinkingLevel is trimmed/lowercased on load')
   }
 
-  // ── 7. key format + injectivity (the collision proof) ──
-  {
-    check(store.thinkingLevelKey('openai', 'gpt-5') === 'openai::gpt-5', 'key format is `${providerId}::${modelId}`')
-    check(
-      store.thinkingLevelKey('amazon-bedrock', 'amazon.nova-pro-v1:0') === 'amazon-bedrock::amazon.nova-pro-v1:0',
-      'a real Bedrock id with a single colon keeps its key intact',
-    )
-    checkEq(
-      store.parseThinkingLevelKey('amazon-bedrock::amazon.nova-pro-v1:0'),
-      { providerId: 'amazon-bedrock', modelId: 'amazon.nova-pro-v1:0' },
-      'parseThinkingLevelKey splits a single-colon model id without truncating it',
-    )
-    check(store.parseThinkingLevelKey('a::b::c') === null, 'parseThinkingLevelKey rejects an ambiguous 3-segment key')
-    check(store.parseThinkingLevelKey('::') === null, 'parseThinkingLevelKey rejects "::"')
-
-    // The two pairs that a naive reader would conflate must not collide, because the
-    // boundary refuses the `::` that would be needed to build them.
-    check(!store.isThinkingKeySegment('a::b'), 'segment guard rejects "a::b" (would alias ("a","b::c"))')
-    freshRoot('collision')
-    const forged = await call('modelAuth:setThinkingLevel', { providerId: 'a::b', modelId: 'c', level: 'low' })
-    check(forged.ok === false, 'a forged separator pair is refused by IPC, so no aliasing key exists')
-    await call('modelAuth:setThinkingLevel', { providerId: 'a', modelId: 'b::c', level: 'high' })
-    checkEq(await call('modelAuth:getThinkingLevels'), {}, 'neither smuggle attempt produced an entry')
-
-    // Positive control: the distinct pairs that COULD be expressed are distinct.
-    await call('modelAuth:setThinkingLevel', { providerId: 'openai', modelId: 'x', level: 'low' })
-    await call('modelAuth:setThinkingLevel', { providerId: 'openai-x', modelId: 'y', level: 'high' })
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      { 'openai::x': 'low', 'openai-x::y': 'high' },
-      'distinct identities produce distinct keys',
-    )
-  }
-
-  // ── 8. every rung of the ladder round-trips (no rung is silently coerced) ──
-  {
-    freshRoot('ladder')
-    for (const level of store.THINKING_LEVELS) {
-      const res = await call('modelAuth:setThinkingLevel', { providerId: 'p', modelId: `m-${level}`, level })
-      check(res.ok === true && res.value.level === level, `level "${level}" is accepted verbatim`)
-    }
-    checkEq(
-      await call('modelAuth:getThinkingLevels'),
-      { 'p::m-low': 'low', 'p::m-medium': 'medium', 'p::m-high': 'high', 'p::m-ultra': 'ultra' },
-      'all four rungs persist distinctly',
-    )
-    checkEq(store.THINKING_LEVELS, ['low', 'medium', 'high', 'ultra'], 'ladder order is low < medium < high < ultra')
-  }
-
-  // ── 9. re-entrancy: the write path reads the CURRENT map (no lost update) ──
-  {
-    freshRoot('lost-update')
-    await call('modelAuth:setThinkingLevel', { providerId: 'p', modelId: 'a', level: 'low' })
-    await call('modelAuth:setThinkingLevel', { providerId: 'p', modelId: 'b', level: 'high' })
-    await call('modelAuth:setThinkingLevel', { providerId: 'p', modelId: 'c', level: 'ultra' })
-    checkEq(
-      Object.keys(await call('modelAuth:getThinkingLevels')).sort(),
-      ['p::a', 'p::b', 'p::c'],
-      'sequential writes accumulate instead of overwriting the map',
-    )
-  }
-
-  // ── 10. preload / env.d.ts wiring (read as text: preload imports electron) ──
+  // ── 8. preload surface exposes the global read/write channels ──
   {
     const here = dirname(fileURLToPath(import.meta.url))
     const preload = readFileSync(join(here, '../../preload/index.ts'), 'utf-8')
-    const envDts = readFileSync(join(here, '../../renderer/src/env.d.ts'), 'utf-8')
-    // Slice to the member so a channel string elsewhere cannot fake a pass.
     const member = (name) => {
       const at = preload.indexOf(`\n  ${name}:`)
       if (at < 0) return ''
-      // Multi-line members end at the next sibling key (`\n  ident:`) or the object close.
       const rest = preload.slice(at + 1)
       const next = rest.search(/\n {2}[A-Za-z_$][\w$]*:\s/)
       return next < 0 ? rest : rest.slice(0, next + 1)
     }
-    const getMem = member('modelAuthGetThinkingLevels')
+    const getMem = member('modelAuthGetThinkingLevel')
+    const bareGet = member('getThinkingLevel')
     const setMem = member('modelAuthSetThinkingLevel')
-    const frozenGet = member('getThinkingLevels')
-    const frozenSet = member('setThinkingLevel')
-    check(getMem.includes("ipcRenderer.invoke('modelAuth:getThinkingLevels')"), 'preload exposes modelAuthGetThinkingLevels → modelAuth:getThinkingLevels')
+    const bareSet = member('setThinkingLevel')
+    check(getMem.includes("ipcRenderer.invoke('modelAuth:getThinkingLevel')"), 'preload exposes modelAuthGetThinkingLevel → modelAuth:getThinkingLevel')
+    check(bareGet.includes("ipcRenderer.invoke('modelAuth:getThinkingLevel')"), 'preload exposes frozen name getThinkingLevel → same channel')
     check(setMem.includes("ipcRenderer.invoke('modelAuth:setThinkingLevel'"), 'preload exposes modelAuthSetThinkingLevel → modelAuth:setThinkingLevel')
-    // The frozen unprefixed names are what a Lane C picker written straight from the
-    // spec will call — they must hit the same channels.
-    check(frozenGet.includes("ipcRenderer.invoke('modelAuth:getThinkingLevels')"), 'preload exposes frozen name getThinkingLevels → same channel')
-    check(frozenSet.includes("ipcRenderer.invoke('modelAuth:setThinkingLevel'"), 'preload exposes frozen name setThinkingLevel → same channel')
-    check(!getMem.includes("'modelAuth:getThinkingLevel'"), 'the read channel name is exact (not a truncated variant)')
-    check(setMem.includes('providerId: input.providerId'), 'preload forwards providerId explicitly')
-    check(setMem.includes('modelId: input.modelId'), 'preload forwards modelId explicitly')
-    check(setMem.includes('level: input.level'), 'preload forwards level explicitly')
+    check(bareSet.includes("ipcRenderer.invoke('modelAuth:setThinkingLevel'"), 'preload exposes frozen name setThinkingLevel → same channel')
+    check(!getMem.includes("'modelAuth:getThinkingLevels'"), 'the read channel is the global one (not the deprecated map)')
+    check(setMem.includes('params'), 'preload forwards the { level } params object to main')
     check((setMem.match(/ipcRenderer\.invoke\(/g) ?? []).length === 1, 'preload does not double-wrap main’s Result envelope')
-    check(envDts.includes('modelAuthGetThinkingLevels'), 'env.d.ts declares the read method on Window.api')
-    check(envDts.includes('modelAuthSetThinkingLevel'), 'env.d.ts declares the write method on Window.api')
-    check(envDts.includes('getThinkingLevels: () => Promise<unknown>'), 'env.d.ts declares the frozen read name too')
-    check(envDts.includes('setThinkingLevel: (input: ThinkingLevelInput)'), 'env.d.ts declares the frozen write name too')
   }
 } finally {
   for (const root of roots) rmSync(root, { recursive: true, force: true })

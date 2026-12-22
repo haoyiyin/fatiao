@@ -473,17 +473,21 @@ export type MessageKey =
   | 'composer.model.placeholder'
   | 'composer.model.searchPlaceholder'
   | 'composer.model.noMatch'
+  | 'composer.model.providerFilterLabel'
+  | 'composer.model.allProviders'
   | 'composer.model.deleted'
   | 'composer.model.badge.free'
   | 'composer.model.badge.discount'
-  | 'composer.model.badge.downgraded'
-  // 每模型思考档位（#238）：控件名 + 四档标签（低/中/高/极致）。
+  // 全局思考强度（#84）：控件名 + 七档标签（极低/低/中/高/极高/最大/极致）。
   // 故意不用 `chat.thinking.*` —— 那一组是助手“思考过程”折叠面板的文案。
   | 'composer.thinking.label'
-  | 'composer.thinking.low'
-  | 'composer.thinking.medium'
-  | 'composer.thinking.high'
-  | 'composer.thinking.ultra'
+  | 'composer.thinking.level.minimal'
+  | 'composer.thinking.level.low'
+  | 'composer.thinking.level.medium'
+  | 'composer.thinking.level.high'
+  | 'composer.thinking.level.xhigh'
+  | 'composer.thinking.level.max'
+  | 'composer.thinking.level.ultra'
   | 'composer.context.usage'
   | 'composer.context.unknown'
   | 'composer.context.over'
@@ -1543,16 +1547,20 @@ const zh: Record<MessageKey, string> = {
   // 模型下拉顶部的搜索框（模型多到需要过滤时）：占位符 + 无匹配提示。
   'composer.model.searchPlaceholder': '搜索模型…',
   'composer.model.noMatch': '没有匹配的模型',
+  'composer.model.providerFilterLabel': '按提供商筛选',
+  'composer.model.allProviders': '全部提供商',
   'composer.model.addCustom': '添加自定义模型',
   'composer.model.deleted': '已删除',
   'composer.model.badge.free': '免费',
   'composer.model.badge.discount': '省{pct}%',
-  'composer.model.badge.downgraded': '已降智',
-  'composer.thinking.label': '思考档位',
-  'composer.thinking.low': '低',
-  'composer.thinking.medium': '中',
-  'composer.thinking.high': '高',
-  'composer.thinking.ultra': '极致',
+  'composer.thinking.label': '思考强度',
+  'composer.thinking.level.minimal': '极低',
+  'composer.thinking.level.low': '低',
+  'composer.thinking.level.medium': '中',
+  'composer.thinking.level.high': '高',
+  'composer.thinking.level.xhigh': '极高',
+  'composer.thinking.level.max': '最大',
+  'composer.thinking.level.ultra': '极致',
   'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
@@ -2627,16 +2635,20 @@ const en: Record<MessageKey, string> = {
   'composer.model.placeholder': 'Select model',
   'composer.model.searchPlaceholder': 'Search models…',
   'composer.model.noMatch': 'No matching models',
+  'composer.model.providerFilterLabel': 'Filter by provider',
+  'composer.model.allProviders': 'All providers',
   'composer.model.addCustom': 'Add custom model',
   'composer.model.deleted': 'deleted',
   'composer.model.badge.free': 'Free',
   'composer.model.badge.discount': '{pct}% OFF',
-  'composer.model.badge.downgraded': 'Downgraded',
-  'composer.thinking.label': 'Thinking level',
-  'composer.thinking.low': 'Low',
-  'composer.thinking.medium': 'Medium',
-  'composer.thinking.high': 'High',
-  'composer.thinking.ultra': 'Ultra',
+  'composer.thinking.label': 'Thinking',
+  'composer.thinking.level.minimal': 'Minimal',
+  'composer.thinking.level.low': 'Low',
+  'composer.thinking.level.medium': 'Medium',
+  'composer.thinking.level.high': 'High',
+  'composer.thinking.level.xhigh': 'Extra High',
+  'composer.thinking.level.max': 'Max',
+  'composer.thinking.level.ultra': 'Ultra',
   'composer.context.usage': 'Context {used} / {window} ({percent}%)',
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",

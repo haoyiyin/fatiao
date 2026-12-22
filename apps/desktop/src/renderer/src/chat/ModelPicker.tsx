@@ -50,21 +50,25 @@
 //   · the add-model row always survives filtering (`filterModelPickerOptions`), so
 //     "no matching models" never also hides the way to Settings → Model.
 
-import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import type { AppLocale } from '../i18n/i18n'
+import { t } from '../i18n/i18n'
 import { BrainIcon } from './BrainIcon'
 import { isAddModelValue } from './composerModelOptions'
-import { filterModelPickerOptions } from './modelPickerSearch'
+import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch'
 import { placePopupHorizontally } from './popupGeometry'
-import { isLevelMenuNode } from './thinkingLevelPickerModel'
 
 export type ModelPickerOption = {
   /** The model's `providerId::modelId`, or the add-model sentinel. */
   value: string
   label: string
-  badge?: { text: string; tone: 'discount' | 'free' | 'downgraded' }
+  /** Provider identity used by the #86 provider filter. */
+  providerId?: string
+  /** Provider display name used by the #86 provider filter. */
+  providerLabel?: string
+  badge?: { text: string; tone: 'discount' | 'free' }
 }
 
 export type ModelPickerProps = {
@@ -78,12 +82,8 @@ export type ModelPickerProps = {
    * sentinel. Never called from a row's trailing control.
    */
   onChange: (value: string) => void
-  /**
-   * Trailing content for one MODEL row (the thinking-level control). Returning
-   * `null` renders nothing — the feature is simply unavailable in that build. The
-   * add-model row never receives this callback.
-   */
-  renderRowTrailing?: (modelValue: string) => JSX.Element | null
+  /** Locale used to localize the #86 provider filter chrome. */
+  locale: AppLocale
   /** Accessible name of the listbox ("模型" / "Model"). */
   listLabel: string
   /** Placeholder + accessible name of the search field. */
@@ -110,7 +110,7 @@ export function ModelPicker({
   options,
   placeholder,
   onChange,
-  renderRowTrailing,
+  locale,
   listLabel,
   searchPlaceholder = 'Search models…',
   noMatchText = 'No matching models',
@@ -121,6 +121,7 @@ export function ModelPicker({
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(NONE)
   const [query, setQuery] = useState('')
+  const [selectedProvider, setSelectedProvider] = useState('')
   const rootRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -142,16 +143,31 @@ export function ModelPicker({
   )
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
-  // The rows actually painted: the query filters model rows, the add-model row stays
-  // last (and `matchCount` counts models only, so the empty state is honest).
+  const providers = useMemo(() => extractModelPickerProviders(options), [options])
+
+  // The rows actually painted: the query AND provider filter narrow model rows, the
+  // add-model row stays last (and `matchCount` counts models only, so the empty
+  // state is honest).
   const {
     options: visibleOptions,
     matchCount,
     hasQuery,
-  } = useMemo(() => filterModelPickerOptions(options, query), [options, query])
+  } = useMemo(
+    () => filterModelPickerOptions(options, query, selectedProvider),
+    [options, query, selectedProvider],
+  )
+
+  // If the selected provider disappears from the live options (e.g. signed out),
+  // drop the stale filter instead of painting a permanently empty list.
+  useEffect(() => {
+    if (selectedProvider && !providers.some((p) => p.id === selectedProvider)) {
+      setSelectedProvider('')
+    }
+  }, [providers, selectedProvider])
 
   const openList = useCallback(() => {
     setQuery('')
+    setSelectedProvider('')
     focusModeRef.current = 'search'
     setOpen(true)
     setActive(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : NONE)
@@ -160,6 +176,7 @@ export function ModelPicker({
 
   const closeList = useCallback((returnFocus: boolean) => {
     setQuery('')
+    setSelectedProvider('')
     setOpen(false)
     setActive(NONE)
     if (returnFocus) triggerRef.current?.focus()
@@ -173,8 +190,7 @@ export function ModelPicker({
     const inside = (node: unknown): boolean =>
       node instanceof Node &&
       ((rootRef.current?.contains(node) ?? false) ||
-        (listRef.current?.contains(node) ?? false) ||
-        isLevelMenuNode(node))
+        (listRef.current?.contains(node) ?? false))
     const onDocMouseDown = (event: MouseEvent): void => {
       if (inside(event.target)) return
       closeList(false)
@@ -254,7 +270,7 @@ export function ModelPicker({
     focusModeRef.current = 'search'
     setActive(matchCount > 0 ? 0 : visibleOptions.length > 0 ? 0 : NONE)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query])
+  }, [query, selectedProvider])
 
   // The live catalogue / logout can shrink `visibleOptions` while the popup is
   // open; keep the roving highlight inside the new bounds so Enter/Tab still act
@@ -449,8 +465,7 @@ export function ModelPicker({
         const next = event.relatedTarget
         const inside =
           (rootRef.current && next instanceof Node && rootRef.current.contains(next)) ||
-          (listRef.current && next instanceof Node && listRef.current.contains(next)) ||
-          isLevelMenuNode(next)
+          (listRef.current && next instanceof Node && listRef.current.contains(next))
         if (inside) return
         if (open) closeList(false)
       }}
@@ -497,41 +512,62 @@ export function ModelPicker({
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
               >
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  className="ft-model-picker-search-input"
-                  data-ft-model-picker-search="1"
-                  value={query}
-                  placeholder={searchPlaceholder}
-                  aria-label={searchPlaceholder}
-                  onChange={(event) => {
-                    focusModeRef.current = 'search'
-                    setQuery(event.target.value)
-                  }}
-                  onKeyDown={onSearchKeyDown}
-                />
-                {/* ONE trailing button slot, two states: a muted magnifier while the
-                    query is empty, the clear button while it is not. `mousedown` is
-                    prevented in both states so pressing it never blurs the field (and
-                    never reads as an outside press). */}
-                <button
-                  type="button"
-                  className="ft-model-picker-search-btn"
-                  data-ft-model-picker-clear={query.length > 0 ? '1' : undefined}
-                  tabIndex={query.length === 0 ? -1 : 0}
-                  aria-hidden={query.length === 0 ? 'true' : undefined}
-                  aria-label={query.length > 0 ? clearSearchLabel : undefined}
-                  title={query.length > 0 ? clearSearchLabel : undefined}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    focusModeRef.current = 'search'
-                    if (query.length > 0) setQuery('')
-                    searchInputRef.current?.focus()
-                  }}
-                >
-                  {query.length === 0 ? <SearchOutlined /> : <CloseOutlined />}
-                </button>
+                <div className="ft-model-picker-search-row">
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    className="ft-model-picker-search-input"
+                    data-ft-model-picker-search="1"
+                    value={query}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                    onChange={(event) => {
+                      focusModeRef.current = 'search'
+                      setQuery(event.target.value)
+                    }}
+                    onKeyDown={onSearchKeyDown}
+                  />
+                  {/* ONE trailing button slot, two states: a muted magnifier while the
+                      query is empty, the clear button while it is not. Clearing ONLY
+                      clears the text query and keeps the #86 provider filter intact. */}
+                  <button
+                    type="button"
+                    className="ft-model-picker-search-btn"
+                    data-ft-model-picker-clear={query.length > 0 ? '1' : undefined}
+                    tabIndex={query.length === 0 ? -1 : 0}
+                    aria-hidden={query.length === 0 ? 'true' : undefined}
+                    aria-label={query.length > 0 ? clearSearchLabel : undefined}
+                    title={query.length > 0 ? clearSearchLabel : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      focusModeRef.current = 'search'
+                      if (query.length > 0) setQuery('')
+                      searchInputRef.current?.focus()
+                    }}
+                  >
+                    {query.length === 0 ? <SearchOutlined /> : <CloseOutlined />}
+                  </button>
+                </div>
+                {providers.length > 0 ? (
+                  <select
+                    className="ft-model-picker-provider-select"
+                    data-ft-model-picker-provider-filter="1"
+                    aria-label={t(locale, 'composer.model.providerFilterLabel')}
+                    value={selectedProvider}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={(event) => {
+                      setSelectedProvider(event.target.value)
+                    }}
+                  >
+                    <option value="">{t(locale, 'composer.model.allProviders')}</option>
+                    {providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
               </div>
               <div
                 className="ft-model-picker-options"
@@ -557,17 +593,6 @@ export function ModelPicker({
                 ) : null}
                 {visibleOptions.map((option, index) => {
                   const addRow = isAddModelValue(option.value)
-                  const trailingRaw = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
-                  // Roving tab stop: only the active row's thinking trigger belongs to
-                  // the Tab order, matching the row's own `tabIndex` below. Clone here so
-                  // callers keep their existing renderRowTrailing signature.
-                  const trailing =
-                    trailingRaw && isValidElement(trailingRaw)
-                      ? cloneElement(
-                          trailingRaw as ReactElement<{ triggerTabIndex?: number }>,
-                          { triggerTabIndex: index === active ? 0 : -1 },
-                        )
-                      : trailingRaw
                   return (
                     <div
                       key={option.value}
@@ -576,21 +601,12 @@ export function ModelPicker({
                       }}
                       role="option"
                       aria-selected={option.value === value}
-                      // Roving tabindex: one row in the Tab order at a time. That is also
-                      // what makes the level control one Tab (or one ArrowDown + Tab)
-                      // away instead of unreachable inside a virtualized list.
                       tabIndex={index === active ? 0 : -1}
                       className={`ft-model-picker-row ft-composer-option${
                         index === active ? ' ft-model-picker-row-active' : ''
                       }`}
                       onKeyDown={(event) => onRowKeyDown(event, index)}
-                      onClick={(event) => {
-                        // Second isolation layer: even if a level control ever forgets to
-                        // stop propagation, a press that started inside the level UI is
-                        // never a model selection.
-                        if (isLevelMenuNode(event.target)) return
-                        selectAt(index)
-                      }}
+                      onClick={() => selectAt(index)}
                       onFocus={() => setActive(index)}
                     >
                       <span className="ft-composer-option-icon" aria-hidden="true">
@@ -607,9 +623,6 @@ export function ModelPicker({
                           </span>
                         ) : null}
                       </span>
-                      {/* Sibling of the row's activation target, never a child: a level
-                          click cannot bubble into model selection. */}
-                      {trailing === null ? null : <span className="ft-composer-level-slot">{trailing}</span>}
                     </div>
                   )
                 })}

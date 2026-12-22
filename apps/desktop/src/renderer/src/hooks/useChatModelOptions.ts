@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { getCurrentLocale, subscribeLocales } from '../i18n/i18n.ts'
 import type { ModelOverride } from '../types/session'
 import {
-  formatDowngradedBadge,
   formatFatiaoAiDiscountBadge,
   makeOAuthLoginModelValue,
   type ModelPickerBadge,
@@ -16,10 +15,9 @@ export interface ChatModelOption {
   /** Model context window in tokens (composer gauge denominator). Aggregated
    *  models carry the lower bound of their pool. */
   contextWindow?: number
-  /** Discount / free / downgraded badge shown to the right of the row label. */
+  /** Discount / free badge shown to the right of the row label. */
   badge?: ModelPickerBadge
   discountMeta?: { savingsPct?: number; isFree?: boolean }
-  downgraded?: boolean
 }
 
 function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; message: string } {
@@ -169,10 +167,6 @@ function discountMetaOf(m: FatiaoCatalogModel | undefined): { savingsPct?: numbe
 }
 
 function withLocalizedBadge(o: ChatModelOption, locale?: string): ChatModelOption {
-  if (o.downgraded === true) {
-    const badge = formatDowngradedBadge(locale ?? getCurrentLocale())
-    return badgeEquals(o.badge, badge) ? o : { ...o, badge }
-  }
   if (!o.discountMeta) return o
   const badge = formatFatiaoAiDiscountBadge(o.discountMeta, locale ?? getCurrentLocale())
   if (!badge) {
@@ -489,17 +483,19 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
       if (m.providerId.startsWith('custom_')) continue
       if (isHidden(m.providerId, m.id)) continue
       if (configuredProviders && !configuredProviders.has(m.providerId)) continue
+      // #85: downgraded providers (e.g. ChatGPT on a candy-puzzle account) are
+      // hidden completely from the composer model picker instead of shown with a
+      // badge; Settings → Model keeps its downgrade notice.
+      if (downgradedProviders.has(m.providerId)) continue
       const value = `${m.providerId}::${m.id}`
       if (seen.has(value)) continue
       seen.add(value)
-      const isDowngraded = downgradedProviders.has(m.providerId)
-      const badge = isDowngraded
-        ? formatDowngradedBadge(resolvedLocale)
-        : m.providerId === 'fatiaoai-oauth'
+      const badge =
+        m.providerId === 'fatiaoai-oauth'
           ? formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id), resolvedLocale)
           : undefined
       const discountMeta =
-        !isDowngraded && m.providerId === 'fatiaoai-oauth'
+        m.providerId === 'fatiaoai-oauth'
           ? discountMetaOf(fatiaoCatalogById.get(m.id))
           : undefined
       opts.push({
@@ -512,7 +508,6 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
         ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
         ...(badge ? { badge } : {}),
         ...(discountMeta ? { discountMeta } : {}),
-        ...(isDowngraded ? { downgraded: true } : {}),
       })
     }
   }
