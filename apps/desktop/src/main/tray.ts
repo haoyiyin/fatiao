@@ -8,15 +8,30 @@ import { existsSync, writeFileSync } from 'fs'
 type TrayOptions = {
   getMainWindow: () => BrowserWindow | null
   requestQuit: () => void
+  requestRestart?: () => void
 }
 
 let tray: Tray | null = null
 let locale: string | null = null
 let getMainWindowRef: () => BrowserWindow | null = () => null
 let requestQuitRef: () => void = () => {}
-const dictionary: Record<'zh' | 'en', { show: string; quit: string }> = {
-  zh: { show: '显示主窗', quit: '退出' },
-  en: { show: 'Show', quit: 'Quit' },
+let requestRestartRef: () => void = () => {}
+const dictionary: Record<'zh' | 'en', { show: string; restart: string; quit: string }> = {
+  zh: { show: '显示主窗', restart: '重启', quit: '退出' },
+  en: { show: 'Show', restart: 'Restart', quit: 'Quit' },
+}
+
+export function buildTrayMenuTemplate(
+  loc: string | null | undefined,
+  handlers: { show: () => void; restart: () => void; quit: () => void },
+): Electron.MenuItemConstructorOptions[] {
+  const t = dictionary[resolveLocale(loc)]
+  return [
+    { label: t.show, click: handlers.show },
+    { type: 'separator' },
+    { label: t.restart, click: handlers.restart },
+    { label: t.quit, click: handlers.quit },
+  ]
 }
 
 // Platform-explicit tray icon candidates, in priority order.
@@ -108,19 +123,32 @@ export function hasTray(): boolean {
 
 function rebuildMenu(): void {
   if (!tray) return
-  const t = dictionary[resolveLocale(locale)]
   tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: t.show, click: showMainWindow },
-      { type: 'separator' },
-      { label: t.quit, click: () => requestQuitRef() },
-    ]),
+    Menu.buildFromTemplate(
+      buildTrayMenuTemplate(locale, {
+        show: showMainWindow,
+        restart: () => requestRestartRef(),
+        quit: () => requestQuitRef(),
+      }),
+    ),
   )
 }
 
 export function setupTray(opts: TrayOptions): boolean {
   getMainWindowRef = opts.getMainWindow
   requestQuitRef = opts.requestQuit
+  if (opts.requestRestart) {
+    requestRestartRef = opts.requestRestart
+  } else {
+    let restarting = false
+    requestRestartRef = () => {
+      if (restarting) return
+      restarting = true
+      app.relaunch()
+      if (typeof app.releaseSingleInstanceLock === 'function') app.releaseSingleInstanceLock()
+      requestQuitRef()
+    }
+  }
   const icon = resolveTrayIcon()
   if (!icon) return false // no icon asset → no tray; callers must not hide-to-tray
   tray = new Tray(icon)

@@ -1197,9 +1197,18 @@ function bootstrap(): void {
     registerWindowIpc(() => mainWindow)
 
     // System tray: singleton here; quit state stays owned by index.ts.
+    let isRestarting = false
     setupTray({
       getMainWindow: () => mainWindow,
       requestQuit: () => {
+        isQuitting = true
+        app.quit()
+      },
+      requestRestart: () => {
+        if (isRestarting) return
+        isRestarting = true
+        app.relaunch()
+        if (typeof app.releaseSingleInstanceLock === 'function') app.releaseSingleInstanceLock()
         isQuitting = true
         app.quit()
       },
