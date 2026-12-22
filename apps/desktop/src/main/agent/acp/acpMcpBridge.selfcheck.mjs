@@ -1,0 +1,876 @@
+#!/usr/bin/env node
+/**
+ * acpMcpBridge.selfcheck — ACP MCP tool budget, hold/resume bridge, and
+ * client permission gate.
+ *
+ * Run: node --import tsx apps/desktop/src/main/agent/acp/acpMcpBridge.selfcheck.mjs
+ *
+ * Pure Node (zero Electron). Covers: eager unprefixed tools/list with
+ * antigravity/alwaysLoad metadata, deterministic long-name shortening with
+ * reverse mapping, fitMcpTools budget trimming while preserving schema
+ * structure, toolSummary injection/restoration, suspended HTTP tools/call
+ * hold/resolve/reject lifecycle, default immediate response with legacy prefix
+ * stripping, AcpStdioClient direct + wrapped permission gates with denial
+ * callback, and default --include-default-customizations=false spawn args.
+ */
+import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { AcpStdioClient } from './acpClient.ts';
+import {
+  ACP_ALWAYS_LOAD_META_KEY,
+  ACP_TOOL_TOKEN_BUDGET,
+  agyToolTokenCount,
+  computeAgyToolName,
+  fitMcpTools
+} from './acpToolBudget.ts';
+import {
+  ACP_MCP_SERVER_NAME,
+  startAcpMcpBridge
+} from './acpMcpBridge.ts';
+
+let checks = 0;
+let failed = 0;
+function check(name, cond, detail = '') {
+  checks += 1;
+  if (cond) {
+    console.log(`  PASS ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+function section(title) {
+  console.log(`\n== ${title} ==`);
+}
+
+const LONG_TOOL_NAME =
+  'very_long_client_tool_name_that_clearly_exceeds_forty_characters_total';
+const OPTIONS = [
+  { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+  { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+];
+
+async function postJson(bridge, body, token = bridge.bearer) {
+  const res = await fetch(bridge.url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify(body)
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json, text };
+}
+
+async function waitFor(predicate, timeoutMs = 4000, stepMs = 15) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await sleep(stepMs);
+  }
+  return predicate();
+}
+
+function withTimeout(promise, label, ms = 5000) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), ms);
+      timer.unref?.();
+    })
+  ]);
+}
+
+function totalTokens(tools) {
+  let total = 0;
+  for (const tool of tools) total += agyToolTokenCount(JSON.stringify(tool));
+  return total;
+}
+
+function makeFakeChild() {
+  const proc = new EventEmitter();
+  proc.pid = 42424;
+  proc.exitCode = null;
+  proc.signalCode = null;
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
+  const stdin = new EventEmitter();
+  stdin.destroyed = false;
+  stdin.writableEnded = false;
+  stdin.write = () => true;
+  stdin.end = () => {};
+  proc.stdin = stdin;
+  return proc;
+}
+
+// ---------------------------------------------------------------------------
+async function testToolsListAndLongName() {
+  section('1. tools/list eager names + long-name shortening/reverse map');
+  const bridge = await startAcpMcpBridge();
+  try {
+    const shortExpected = computeAgyToolName(ACP_MCP_SERVER_NAME, LONG_TOOL_NAME);
+    check(
+      'computeAgyToolName shortens >40 chars deterministically to <=40',
+      shortExpected.length <= 40 &&
+        shortExpected === computeAgyToolName(ACP_MCP_SERVER_NAME, LONG_TOOL_NAME),
+      shortExpected
+    );
+    check(
+      'computeAgyToolName leaves short names unchanged',
+      computeAgyToolName(ACP_MCP_SERVER_NAME, 'read_file') === 'read_file'
+    );
+
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'read_file',
+          description: 'Read a file',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' } },
+            required: ['path']
+          }
+        }
+      },
+      {
+        type: 'function',
+        function: {
+          name: LONG_TOOL_NAME,
+          description: 'Long tool',
+          parameters: {
+            type: 'object',
+            properties: { value: { type: 'string' } }
+          }
+        }
+      }
+    ]);
+
+    const list = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {}
+    });
+    const listed = Array.isArray(list.json?.result?.tools) ? list.json.result.tools : [];
+    const names = listed.map((t) => t?.name);
+    check(
+      'tools/list returns unprefixed read_file with alwaysLoad meta',
+      names.includes('read_file') &&
+        listed.find((t) => t.name === 'read_file')?._meta?.[ACP_ALWAYS_LOAD_META_KEY] === true,
+      JSON.stringify(listed).slice(0, 1000)
+    );
+    check(
+      'tools/list has no legacy fatiao_client_tools__ prefix',
+      names.every((n) => !String(n).startsWith(`${ACP_MCP_SERVER_NAME}__`)),
+      names.join(',')
+    );
+    check(
+      'tools/list long name is shortened <=40 and eager',
+      names.includes(shortExpected) &&
+        shortExpected.length <= 40 &&
+        listed.find((t) => t.name === shortExpected)?._meta?.[ACP_ALWAYS_LOAD_META_KEY] === true,
+      JSON.stringify(names)
+    );
+    check(
+      'full mcp_<server>_<agyName> fits the 64-char limit',
+      `mcp_${ACP_MCP_SERVER_NAME}_${shortExpected}`.length <= 64,
+      `mcp_${ACP_MCP_SERVER_NAME}_${shortExpected}`
+    );
+
+    const unregistered = bridge.getRegisteredToolNames();
+    check(
+      'getRegisteredToolNames covers original, agy, legacy and eager variants',
+      unregistered.includes(LONG_TOOL_NAME) &&
+        unregistered.includes(shortExpected) &&
+        unregistered.includes(`${ACP_MCP_SERVER_NAME}__${LONG_TOOL_NAME}`) &&
+        unregistered.includes(`mcp_${ACP_MCP_SERVER_NAME}_${shortExpected}`) &&
+        new Set(unregistered).size === unregistered.length,
+      JSON.stringify(unregistered)
+    );
+
+    bridge.beginTurn();
+    const callRes = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: `mcp_${ACP_MCP_SERVER_NAME}_${shortExpected}`,
+        arguments: { value: 'abc' }
+      }
+    });
+    check('eager tools/call returns HTTP 200 immediate result', callRes.status === 200, callRes.text);
+    const calls = bridge.takeCapturedToolCalls();
+    check(
+      'shortened tool call reverse-maps to exact original client name',
+      calls.length === 1 &&
+        calls[0].name === LONG_TOOL_NAME &&
+        callRes.json?.result?.content?.[0]?.text?.includes('Tool call accepted'),
+      JSON.stringify({ calls, callRes: callRes.json })
+    );
+
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: LONG_TOOL_NAME,
+          description: 'Long tool',
+          parameters: { type: 'object', properties: {} }
+        }
+      }
+    ]);
+    const listAgain = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/list',
+      params: {}
+    });
+    check(
+      'long-name shortening is deterministic across setTools calls',
+      listAgain.json?.result?.tools?.[0]?.name === shortExpected,
+      JSON.stringify(listAgain.json)
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+function makeHeavyTools(count = 32) {
+  const tools = [];
+  for (let i = 0; i < count; i += 1) {
+    const properties = {};
+    for (const propName of ['alpha', 'beta', 'title', '$schema', 'delta']) {
+      properties[propName] = {
+        type: 'string',
+        description: `${propName} property description ${'x'.repeat(360)}`,
+        enum: ['one', 'two']
+      };
+    }
+    tools.push({
+      name: `heavy_tool_${i}`,
+      description:
+        `Tool description for heavy_tool_${i} ${'y'.repeat(720)}\nExamples:\n${'z'.repeat(480)}`,
+      inputSchema: {
+        title: `root title ${i}`,
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties,
+        required: ['alpha']
+      },
+      _meta: { [ACP_ALWAYS_LOAD_META_KEY]: true, marker: `keep-${i}` }
+    });
+  }
+  return tools;
+}
+
+function testFitMcpTools() {
+  section('2. fitMcpTools budget trimming preserves schema structure');
+  const raw = makeHeavyTools(32);
+  const before = totalTokens(raw);
+  check(
+    'fixture starts above 25,000 tokens',
+    before > 25000,
+    `before=${before}`
+  );
+  const fitted = fitMcpTools(raw, ACP_TOOL_TOKEN_BUDGET);
+  const after = totalTokens(fitted);
+  check(
+    'fitMcpTools trims into 18,000 token budget',
+    after <= ACP_TOOL_TOKEN_BUDGET,
+    `after=${after} budget=${ACP_TOOL_TOKEN_BUDGET}`
+  );
+  check('fitMcpTools preserves tool count', fitted.length === raw.length);
+  let preserved = true;
+  let details = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const src = raw[i];
+    const dst = fitted.find((t) => t?.name === src.name);
+    if (!dst) {
+      preserved = false;
+      details = `missing tool ${src.name}`;
+      break;
+    }
+    const srcSchema = src.inputSchema;
+    const dstSchema = dst.inputSchema;
+    if (!dstSchema || dstSchema.type !== 'object') {
+      preserved = false;
+      details = `schema/type lost on ${src.name}`;
+      break;
+    }
+    const srcProps = srcSchema.properties;
+    const dstProps = dstSchema.properties;
+    const srcKeys = Object.keys(srcProps).sort();
+    const dstKeys = Object.keys(dstProps ?? {}).sort();
+    if (JSON.stringify(srcKeys) !== JSON.stringify(dstKeys)) {
+      preserved = false;
+      details = `property names changed on ${src.name}: ${dstKeys}`;
+      break;
+    }
+    if (JSON.stringify(dstSchema.required) !== JSON.stringify(srcSchema.required)) {
+      preserved = false;
+      details = `required changed on ${src.name}`;
+      break;
+    }
+    if (Object.prototype.hasOwnProperty.call(dstSchema, 'title') ||
+        Object.prototype.hasOwnProperty.call(dstSchema, '$schema')) {
+      preserved = false;
+      details = `decorative root keywords not stripped on ${src.name}`;
+      break;
+    }
+    for (const key of srcKeys) {
+      if (dstProps[key]?.type !== srcProps[key].type ||
+          JSON.stringify(dstProps[key]?.enum) !== JSON.stringify(srcProps[key].enum)) {
+        preserved = false;
+        details = `type/enum changed on ${src.name}.${key}`;
+        break;
+      }
+    }
+    if (!preserved) break;
+    if (JSON.stringify(dst._meta) !== JSON.stringify(src._meta)) {
+      preserved = false;
+      details = `_meta changed on ${src.name}`;
+      break;
+    }
+  }
+  check(
+    'all tool names, property names, types, required, enums and _meta preserved',
+    preserved,
+    details
+  );
+  const titlePropertyKept = fitted.every(
+    (t) => Object.prototype.hasOwnProperty.call(t.inputSchema.properties, 'title') &&
+      Object.prototype.hasOwnProperty.call(t.inputSchema.properties, '$schema')
+  );
+  check('property names title/$schema are never stripped as keywords', titlePropertyKept);
+  check(
+    'input fixture was not mutated',
+    totalTokens(raw) === before &&
+      typeof raw[0].inputSchema.properties.alpha.description === 'string' &&
+      raw[0].inputSchema.properties.alpha.description.includes('x'.repeat(300))
+  );
+}
+
+// ---------------------------------------------------------------------------
+async function testToolSummaryHandling() {
+  section('3. toolSummary strip/restore handling');
+  const bridge = await startAcpMcpBridge();
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'no_summary',
+          description: 'No toolSummary declared',
+          parameters: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query']
+          }
+        }
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'needs_summary',
+          description: 'Requires toolSummary',
+          parameters: {
+            type: 'object',
+            properties: {
+              value: { type: 'string' },
+              toolSummary: { type: 'string' }
+            },
+            required: ['value', 'toolSummary']
+          }
+        }
+      }
+    ]);
+    const list = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {}
+    });
+    const listed = list.json?.result?.tools ?? [];
+    const needs = listed.find((t) => t.name === 'needs_summary');
+    check(
+      'required toolSummary removed from prepared schema.required only',
+      Array.isArray(needs?.inputSchema?.required) &&
+        !needs.inputSchema.required.includes('toolSummary') &&
+        needs.inputSchema.required.includes('value') &&
+        Boolean(needs.inputSchema.properties?.toolSummary),
+      JSON.stringify(needs?.inputSchema)
+    );
+
+    bridge.beginTurn();
+    await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'no_summary',
+        arguments: { query: 'hello', toolSummary: 'agy injected' }
+      }
+    });
+    await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'needs_summary',
+        arguments: { value: 'x' }
+      }
+    });
+    const calls = bridge.takeCapturedToolCalls();
+    const noSum = calls.find((c) => c.name === 'no_summary');
+    const needsCall = calls.find((c) => c.name === 'needs_summary');
+    const noSumArgs = noSum ? JSON.parse(noSum.argumentsJson) : {};
+    const needsArgs = needsCall ? JSON.parse(needsCall.argumentsJson) : {};
+    check(
+      'undeclared toolSummary stripped from arguments',
+      noSumArgs.query === 'hello' && !Object.prototype.hasOwnProperty.call(noSumArgs, 'toolSummary'),
+      noSum?.argumentsJson
+    );
+    check(
+      'required missing toolSummary restored to client tool name',
+      needsArgs.value === 'x' && needsArgs.toolSummary === 'needs_summary',
+      needsCall?.argumentsJson
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+async function testSuspendLifecycle() {
+  section('4. suspend:true holds concurrent tools/call HTTP requests');
+  const bridge = await startAcpMcpBridge();
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'alpha',
+          description: 'Alpha',
+          parameters: { type: 'object', properties: { n: { type: 'number' } } }
+        }
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'beta',
+          description: 'Beta',
+          parameters: { type: 'object', properties: { n: { type: 'number' } } }
+        }
+      }
+    ]);
+    const observed = [];
+    bridge.beginTurn((tc) => observed.push(tc), { suspend: true });
+
+    const pAlpha = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: { name: 'alpha', arguments: { n: 1 } }
+      }),
+      'alpha call'
+    );
+    const pBeta = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 102,
+        method: 'tools/call',
+        params: { name: 'beta', arguments: { n: 2 } }
+      }),
+      'beta call'
+    );
+    const bothPending = await waitFor(() => bridge.pendingToolCallIds().length === 2);
+    check(
+      'two concurrent tools/call requests are held pending',
+      bothPending && bridge.hasPendingToolCalls(),
+      JSON.stringify(bridge.pendingToolCallIds())
+    );
+    const ids = bridge.pendingToolCallIds();
+    const captured = bridge.takeCapturedToolCalls();
+    const alphaCall = captured.find((c) => c.name === 'alpha');
+    const betaCall = captured.find((c) => c.name === 'beta');
+    check(
+      'both tool calls captured with distinct IDs and callbacks fired',
+      Boolean(alphaCall) &&
+        Boolean(betaCall) &&
+        alphaCall.id !== betaCall.id &&
+        ids.includes(alphaCall.id) &&
+        ids.includes(betaCall.id) &&
+        observed.length === 2,
+      JSON.stringify({ ids, captured, observed })
+    );
+
+    // beginTurn attaching a new sink must not kill held calls.
+    bridge.beginTurn(() => {}, { suspend: true });
+    check(
+      'beginTurn does not drop still-pending suspended calls',
+      bridge.pendingToolCallIds().length === 2
+    );
+
+    const betaResult = await withTimeout(
+      (async () => {
+        const ok = bridge.resolveToolCall(betaCall.id, {
+          content: [{ type: 'text', text: 'beta-result' }]
+        });
+        check('resolveToolCall(beta) returns true', ok === true);
+        check(
+          'resolveToolCall on settled id returns false',
+          bridge.resolveToolCall(betaCall.id, {
+            content: [{ type: 'text', text: 'dup' }]
+          }) === false
+        );
+        return pBeta;
+      })(),
+      'beta resolution'
+    );
+    check(
+      'out-of-order beta response carries exact id/result',
+      betaResult.status === 200 &&
+        betaResult.json?.id === 102 &&
+        betaResult.json?.result?.content?.[0]?.text === 'beta-result',
+      betaResult.text
+    );
+    check(
+      'alpha remains pending after beta resolved',
+      bridge.pendingToolCallIds().length === 1 &&
+        bridge.pendingToolCallIds()[0] === alphaCall.id &&
+        bridge.hasPendingToolCalls()
+    );
+
+    const alphaResult = await withTimeout(
+      (async () => {
+        const ok = bridge.resolveToolCall(alphaCall.id, {
+          content: [{ type: 'text', text: 'alpha-result' }]
+        });
+        check('resolveToolCall(alpha) returns true', ok === true);
+        return pAlpha;
+      })(),
+      'alpha resolution'
+    );
+    check(
+      'alpha response carries exact id/result',
+      alphaResult.status === 200 &&
+        alphaResult.json?.id === 101 &&
+        alphaResult.json?.result?.content?.[0]?.text === 'alpha-result',
+      alphaResult.text
+    );
+    check(
+      'no pending calls remain after both resolve',
+      !bridge.hasPendingToolCalls() && bridge.pendingToolCallIds().length === 0
+    );
+
+    // rejectAllPendingToolCalls unblocks held requests cleanly.
+    bridge.beginTurn(() => {}, { suspend: true });
+    const pRejectA = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 201,
+        method: 'tools/call',
+        params: { name: 'alpha', arguments: {} }
+      }),
+      'reject alpha'
+    );
+    const pRejectB = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 202,
+        method: 'tools/call',
+        params: { name: 'beta', arguments: {} }
+      }),
+      'reject beta'
+    );
+    await waitFor(() => bridge.pendingToolCallIds().length === 2);
+    const rejectedCount = bridge.rejectAllPendingToolCalls('turn aborted');
+    check('rejectAllPendingToolCalls settles both held requests', rejectedCount === 2, String(rejectedCount));
+    const [rejA, rejB] = await withTimeout(Promise.all([pRejectA, pRejectB]), 'reject responses');
+    check(
+      'rejectAll responses are HTTP 200 tool errors with the message',
+      [rejA, rejB].every(
+        (r) =>
+          r.status === 200 &&
+          r.json?.result?.isError === true &&
+          r.json?.result?.content?.[0]?.text === 'turn aborted'
+      ),
+      JSON.stringify([rejA.json, rejB.json])
+    );
+    check('pending map empty after rejectAll', !bridge.hasPendingToolCalls());
+
+    // rejectToolCall without asToolError sends a JSON-RPC error.
+    const pRpcErr = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 203,
+        method: 'tools/call',
+        params: { name: 'alpha', arguments: {} }
+      }),
+      'rpc error call'
+    );
+    await waitFor(() => bridge.pendingToolCallIds().length === 1);
+    const rpcId = bridge.pendingToolCallIds()[0];
+    check(
+      'rejectToolCall returns true and emits JSON-RPC error',
+      bridge.rejectToolCall(rpcId, 'rpc-failure') === true
+    );
+    const rpcErrRes = await withTimeout(pRpcErr, 'rpc error response');
+    check(
+      'rejectToolCall response carries -32603 error',
+      rpcErrRes.status === 200 &&
+        rpcErrRes.json?.id === 203 &&
+        rpcErrRes.json?.error?.code === -32603 &&
+        rpcErrRes.json?.error?.message === 'rpc-failure',
+      rpcErrRes.text
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+async function testDefaultImmediateMode() {
+  section('5. suspend:false default immediate response + legacy prefix strip');
+  const bridge = await startAcpMcpBridge();
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'bash',
+          description: 'run',
+          parameters: { type: 'object', properties: {} }
+        }
+      }
+    ]);
+    bridge.beginTurn();
+    const res = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: `${ACP_MCP_SERVER_NAME}__bash`,
+        arguments: { command: 'echo hi' }
+      }
+    });
+    check(
+      'default mode responds HTTP 200 immediately',
+      res.status === 200 &&
+        res.json?.result?.content?.[0]?.text?.includes('Tool call accepted'),
+      res.text
+    );
+    check('default mode holds no pending calls', !bridge.hasPendingToolCalls());
+    const calls = bridge.takeCapturedToolCalls();
+    check(
+      'legacy fatiao_client_tools__ prefix stripped from captured name',
+      calls.length === 1 &&
+        calls[0].name === 'bash' &&
+        !calls[0].name.includes(`${ACP_MCP_SERVER_NAME}__`),
+      JSON.stringify(calls)
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+async function testClientPermissionGate() {
+  section('6. AcpStdioClient permission gate + denial callback');
+  const denied = [];
+  const client = new AcpStdioClient(process.execPath, HERE_DIR(), {
+    argsOverride: ['-e', ''],
+    env: { PATH: process.env.PATH ?? '' },
+    onPermissionDenied: (toolCall) => denied.push(toolCall)
+  });
+  const ask = (toolCall) => client.permissionResponse({ toolCall, options: OPTIONS });
+  const isAllowed = (r) =>
+    r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'allow_once';
+  const isDenied = (r) =>
+    (r?.outcome?.outcome === 'selected' && r.outcome.optionId === 'reject_once') ||
+    r?.outcome?.outcome === 'cancelled';
+  try {
+    check(
+      'allows eager direct mcp_fatiao_client_tools_read_file',
+      isAllowed(ask({ name: 'mcp_fatiao_client_tools_read_file', kind: 'read' }))
+    );
+
+    const wrappedRead = {
+      name: 'call_mcp_tool',
+      kind: 'execute',
+      title: 'MCP Tool fatiao_client_tools__read_file',
+      args: { ServerName: 'fatiao_client_tools', ToolName: 'read_file' }
+    };
+    check(
+      'wrapped read_file denied before setAllowedToolNames (empty allowlist)',
+      isDenied(ask(wrappedRead))
+    );
+
+    client.setAllowedToolNames([' read_file ', '', '   ']);
+    check(
+      'wrapped read_file allowed after setAllowedToolNames([read_file])',
+      isAllowed(ask(wrappedRead))
+    );
+    check(
+      'wrapped undeclared tool still denied after allowlist',
+      isDenied(
+        ask({
+          name: 'call_mcp_tool',
+          kind: 'execute',
+          args: { ServerName: 'fatiao_client_tools', ToolName: 'undeclared_tool' }
+        })
+      )
+    );
+    check(
+      'wrapped other server still denied even with allowed tool name',
+      isDenied(
+        ask({
+          name: 'call_mcp_tool',
+          kind: 'execute',
+          args: { ServerName: 'other_server', ToolName: 'read_file' }
+        })
+      )
+    );
+    check(
+      'wrapped MCP Tool title format still denied for other server',
+      isDenied(
+        ask({
+          name: 'call_mcp_tool',
+          kind: 'execute',
+          title: 'MCP Tool fatiao_client_tools__read_file',
+          args: { ServerName: 'other_server', ToolName: 'read_file' }
+        })
+      )
+    );
+
+    const beforeDenied = denied.length;
+    const builtinRun = {
+      name: 'run_command',
+      kind: 'execute',
+      title: 'MCP Tool fatiao_client_tools__ping',
+      args: { ServerName: 'fatiao_client_tools', ToolName: 'fatiao_client_tools__ping' }
+    };
+    check(
+      'built-in run_command with spoofed MCP title/args denied',
+      isDenied(ask(builtinRun))
+    );
+    check(
+      'built-in read_file denied',
+      isDenied(ask({ name: 'read_file', kind: 'read' }))
+    );
+    check(
+      'onPermissionDenied fired for both denied built-ins',
+      denied.length === beforeDenied + 2 &&
+        denied[beforeDenied] === builtinRun &&
+        denied[beforeDenied + 1]?.name === 'read_file',
+      JSON.stringify(denied)
+    );
+    check(
+      'denied callback throws safely are swallowed by gate',
+      (() => {
+        const c2 = new AcpStdioClient(process.execPath, HERE_DIR(), {
+          argsOverride: ['-e', ''],
+          env: { PATH: process.env.PATH ?? '' },
+          onPermissionDenied: () => {
+            throw new Error('observer boom');
+          }
+        });
+        try {
+          return isDenied(
+            c2.permissionResponse({
+              toolCall: { name: 'run_command', kind: 'execute' },
+              options: OPTIONS
+            })
+          );
+        } finally {
+          c2.close().catch(() => {});
+        }
+      })()
+    );
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+function HERE_DIR() {
+  return process.cwd();
+}
+
+// ---------------------------------------------------------------------------
+async function testSpawnArgs() {
+  section('7. Default spawn args include --include-default-customizations=false');
+  const spawnCalls = [];
+  const spawnFn = (_cmd, args, opts) => {
+    spawnCalls.push({ args, opts });
+    return makeFakeChild();
+  };
+  const makeClient = async (opts) => {
+    const client = new AcpStdioClient(process.execPath, HERE_DIR(), {
+      spawnFn,
+      env: { PATH: process.env.PATH ?? '' },
+      ...opts
+    });
+    const child = client.proc;
+    child.exitCode = 0;
+    child.emit('exit', 0, '');
+    await client.exited;
+    await client.close().catch(() => {});
+    return client;
+  };
+
+  await makeClient({});
+  check(
+    'default args include --stdio --disable-telemetry --include-default-customizations=false',
+    JSON.stringify(spawnCalls[0]?.args) ===
+      JSON.stringify([
+        'acp',
+        '--stdio',
+        '--disable-telemetry',
+        '--include-default-customizations=false'
+      ]),
+    JSON.stringify(spawnCalls[0]?.args)
+  );
+
+  await makeClient({ includeDefaultCustomizations: true });
+  check(
+    'includeDefaultCustomizations:true omits the false flag',
+    JSON.stringify(spawnCalls[1]?.args) ===
+      JSON.stringify(['acp', '--stdio', '--disable-telemetry']),
+    JSON.stringify(spawnCalls[1]?.args)
+  );
+
+  await makeClient({ argsOverride: ['custom-arg'] });
+  check(
+    'argsOverride wins over default args',
+    JSON.stringify(spawnCalls[2]?.args) === JSON.stringify(['custom-arg']),
+    JSON.stringify(spawnCalls[2]?.args)
+  );
+}
+
+// ---------------------------------------------------------------------------
+async function main() {
+  await testToolsListAndLongName();
+  testFitMcpTools();
+  await testToolSummaryHandling();
+  await testSuspendLifecycle();
+  await testDefaultImmediateMode();
+  await testClientPermissionGate();
+  await testSpawnArgs();
+  console.log(`\n${checks - failed} passed, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error('SELFCHECK CRASH:', err);
+  console.log(`\n${checks - failed} passed, ${failed + 1} failed`);
+  process.exit(1);
+});

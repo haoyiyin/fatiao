@@ -228,6 +228,30 @@ eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
   const cfg = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], output_config: { effort: 'high' } }, 'up', 'anthropic')
   eq(cfg.reasoning.effort, 'high')
 }
+// translateAnthropicToOpenAI: prompt_cache_key and reasoning_effort forwarding
+{
+  const explicit = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], prompt_cache_key: 'pc-anth-1' }, 'up')
+  eq(explicit.prompt_cache_key, 'pc-anth-1', 'anthropic->openai forwards explicit prompt_cache_key')
+  const derived = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], metadata: { user_id: 'user-anth-1' } }, 'up')
+  eq(derived.prompt_cache_key, 'user-anth-1', 'anthropic->openai derives prompt_cache_key from metadata.user_id')
+  const fromSession = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], session_id: 'sess-anth-1' }, 'up')
+  eq(fromSession.prompt_cache_key, 'sess-anth-1', 'anthropic->openai derives prompt_cache_key via deriveRelaySessionKey')
+
+  const fromConfig = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], output_config: { effort: 'high' } }, 'up')
+  eq(fromConfig.reasoning_effort, 'high', 'anthropic->openai forwards output_config.effort')
+  const fromBudgetLow = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 1024 } }, 'up')
+  eq(fromBudgetLow.reasoning_effort, 'low', 'anthropic->openai maps thinking budget 1024 to low')
+  const fromBudgetMedium = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 4096 } }, 'up')
+  eq(fromBudgetMedium.reasoning_effort, 'medium', 'anthropic->openai maps thinking budget 4096 to medium')
+  const fromBudgetHigh = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 16000 } }, 'up')
+  eq(fromBudgetHigh.reasoning_effort, 'high', 'anthropic->openai maps thinking budget 16000 to high')
+
+  const bare = translateAnthropicToOpenAI({ messages: [{ role: 'user', content: 'hi' }] }, 'up')
+  eq(bare.prompt_cache_key, undefined, 'anthropic->openai omits prompt_cache_key when absent')
+  eq(bare.reasoning_effort, undefined, 'anthropic->openai omits reasoning_effort when absent')
+  ok(!('prompt_cache_key' in bare), 'anthropic->openai does not set prompt_cache_key key')
+  ok(!('reasoning_effort' in bare), 'anthropic->openai does not set reasoning_effort key')
+}
 // preserve historical encrypted reasoning items
 {
   const item = { type: 'reasoning', encrypted_content: 'enc-123', summary: [{ type: 'summary_text', text: 'x' }] }

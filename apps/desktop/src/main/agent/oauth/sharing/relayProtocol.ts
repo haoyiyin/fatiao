@@ -409,6 +409,10 @@ export function translateAnthropicToOpenAI(body: Record<string, unknown>, upstre
   else if (tc.type === 'none') out.tool_choice = 'none'
   else if (tc.type === 'any') out.tool_choice = 'required'
   else if (tc.type === 'tool') out.tool_choice = { type: 'function', function: { name: str(tc.name) } }
+  const promptCacheKey = firstNonEmptyString(body.prompt_cache_key) || deriveRelaySessionKey(body)
+  if (promptCacheKey) out.prompt_cache_key = promptCacheKey
+  const effort = reasoningEffortFromRequest(body, 'anthropic')
+  if (effort) out.reasoning_effort = effort
   return out
 }
 
