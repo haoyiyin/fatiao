@@ -6,6 +6,7 @@ import { QuotaRing } from './QuotaRing'
 import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
 import {
+  defaultSharingLimitsForProvider,
   FatiaoSharingModal,
   formatUsdFromUnits,
   normalizeSharingSnapshot,
@@ -784,15 +785,16 @@ export function OAuthProvidersSection(
 
   const openLimitsPopover = useCallback((providerId: string) => {
     const item = findSharingProvider(sharingStatus, providerId)
+    const defaults = defaultSharingLimitsForProvider(providerId)
     setLimitsDraft({
       maxConcurrency:
         typeof item?.maxConcurrency === 'number' && Number.isFinite(item.maxConcurrency)
           ? item.maxConcurrency
-          : SHARING_DEFAULT_CONCURRENCY,
+          : defaults.maxConcurrency,
       maxRpm:
         typeof item?.maxRpm === 'number' && Number.isFinite(item.maxRpm)
           ? item.maxRpm
-          : SHARING_DEFAULT_RPM,
+          : defaults.maxRpm,
     })
     setLimitsError(null)
     setLimitsOpenProviderId(providerId)
@@ -1780,14 +1782,18 @@ export function OAuthProvidersSection(
                 </div>
                 {chatgptLocked && (
                   <div className="ft-chatgpt-downgrade-notice" data-ft-chatgpt-downgrade-notice="1" role="alert">
-                    {chatgptDowngrade?.requestedModel
+                    {chatgptDowngrade?.requestedModel && chatgptDowngrade?.actualModel && chatgptDowngrade.actualModel !== chatgptDowngrade.requestedModel
                       ? t(locale, 'oauth.chatgpt.downgradeNotice', {
                           requested: chatgptDowngrade.requestedModel,
-                          actual: chatgptDowngrade.actualModel ?? '',
+                          actual: chatgptDowngrade.actualModel,
                         })
-                      : t(locale, 'oauth.chatgpt.downgradeNoticeActual', {
-                          actual: chatgptDowngrade?.actualModel ?? '',
-                        })}
+                      : chatgptDowngrade?.requestedModel
+                        ? t(locale, 'oauth.chatgpt.downgradeNoticeProbe', {
+                            requested: chatgptDowngrade.requestedModel,
+                          })
+                        : t(locale, 'oauth.chatgpt.downgradeNoticeActual', {
+                            actual: chatgptDowngrade?.actualModel ?? '',
+                          })}
                   </div>
                 )}
                 {isChatgptRow && chatgptRecheckError && (
@@ -1851,14 +1857,15 @@ export function OAuthProvidersSection(
                 <div className="ft-oauth-row-actions">
                   {sharingEligible && (() => {
                     const providerState = sharingProviderState(sharingStatus, row.id!)
+                    const defaults = defaultSharingLimitsForProvider(row.id)
                     const currentMaxConcurrency =
                       typeof providerSharingItem?.maxConcurrency === 'number' && Number.isFinite(providerSharingItem.maxConcurrency)
                         ? providerSharingItem.maxConcurrency
-                        : SHARING_DEFAULT_CONCURRENCY
+                        : defaults.maxConcurrency
                     const currentMaxRpm =
                       typeof providerSharingItem?.maxRpm === 'number' && Number.isFinite(providerSharingItem.maxRpm)
                         ? providerSharingItem.maxRpm
-                        : SHARING_DEFAULT_RPM
+                        : defaults.maxRpm
                     const limitsOpen = limitsOpenProviderId === row.id!
                     return (
                       <>

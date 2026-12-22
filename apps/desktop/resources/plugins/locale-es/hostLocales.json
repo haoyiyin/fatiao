@@ -988,8 +988,8 @@
     "oauth.sharing.giftCardDeleteFailed": "No se pudo eliminar la tarjeta de regalo. Inténtalo de nuevo.",
     "oauth.sharing.giftCardCreateSuccess": "Tarjeta de regalo creada.",
     "oauth.sharing.giftCardLimitReached": "Has alcanzado el máximo de {max} tarjetas de regalo activas.",
-    "oauth.chatgpt.downgradeNotice": "Se detectó una degradación de ChatGPT (solicitado {requested} -> real {actual}). La compartición se pausó automáticamente y no se puede reactivar hasta que se recupere.",
-    "oauth.chatgpt.downgradeNoticeActual": "Se detectó una degradación de ChatGPT (modelo real: {actual}). La compartición se pausó automáticamente y no se puede reactivar hasta que se recupere.",
+    "oauth.chatgpt.downgradeNotice": "Se detectó una degradación de ChatGPT (solicitado {requested} -> real {actual}). La compartición y el uso local se pausaron automáticamente hasta que se recupere.",
+    "oauth.chatgpt.downgradeNoticeActual": "Se detectó una degradación de ChatGPT (modelo real: {actual}). La compartición y el uso local se pausaron automáticamente hasta que se recupere.",
     "oauth.chatgpt.recheck": "Volver a comprobar",
     "oauth.chatgpt.rechecking": "Comprobando…",
     "oauth.chatgpt.recheckCooldown": "Volver a comprobar ({time})",
@@ -1022,6 +1022,9 @@
     "settings.approval.scopeSession": "Sesión",
     "settings.approval.scopeProject": "Proyecto",
     "settings.approval.revoke": "Revocar",
-    "settings.approval.clearAll": "Borrar todo"
+    "settings.approval.clearAll": "Borrar todo",
+    "oauth.chatgpt.downgradeNoticeProbe": "Se detectó una degradación de ChatGPT (falló la prueba activa en {requested}). La compartición y el uso local se pausaron automáticamente hasta que se recupere.",
+    "composer.model.badge.downgraded": "Degradado",
+    "chat.err.E_CHATGPT_DOWNGRADED": "Tu cuenta de ChatGPT está degradada actualmente. La compartición y el uso local están pausados. Cambia a otro modelo o vuelve a comprobar en Configuración → Modelo."
   }
 }

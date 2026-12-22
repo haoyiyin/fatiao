@@ -19,9 +19,9 @@ import type { OAuthModelDef, QuotaSnapshot } from '../types'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
 import {
+  CHATGPT_AUTO_PROBE_INTERVAL_MS,
   CHATGPT_PROBE_COOLDOWN_MS,
-  DEFAULT_PROVIDER_MAX_CONCURRENCY,
-  DEFAULT_PROVIDER_MAX_RPM,
+  defaultProviderSharingLimits,
   MAX_PROVIDER_MAX_CONCURRENCY,
   MAX_PROVIDER_MAX_RPM,
   MIN_PROVIDER_MAX_CONCURRENCY,
@@ -97,6 +97,10 @@ export type SharingManagerDeps = {
   getLocalInFlightCount?: (providerId: string) => number
   nowFn?: () => number
   probeCooldownMs?: number
+  autoProbeIntervalMs?: number
+  autoProbeInitialDelayMs?: number
+  autoProbeRetryDelayMs?: number
+  onChatgptDowngradeChanged?: (downgraded: boolean) => void
   clientVersion?: string
   clientPlatform?: string
 }
@@ -373,6 +377,9 @@ export class SharingManager {
   private lastError: string | undefined
   private lastOrigin: string | undefined
   private suspended = false
+  private chatgptProbeInFlight: Promise<ChatgptProbeResult> | null = null
+  private autoProbeTimer: ReturnType<typeof setTimeout> | null = null
+  private autoProbeSchedulerActive = false
   private rpmTimestampsByProvider = new Map<string, number[]>()
   private providerCooldowns = new Map<string, { until: number; reason: string }>()
   private providerPoolCooldowns = new Map<string, PoolCooldown[]>()
@@ -432,15 +439,16 @@ export class SharingManager {
     const entry = settings.providerLimits?.[providerId]
     const mc = entry?.maxConcurrency
     const rpm = entry?.maxRpm
+    const defaults = defaultProviderSharingLimits(providerId)
     return {
       maxConcurrency:
         typeof mc === 'number' && Number.isInteger(mc) && mc >= MIN_PROVIDER_MAX_CONCURRENCY && mc <= MAX_PROVIDER_MAX_CONCURRENCY
           ? mc
-          : DEFAULT_PROVIDER_MAX_CONCURRENCY,
+          : defaults.maxConcurrency,
       maxRpm:
         typeof rpm === 'number' && Number.isInteger(rpm) && rpm >= MIN_PROVIDER_MAX_RPM && rpm <= MAX_PROVIDER_MAX_RPM
           ? rpm
-          : DEFAULT_PROVIDER_MAX_RPM,
+          : defaults.maxRpm,
     }
   }
 
@@ -1226,10 +1234,12 @@ export class SharingManager {
 
   async pauseForSuspend(): Promise<void> {
     this.suspended = true
+    if (this.autoProbeTimer) { clearTimeout(this.autoProbeTimer); this.autoProbeTimer = null }
     await this.stopAndDrain(8000, { syncDisabled: false }).catch(() => {})
   }
   async resumeFromSuspend(): Promise<void> {
     this.suspended = false
+    if (this.autoProbeSchedulerActive && !this.disposed) this.scheduleChatgptAutoProbe()
     if (this.getSettings().enabled) void this.connect().catch(() => {})
   }
   async resyncProviders(): Promise<void> {
@@ -1246,6 +1256,7 @@ export class SharingManager {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.stopChatgptAutoProbeScheduler()
     await this.stopAndDrain(2000).catch(() => {})
   }
 
@@ -1355,6 +1366,7 @@ export class SharingManager {
   async handleChatgptObservation(obs: ChatgptObservation): Promise<void> {
     const current = this.getSettings()
     const existing = current.chatgptDowngrade
+    const prevDowngraded = existing?.downgraded === true
     if (obs.kind === 'downgraded') {
       const next: ChatgptDowngradeStatus = {
         downgraded: true,
@@ -1365,24 +1377,130 @@ export class SharingManager {
         source: obs.source,
         ...(existing?.lastProbeAt ? { lastProbeAt: existing.lastProbeAt } : {}),
         ...(existing?.probeCooldownUntil ? { probeCooldownUntil: existing.probeCooldownUntil } : {}),
+        ...(existing?.lastAutoProbeAt ? { lastAutoProbeAt: existing.lastAutoProbeAt } : {}),
       }
       const pausedProviders = { ...(current.pausedProviders ?? {}), 'chatgpt-api': true }
       this.setSettings({ chatgptDowngrade: next, pausedProviders })
-      try { await this.sync({ enabled: current.enabled }) } catch (err) {
-        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      if (current.enabled === true) {
+        try { await this.sync({ enabled: current.enabled }) } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+      }
+      if (prevDowngraded !== true) {
+        try { this.deps.onChatgptDowngradeChanged?.(true) } catch {}
       }
       const status = await this.getStatus()
       this.emit(status)
       return
     }
-    if (current.chatgptDowngrade?.downgraded === true) {
+    if (prevDowngraded === true) {
       const next: ChatgptDowngradeStatus = { ...current.chatgptDowngrade, downgraded: false }
       // Passive recovery only clears the lockout; the user explicitly re-enables
       // sharing for chatgpt-api (never auto-unpaused here).
       this.setSettings({ chatgptDowngrade: next })
+      try { this.deps.onChatgptDowngradeChanged?.(false) } catch {}
       const status = await this.getStatus()
       this.emit(status)
     }
+  }
+
+  private executeChatgptProbe(): Promise<ChatgptProbeResult> {
+    if (this.chatgptProbeInFlight) return this.chatgptProbeInFlight
+    const probe = this.deps.runChatgptProbe
+    if (!probe) return Promise.reject(new Error('ChatGPT probe unavailable'))
+    const run = Promise.resolve()
+      .then(() => probe())
+      .finally(() => {
+        if (this.chatgptProbeInFlight === run) this.chatgptProbeInFlight = null
+      })
+    this.chatgptProbeInFlight = run
+    return run
+  }
+
+  startChatgptAutoProbeScheduler(): void {
+    if (this.disposed) return
+    this.autoProbeSchedulerActive = true
+    this.scheduleChatgptAutoProbe()
+  }
+
+  stopChatgptAutoProbeScheduler(): void {
+    this.autoProbeSchedulerActive = false
+    if (this.autoProbeTimer) {
+      clearTimeout(this.autoProbeTimer)
+      this.autoProbeTimer = null
+    }
+  }
+
+  getNextChatgptAutoProbeDelayMs(now = this.now()): number {
+    const lastAutoProbeAt = this.getSettings().chatgptDowngrade?.lastAutoProbeAt
+    const intervalMs = Math.max(1, this.deps.autoProbeIntervalMs ?? CHATGPT_AUTO_PROBE_INTERVAL_MS)
+    if (typeof lastAutoProbeAt === 'string' && lastAutoProbeAt.trim() !== '') {
+      const lastMs = Date.parse(lastAutoProbeAt)
+      if (Number.isFinite(lastMs)) {
+        const elapsed = now - lastMs
+        if (elapsed >= intervalMs) return 0
+        if (elapsed < 0) return intervalMs
+        return intervalMs - elapsed
+      }
+    }
+    return 0
+  }
+
+  private scheduleChatgptAutoProbe(overrideDelayMs?: number): void {
+    if (this.autoProbeTimer) {
+      clearTimeout(this.autoProbeTimer)
+      this.autoProbeTimer = null
+    }
+    if (!this.autoProbeSchedulerActive || this.disposed || this.suspended || !this.deps.runChatgptProbe) return
+    const dueIn = overrideDelayMs !== undefined ? Math.max(0, overrideDelayMs) : this.getNextChatgptAutoProbeDelayMs()
+    const initialDelayMs = Math.max(0, this.deps.autoProbeInitialDelayMs ?? 30_000)
+    const delay = overrideDelayMs !== undefined ? dueIn : (dueIn === 0 ? initialDelayMs : dueIn)
+    const waitMs = Math.min(delay, 2_147_000_000)
+    this.autoProbeTimer = setTimeout(() => {
+      this.autoProbeTimer = null
+      void this.runScheduledChatgptProbeIfDue().catch(() => {})
+    }, waitMs)
+    this.autoProbeTimer.unref?.()
+  }
+
+  async runScheduledChatgptProbeIfDue(): Promise<{ ran: boolean; skippedReason?: string; result?: ChatgptProbeResult }> {
+    if (this.disposed || this.suspended || !this.deps.runChatgptProbe) return { ran: false, skippedReason: 'inactive' }
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const chatgpt = providers.find((p) => p.providerId === 'chatgpt-api')
+    const intervalMs = Math.max(1, this.deps.autoProbeIntervalMs ?? CHATGPT_AUTO_PROBE_INTERVAL_MS)
+    if (!chatgpt?.signedIn) {
+      if (this.autoProbeSchedulerActive && !this.disposed) this.scheduleChatgptAutoProbe(intervalMs)
+      return { ran: false, skippedReason: 'signed_out' }
+    }
+    const dueIn = this.getNextChatgptAutoProbeDelayMs(this.now())
+    if (dueIn > 0) {
+      this.scheduleChatgptAutoProbe(dueIn)
+      return { ran: false, skippedReason: 'not_due' }
+    }
+    let result: ChatgptProbeResult
+    try {
+      result = await this.executeChatgptProbe()
+    } catch {
+      this.scheduleChatgptAutoProbe(this.deps.autoProbeRetryDelayMs ?? 60 * 60 * 1000)
+      return { ran: false, skippedReason: 'probe_error' }
+    }
+    const probedAt = new Date(this.now()).toISOString()
+    const latest = this.getSettings()
+    const stamped: ChatgptDowngradeStatus = {
+      ...(latest.chatgptDowngrade ?? { downgraded: false }),
+      lastAutoProbeAt: probedAt,
+    }
+    this.setSettings({ chatgptDowngrade: stamped })
+    await this.handleChatgptObservation({
+      kind: result.downgraded ? 'downgraded' : 'healthy',
+      requestedModel: result.requestedModel,
+      actualModel: result.actualModel,
+      reason: result.reason,
+      source: 'probe',
+      observedAt: probedAt,
+    })
+    this.scheduleChatgptAutoProbe(intervalMs)
+    return { ran: true, result }
   }
 
   async recheckChatgptDowngrade(): Promise<{
@@ -1406,9 +1524,7 @@ export class SharingManager {
       const minutes = Math.max(1, Math.ceil(remainingMs / 60_000))
       throw new Error(`ChatGPT downgrade re-check on cooldown; retry in ${seconds}s (${minutes}m)`)
     }
-    const probe = this.deps.runChatgptProbe
-    if (!probe) throw new Error('ChatGPT probe unavailable')
-    const result = await probe()
+    const result = await this.executeChatgptProbe()
 
     const lastProbeAt = new Date(now).toISOString()
     const probeCooldownUntil = new Date(now + cooldownMs).toISOString()
@@ -1417,6 +1533,7 @@ export class SharingManager {
       ...(latest.chatgptDowngrade ?? { downgraded: false }),
       lastProbeAt,
       probeCooldownUntil,
+      ...(latest.chatgptDowngrade?.lastAutoProbeAt ? { lastAutoProbeAt: latest.chatgptDowngrade.lastAutoProbeAt } : {}),
     }
     this.setSettings({ chatgptDowngrade: stamped })
     await this.handleChatgptObservation({
