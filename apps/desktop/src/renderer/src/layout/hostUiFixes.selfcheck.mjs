@@ -310,24 +310,19 @@ function c13Failures(src = customModels) {
 expectGreen('C13 CustomModelsSection probe/save try-finally + savingRef', c13Failures)
 expectRed('C13 savingRef never set', mutate(customModels, 'savingRef.current = true', 'savingRef.current = false'), c13Failures)
 
-// ── C14 — roving tab stop: triggerTabIndex + ModelPicker passes 0/-1 ───────
+// ── C14 (#84) — single global ThinkingLevelPicker trigger + clean ModelPicker rows ─
 function c14Failures(levelSrc = thinkingLevel, pickerSrc = modelPicker) {
   const failures = []
-  if (!/triggerTabIndex\?: number/.test(levelSrc)) failures.push('ThinkingLevelType prop triggerTabIndex missing')
-  if (!/triggerTabIndex = 0,/.test(levelSrc)) failures.push('triggerTabIndex default missing')
-  if (!/tabIndex=\{triggerTabIndex\}/.test(levelSrc)) failures.push('level trigger no longer consumes triggerTabIndex')
-  if (!pickerSrc.includes('triggerTabIndex: index === active ? 0 : -1')) {
-    failures.push('ModelPicker no longer maps active row to tabIndex 0 and others to -1')
-  }
-  if (!/isValidElement\(trailingRaw\)[\s\S]{0,260}cloneElement\([\s\S]{0,220}triggerTabIndex/.test(pickerSrc)) {
-    failures.push('ModelPicker no longer clones the trailing control with the roving tab stop')
-  }
+  if (!/export function ThinkingLevelPicker\b/.test(levelSrc)) failures.push('global ThinkingLevelPicker export missing')
+  if (!/data-ft-thinking-picker="1"/.test(levelSrc)) failures.push('global ThinkingLevelPicker trigger marker missing')
+  if (!/aria-haspopup="menu"/.test(levelSrc)) failures.push('ThinkingLevelPicker menu aria-haspopup missing')
+  if (/renderRowTrailing/.test(pickerSrc)) failures.push('ModelPicker reintroduced removed per-row renderRowTrailing')
   return failures
 }
-expectGreen('C14 ThinkingLevelRowControl triggerTabIndex wired by ModelPicker', c14Failures)
+expectGreen('C14 (#84) global ThinkingLevelPicker trigger and clean ModelPicker rows', c14Failures)
 expectRed(
-  'C14 ModelPicker gives every row the same tab stop',
-  mutate(modelPicker, 'triggerTabIndex: index === active ? 0 : -1', 'triggerTabIndex: 0'),
+  'C14 ModelPicker reintroduces per-row renderRowTrailing',
+  `${modelPicker}\n// renderRowTrailing`,
   (broken) => c14Failures(thinkingLevel, broken),
 )
 

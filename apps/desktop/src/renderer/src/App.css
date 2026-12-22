@@ -7940,18 +7940,18 @@ html[data-platform="darwin"] .ft-bot-rail {
   border: var(--ft-border-strong);
 }
 .ft-giftcard-modal .ant-modal-header {
-  background: transparent !important;
-  border: none !important;
-  border-bottom: none !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: none;
+  border-bottom: none;
+  box-shadow: none;
   padding: 0 28px 0 0;
   margin-bottom: 12px;
 }
 .ft-giftcard-modal .ant-modal-title {
-  background: transparent !important;
-  border: none !important;
-  outline: none !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
   color: var(--ft-text-title);
 }
 .ft-giftcard-modal .ant-modal-close {
@@ -7973,18 +7973,18 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-modal .ant-modal-header {
   flex: 0 0 auto;
-  background: transparent !important;
-  border: none !important;
-  border-bottom: none !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: none;
+  border-bottom: none;
+  box-shadow: none;
   padding: 0 28px 0 0;
   margin-bottom: 12px;
 }
 .ft-sharing-modal .ant-modal-title {
-  background: transparent !important;
-  border: none !important;
-  outline: none !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
   color: var(--ft-text-title);
 }
 .ft-sharing-modal .ant-modal-close {
