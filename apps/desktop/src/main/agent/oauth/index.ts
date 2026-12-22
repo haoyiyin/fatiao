@@ -30,7 +30,7 @@ import type { FatiaoGiftCardRedeemResult, FatiaoSharingGiftCardItem, FatiaoShari
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/shared'
 import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
-import { runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
+import { CHATGPT_PROBE_FLAGSHIP_MODELS, runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
 import { getOmpPassClientVersion, setOmpPassClientVersion } from './providers/ompPass'
 import { getGrokClientVersion, setGrokClientVersion } from './providers/grok'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
@@ -59,6 +59,21 @@ let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
 let _appVersion: string | undefined
+
+/** User-facing lockout descriptor while ChatGPT is downgraded; null when healthy or settings unavailable. */
+export function getChatgptDowngradeBlock(): { code: string; message: string } | null {
+  let downgraded = false
+  try {
+    downgraded = getSharingSettings().chatgptDowngrade?.downgraded === true
+  } catch {
+    return null
+  }
+  if (!downgraded) return null
+  return {
+    code: 'E_CHATGPT_DOWNGRADED',
+    message: 'E_CHATGPT_DOWNGRADED: ChatGPT account is currently downgraded; sharing and local use are paused until recovered.',
+  }
+}
 
 function createSharingManagerForHost(): SharingManager {
   let mgr: SharingManager
@@ -104,6 +119,7 @@ function createSharingManagerForHost(): SharingManager {
     },
     refreshFatiaoQuota: async () => { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) },
     emitEvent: (payload) => _sendEvent?.(payload),
+    onChatgptDowngradeChanged: () => { notifyOAuthProvidersChanged() },
     onProtocolConfig: (cfg) => {
       let changed = false
       if (cfg.codexClientVersion && cfg.codexClientVersion !== getCodexProtocolVersion()) {
@@ -147,8 +163,7 @@ function createSharingManagerForHost(): SharingManager {
       if (!requestedModel) {
         const discovered = await discoverProviderModels(adapter, current).catch(() => ({ models: [] as OAuthModelDef[] }))
         const ids = discovered.models.map((m) => m.id)
-        const flagshipOrder = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-5.4', 'gpt-5.3-codex']
-        requestedModel = flagshipOrder.find((id) => ids.includes(id)) ?? ids[0] ?? 'gpt-5.4'
+        requestedModel = CHATGPT_PROBE_FLAGSHIP_MODELS.find((id) => ids.includes(id)) ?? ids[0] ?? 'gpt-5.4'
       }
       return runChatgptDowngradeProbe({
         requestedModel,
@@ -358,6 +373,7 @@ export async function initOAuthHost(): Promise<void> {
     const gateway = await startOAuthGateway({
       dataRoot: _dataRoot!,
       credentialStore: _credStore!,
+      isProviderBlocked: (providerId) => (providerId === 'chatgpt-api' ? getChatgptDowngradeBlock() : null),
       onPassiveQuota: (snap) => {
         _quotaService?.recordPassiveSnapshot(snap)
       },
@@ -407,6 +423,9 @@ export async function initOAuthHost(): Promise<void> {
         void _sharingManager.reconcileAndConnect().catch(() => {})
       }
     }
+    // Always arm the 72h automatic downgrade probe, even when sharing is
+    // disabled or the app is in headless resident-sharer mode.
+    _sharingManager.startChatgptAutoProbeScheduler()
     setChatgptDowngradeObserver((obs) => {
       if (!_sharingManager) _sharingManager = createSharingManagerForHost()
       void _sharingManager.handleChatgptObservation(obs).catch(() => {})
@@ -513,6 +532,9 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
   if (_sharingManager) {
     _sharingManager.clearProviderRuntimeState(providerId)
     void _sharingManager.resyncProviders().catch(() => {})
+  }
+  if (providerId === 'chatgpt-api' && _sharingManager) {
+    _sharingManager.startChatgptAutoProbeScheduler()
   }
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
   notifyOAuthProvidersChanged(opts?.beforeNotify)
@@ -936,7 +958,7 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 
 export async function disposeOAuthHost(): Promise<void> {
   setChatgptDowngradeObserver(null)
-  if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { await m.stopAndDrain(5000).catch(() => {}) } catch {} }
+  if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { m.stopChatgptAutoProbeScheduler(); await m.stopAndDrain(5000).catch(() => {}) } catch {} }
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null
   // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool) and

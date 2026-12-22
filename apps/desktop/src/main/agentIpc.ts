@@ -11,6 +11,7 @@ import { isTrustedSender } from './ipcSender'
 import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
+import { getChatgptDowngradeBlock } from './agent/oauth/index'
 import { pickRunModel, settingsPair, type RunModelPair } from './agent/runModelPick'
 import { buildAttachmentContext, stripDisplayAttachmentSuffix, validateAttachmentRelPath } from './agent/attachmentContext'
 import { getMainSettings, setMainSettings } from './settings/store'
@@ -480,11 +481,21 @@ export function registerAgentIpc(
       // Prefer bot default over global lastModel when no explicit override
       const effectiveLastModel = botDefaultModel || s.lastModel
 
-      inventedHead = runnable.length > 0 ? runnable[0] : undefined
+      const inventedPool = getChatgptDowngradeBlock()
+        ? runnable.filter((r) => r.providerId !== 'chatgpt-api')
+        : runnable
+      inventedHead = inventedPool.length > 0 ? inventedPool[0] : (runnable[0] ?? undefined)
       effectiveOverride =
         pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
         inventedHead
       inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
+    }
+    const effectiveProviderId =
+      effectiveOverride?.providerId ?? (envLocked ? process.env['FATIAO_LLM_PROVIDER']?.trim() : undefined)
+    if (effectiveProviderId === 'chatgpt-api' && getChatgptDowngradeBlock()) {
+      const { classifyAgentError } = await import('./agent/agentErrors')
+      const c = classifyAgentError('E_CHATGPT_DOWNGRADED')
+      return { ok: false, message: c.message, fatiaoCode: c.code }
     }
     // Only remember a choice the user actually holds. Persisting the invented
     // catalog head is what pinned installs to `auto` (see runModelPick.ts).

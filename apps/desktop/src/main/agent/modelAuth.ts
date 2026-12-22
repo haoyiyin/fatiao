@@ -47,6 +47,7 @@ import {
 } from './modelCatalog/azureEndpoint'
 import {
   buildWorkerOAuthBridge,
+  getChatgptDowngradeBlock,
   getOAuthGatewayInfo,
   registerOAuthProvidersInRuntime,
   setOAuthRuntimeInvalidator,
@@ -587,6 +588,8 @@ export type ModelAuthStatus = {
   modelCatalogOverlay: boolean
   /** Built-in ids retired upstream, per provider (empty when the overlay is off). */
   modelCatalogRetired: Record<string, string[]>
+  /** Provider IDs currently flagged as downgraded (kept in picker list with a downgraded badge). */
+  downgradedProviders: string[]
 }
 
 // ─── data root ────────────────────────────────────────────────────────────────
@@ -1007,6 +1010,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
     modelCatalogRetired: modelCatalogOverlayEnabled() ? Object.fromEntries(
       Object.entries(MODEL_CATALOG_RETIRED.retired).filter(([id]) => !isActiveOAuthRuntimeProvider(runtime, id))
     ) : {},
+    downgradedProviders: getChatgptDowngradeBlock() ? ['chatgpt-api'] : [],
   }
 }
 
