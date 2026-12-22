@@ -906,7 +906,7 @@
     "oauth.fatiao.links.billingGuide": "計費與儲值說明",
     "oauth.fatiao.links.livePricing": "即時價格表",
     "oauth.sharing.masterLabel": "模型共享",
-    "oauth.sharing.openEarnings": "提現 / 轉入餘額",
+    "oauth.sharing.openEarnings": "提現",
     "oauth.sharing.viewDetails": "共享明細",
     "oauth.sharing.statusOn": "開啟",
     "oauth.sharing.statusPaused": "暫停",
@@ -964,7 +964,6 @@
     "oauth.fatiao.signInButton": "登入 FatiaoAI",
     "oauth.fatiao.steamDirectButton": "使用 Steam 直接登入",
     "oauth.fatiao.steamDirectHint": "無需綁定郵箱，直接使用 Steam 帳號按量付費呼叫模型（含免費模型）。",
-    "oauth.fatiao.bindEmailBonusButton": "綁定郵箱領 $5",
     "oauth.fatiao.bindEmailSubmit": "綁定郵箱並領取 $5",
     "oauth.sharing.limitsSummary": "並發 {concurrency} · {rpm}/分",
     "oauth.sharing.limitsTriggerAria": "設定 {name} 的共享並發與頻率限制",
@@ -974,7 +973,7 @@
     "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：{concurrency} 並發、{rpm} 次/分鐘。",
     "oauth.sharing.limitsSave": "儲存",
     "oauth.sharing.limitsSaving": "儲存中…",
-    "oauth.sharing.limitsErrorRange": "並發數需為 1–16 的整數，每分鐘發出數需為 1–120 的整數。",
+    "oauth.sharing.limitsErrorRange": "並發數需為 1–{maxConcurrency} 的整數，每分鐘發出數需為 1–{maxRpm} 的整數。",
     "oauth.sharing.limitsSaveFailed": "儲存失敗，請稍後再試。",
     "oauth.sharing.tabGiftCards": "禮品卡",
     "oauth.sharing.giftCardsHint": "建立禮品卡會立即從可用共享收益中扣除；未兌換的禮品卡可隨時刪除並全額退回；已兌換的禮品卡按 1:1 計入接收方的呼叫餘額（不可提現）。",
@@ -1040,6 +1039,10 @@
     "settings.approval.revoke": "撤銷",
     "settings.approval.clearAll": "全部清除",
     "oauth.chatgpt.downgradeNoticeProbe": "已偵測到 ChatGPT 降智（主動探測未通過：{requested}），已自動暫停共享與本地使用，恢復前無法使用。",
-    "chat.err.E_CHATGPT_DOWNGRADED": "目前 ChatGPT 帳號處於降智狀態，已暫停共享與本地使用。請切換其他模型，或前往「設定 → 模型」重新檢測。"
+    "chat.err.E_CHATGPT_DOWNGRADED": "目前 ChatGPT 帳號處於降智狀態，已暫停共享與本地使用。請切換其他模型，或前往「設定 → 模型」重新檢測。",
+    "oauth.fatiao.redeemGiftCardButton": "兌換禮品卡",
+    "oauth.actions.subscribe": "訂閱 ↗",
+    "oauth.actions.subscribeHint": "前往官方頁面開通或升級訂閱",
+    "oauth.sharing.limitsRangeHint": "可設定範圍：並發 {minConcurrency}–{maxConcurrency}，每分鐘 {minRpm}–{maxRpm} 次。"
   }
 }

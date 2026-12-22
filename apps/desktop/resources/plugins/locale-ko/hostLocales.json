@@ -906,7 +906,7 @@
     "oauth.fatiao.links.billingGuide": "결제 및 충전 안내",
     "oauth.fatiao.links.livePricing": "실시간 가격표",
     "oauth.sharing.masterLabel": "모델 공유",
-    "oauth.sharing.openEarnings": "출금 / 잔액으로 이체",
+    "oauth.sharing.openEarnings": "출금",
     "oauth.sharing.viewDetails": "공유 내역",
     "oauth.sharing.statusOn": "켜짐",
     "oauth.sharing.statusPaused": "일시 중지",
@@ -964,7 +964,6 @@
     "oauth.fatiao.signInButton": "FatiaoAI에 로그인",
     "oauth.fatiao.steamDirectButton": "Steam으로 직접 로그인",
     "oauth.fatiao.steamDirectHint": "이메일을 연결할 필요 없이 Steam 계정으로 FatiaoAI 모델을 바로 사용할 수 있습니다(무료 모델 포함).",
-    "oauth.fatiao.bindEmailBonusButton": "이메일 연동하고 $5 받기",
     "oauth.fatiao.bindEmailSubmit": "이메일 연동하고 $5 클레임",
     "oauth.sharing.limitsSummary": "동시 {concurrency} · {rpm}/분",
     "oauth.sharing.limitsTriggerAria": "{name}의 공유 동시성 및 요청 속도 제한 설정",
@@ -974,7 +973,7 @@
     "oauth.sharing.limitsRiskNote": "동시성과 분당 요청 수는 위험과 수익 모두에 비례합니다. 값이 높을수록 공유 수익 가능성은 커지지만 업스트림 속도 제한이나 계정 다운그레이드 위험도 함께 높아집니다. 기본값: 동시성 {concurrency}, 분당 {rpm}회.",
     "oauth.sharing.limitsSave": "저장",
     "oauth.sharing.limitsSaving": "저장 중…",
-    "oauth.sharing.limitsErrorRange": "동시성은 1–16 사이의 정수, 분당 요청 수는 1–120 사이의 정수여야 합니다.",
+    "oauth.sharing.limitsErrorRange": "동시성은 1–{maxConcurrency} 사이의 정수, 분당 요청 수는 1–{maxRpm} 사이의 정수여야 합니다.",
     "oauth.sharing.limitsSaveFailed": "제한을 저장하지 못했습니다. 잠시 후 다시 시도하세요.",
     "oauth.sharing.tabGiftCards": "기프트 카드",
     "oauth.sharing.giftCardsHint": "기프트 카드를 만들면 사용 가능한 공유 수익에서 즉시 차감됩니다. 미사용 카드는 언제든 삭제하여 전액 환불받을 수 있으며, 사용된 카드는 수령인의 사용 잔액에 1:1로 적립됩니다(출금 불가).",
@@ -1040,6 +1039,10 @@
     "settings.approval.revoke": "취소",
     "settings.approval.clearAll": "모두 지우기",
     "oauth.chatgpt.downgradeNoticeProbe": "ChatGPT 다운그레이드가 감지되었습니다(활성 검사 실패: {requested}). 복구될 때까지 공유와 로컬 사용이 자동으로 일시 중지됩니다.",
-    "chat.err.E_CHATGPT_DOWNGRADED": "현재 ChatGPT 계정이 다운그레이드 상태여서 공유와 로컬 사용이 일시 중지되었습니다. 다른 모델로 전환하거나 설정 → 모델에서 다시 확인하세요."
+    "chat.err.E_CHATGPT_DOWNGRADED": "현재 ChatGPT 계정이 다운그레이드 상태여서 공유와 로컬 사용이 일시 중지되었습니다. 다른 모델로 전환하거나 설정 → 모델에서 다시 확인하세요.",
+    "oauth.fatiao.redeemGiftCardButton": "기프트 카드 교환",
+    "oauth.actions.subscribe": "구독 ↗",
+    "oauth.actions.subscribeHint": "공식 구독 페이지에서 구독을 시작하거나 업그레이드하세요.",
+    "oauth.sharing.limitsRangeHint": "설정 가능 범위: 동시성 {minConcurrency}–{maxConcurrency}, 분당 {minRpm}–{maxRpm}회."
   }
 }

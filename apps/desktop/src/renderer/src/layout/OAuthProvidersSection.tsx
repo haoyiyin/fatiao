@@ -5,6 +5,7 @@ import { t } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
 import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
+import { FatiaoGiftCardModal } from './FatiaoGiftCardModal'
 import {
   defaultSharingLimitsForProvider,
   FatiaoSharingModal,
@@ -12,10 +13,13 @@ import {
   normalizeSharingSnapshot,
   parseUnitsString,
   parseUsdToUnits,
+  sharingLimitBoundsForProvider,
   sharingMasterState,
   sharingProviderState,
 } from './FatiaoSharingModal'
 import SteamBonusBanner from './SteamBonusBanner'
+export { sharingLimitBoundsForProvider } from './FatiaoSharingModal'
+
 import {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
   type QuotaSnapshotView,
@@ -38,6 +42,22 @@ import {
   buildFatiaoWebUrl,
   isSharingEligibleProvider,
 } from './quotaRingModel'
+
+interface OAuthProviderStatusItemView extends OAuthProviderStatusItem {
+  subscribeUrl?: string
+}
+
+function validSubscribeUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' ? trimmed : null
+  } catch {
+    return null
+  }
+}
 
 interface PendingDeviceCode {
   kind: 'device_code'
@@ -76,10 +96,6 @@ const BUILTIN_OAUTH_PROVIDER_IDS = new Set(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p 
  *  include it (the catalog itself keeps all 10 built-in providers). */
 const THIRD_PARTY_OAUTH_PROVIDER_CATALOG = DEFAULT_OAUTH_PROVIDER_CATALOG.filter(p => p.id !== FATIAOAI_OAUTH_PROVIDER_ID)
 
-const SHARING_LIMIT_CONCURRENCY_MIN = 1
-const SHARING_LIMIT_CONCURRENCY_MAX = 16
-const SHARING_LIMIT_RPM_MIN = 1
-const SHARING_LIMIT_RPM_MAX = 120
 const SHARING_DEFAULT_CONCURRENCY = 3
 const SHARING_DEFAULT_RPM = 20
 
@@ -134,7 +150,7 @@ export function OAuthProvidersSection(
   const { settings } = useSettings()
   const locale = settings.locale
   const [mode, setMode] = useState<QuotaDisplayMode>(loadQuotaDisplayMode())
-  const [providers, setProviders] = useState<OAuthProviderStatusItem[]>([])
+  const [providers, setProviders] = useState<OAuthProviderStatusItemView[]>([])
   const [quotas, setQuotas] = useState<Record<string, QuotaSnapshotView>>({})
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({})
   const [pending, setPending] = useState<PendingState | null>(null)
@@ -174,6 +190,8 @@ export function OAuthProvidersSection(
   const [managingProvider, setManagingProvider] = useState<{ id: string; displayName: string } | null>(null)
   /** FatiaoAI Steam top-up modal (only the connected FatiaoAI row opens it). */
   const [topupOpen, setTopupOpen] = useState(false)
+  /** FatiaoAI gift-card redemption modal (connected FatiaoAI row). */
+  const [giftCardOpen, setGiftCardOpen] = useState(false)
   /** Unified FatiaoAI balance popover (Top Up / Pricing / Usage Details / Docs). */
   const [fatiaoMenuOpen, setFatiaoMenuOpen] = useState(false)
   /** FatiaoAI model-sharing snapshot + earnings modal (Lane B2 renderer). */
@@ -228,12 +246,12 @@ export function OAuthProvidersSection(
     activeLoginProviderRef.current = null
   }, [])
 
-  const fetchProviders = useCallback(async (): Promise<OAuthProviderStatusItem[] | null> => {
+  const fetchProviders = useCallback(async (): Promise<OAuthProviderStatusItemView[] | null> => {
     try {
       const res = await window.api.modelAuthListOAuthProviders()
-      const data = (res as { ok?: boolean; value?: { providers: OAuthProviderStatusItem[] } }).value?.providers ?? (res as { providers?: OAuthProviderStatusItem[] }).providers
+      const data = (res as { ok?: boolean; value?: { providers: OAuthProviderStatusItemView[] } }).value?.providers ?? (res as { providers?: OAuthProviderStatusItemView[] }).providers
       if (data) {
-        const normalized: OAuthProviderStatusItem[] = data.map(p => ({
+        const normalized: OAuthProviderStatusItemView[] = data.map(p => ({
           ...p,
           status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
         }))
@@ -661,7 +679,7 @@ export function OAuthProvidersSection(
   }
 
   const handleSignOut = async (id: string) => {
-    if (id === FATIAOAI_OAUTH_PROVIDER_ID) { setFatiaoMenuOpen(false); setSharingOpen(false) }
+    if (id === FATIAOAI_OAUTH_PROVIDER_ID) { setFatiaoMenuOpen(false); setSharingOpen(false); setGiftCardOpen(false) }
     try {
       await window.api.modelAuthOAuthLogout(id)
     } catch {}
@@ -804,17 +822,21 @@ export function OAuthProvidersSection(
     if (limitsSaving) return
     const maxConcurrency = limitsDraft.maxConcurrency
     const maxRpm = limitsDraft.maxRpm
+    const bounds = sharingLimitBoundsForProvider(providerId, sharingStatus)
     if (
       typeof maxConcurrency !== 'number' ||
       !Number.isInteger(maxConcurrency) ||
-      maxConcurrency < SHARING_LIMIT_CONCURRENCY_MIN ||
-      maxConcurrency > SHARING_LIMIT_CONCURRENCY_MAX ||
+      maxConcurrency < bounds.minConcurrency ||
+      maxConcurrency > bounds.maxConcurrency ||
       typeof maxRpm !== 'number' ||
       !Number.isInteger(maxRpm) ||
-      maxRpm < SHARING_LIMIT_RPM_MIN ||
-      maxRpm > SHARING_LIMIT_RPM_MAX
+      maxRpm < bounds.minRpm ||
+      maxRpm > bounds.maxRpm
     ) {
-      setLimitsError(t(locale, 'oauth.sharing.limitsErrorRange'))
+      setLimitsError(t(locale, 'oauth.sharing.limitsErrorRange', {
+        maxConcurrency: bounds.maxConcurrency,
+        maxRpm: bounds.maxRpm,
+      }))
       return
     }
     if (typeof window.api.modelAuthSharingSetProviderLimits !== 'function') {
@@ -843,7 +865,7 @@ export function OAuthProvidersSection(
     } finally {
       setLimitsSaving(false)
     }
-  }, [limitsDraft, limitsSaving, loadSharingStatus, locale])
+  }, [limitsDraft, limitsSaving, loadSharingStatus, locale, sharingStatus])
 
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
@@ -1075,15 +1097,6 @@ export function OAuthProvidersSection(
           >
             {t(locale, 'oauth.fatiao.links.docs')}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="ft-fatiao-balance-menu-item"
-            data-ft-oauth-fatiao-sharing-earnings="1"
-            onClick={() => closeMenuAndRun(() => { setSharingOpen(true); void loadSharingStatus(true) })}
-          >
-            {t(locale, 'oauth.sharing.openEarnings')}
-          </button>
         </div>
       </div>
     )
@@ -1147,6 +1160,26 @@ export function OAuthProvidersSection(
     )
   }
 
+  const renderSubscribeLink = (providerId: string, rawUrl?: string) => {
+    const url = validSubscribeUrl(rawUrl)
+    if (!url) return null
+    return (
+      <a
+        href={url}
+        className="ft-oauth-subscribe-link"
+        data-ft-oauth-subscribe={providerId}
+        title={t(locale, 'oauth.actions.subscribeHint')}
+        onClick={(e) => {
+          e?.preventDefault?.()
+          e?.stopPropagation?.()
+          void openExternal(url)
+        }}
+      >
+        {t(locale, 'oauth.actions.subscribe')}
+      </a>
+    )
+  }
+
   return (
     <>
     <div className="ft-fatiao-section" data-ft-fatiao-section="1">
@@ -1160,6 +1193,7 @@ export function OAuthProvidersSection(
           <p className="ft-fatiao-subtitle">{t(locale, 'oauth.fatiao.sectionSubtitle')}</p>
         </div>
         <div className="ft-fatiao-header-controls">
+          {!(fatiaoRowVisible && fatiaoStatusInfo) && renderSubscribeLink(FATIAOAI_OAUTH_PROVIDER_ID, fatiaoStatusInfo?.subscribeUrl)}
           {!(fatiaoActiveConnected && fatiaoStatusInfo) && !fatiaoLoginOpen && (
             <button
               type="button"
@@ -1175,24 +1209,7 @@ export function OAuthProvidersSection(
       <SteamBonusBanner onClaim={() => openFatiaoLogin({ steamBind: true })} fatiaoAiBonusStatus={fatiaoBalanceView?.bonusStatus ?? null} />
       {fatiaoRowVisible && fatiaoStatusInfo && (
         <div className="ft-oauth-row ft-fatiao-row" data-ft-oauth-row={FATIAOAI_OAUTH_PROVIDER_ID} data-ft-fatiao-row="1">
-          <div
-            className="ft-oauth-row-left ft-oauth-row-left--clickable"
-            role="button"
-            tabIndex={0}
-            data-ft-oauth-row-manage={FATIAOAI_OAUTH_PROVIDER_ID}
-            aria-label={`FatiaoAI · ${t(locale, 'oauth.models.clickHint')}`}
-            title={t(locale, 'oauth.models.clickHint')}
-            onClick={(e) => {
-              const target = e.target as HTMLElement | null
-              if (target && typeof target.closest === 'function' && target.closest('a')) return
-              setManagingProvider({ id: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI' })
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
-              e.preventDefault()
-              setManagingProvider({ id: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI' })
-            }}
-          >
+          <div className="ft-oauth-row-left">
             <span className={`ft-oauth-dot ${fatiaoStatusInfo.status === 'expired' ? 'ft-oauth-dot--danger' : fatiaoStatusInfo.status === 'action_required' || fatiaoStatusInfo.snapshot?.stale ? 'ft-oauth-dot--warn' : 'ft-oauth-dot--ok'}`} />
             <div className="ft-oauth-row-content">
               <div className="ft-oauth-row-name">
@@ -1221,16 +1238,17 @@ export function OAuthProvidersSection(
             {renderFatiaoBalanceTrigger()}
           </div>
           <div className="ft-oauth-row-actions">
-            {fatiaoActiveConnected && fatiaoBalanceView?.bonusStatus === 'claimable' && (
+            {fatiaoActiveConnected && (
               <button
                 type="button"
-                className="ft-oauth-btn ft-oauth-btn-primary"
-                data-ft-fatiao-bind-email="1"
-                onClick={() => openFatiaoLogin({ steamBind: true })}
+                className="ft-oauth-btn ft-oauth-btn-ghost"
+                data-ft-fatiao-giftcard-open="1"
+                onClick={() => setGiftCardOpen(true)}
               >
-                {t(locale, 'oauth.fatiao.bindEmailBonusButton')}
+                {t(locale, 'oauth.fatiao.redeemGiftCardButton')}
               </button>
             )}
+            {renderSubscribeLink(FATIAOAI_OAUTH_PROVIDER_ID, fatiaoStatusInfo.subscribeUrl)}
             {fatiaoNeedsRelogin && (
               <button
                 type="button"
@@ -1241,14 +1259,6 @@ export function OAuthProvidersSection(
                 {t(locale, 'oauth.actions.reauth')}
               </button>
             )}
-            <button
-              type="button"
-              className="ft-oauth-btn ft-oauth-btn-ghost"
-              data-ft-oauth-manage-models={FATIAOAI_OAUTH_PROVIDER_ID}
-              onClick={() => setManagingProvider({ id: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI' })}
-            >
-              {t(locale, 'oauth.actions.manageModels')}
-            </button>
             {supportsActiveQuotaRefresh(fatiaoStatusInfo.snapshot?.quotaSupport ?? fatiaoStatusInfo.quotaSupport ?? fatiaoMergedRow?.quotaSupport) && (
               <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
                 setRefreshError(null)
@@ -1593,6 +1603,11 @@ export function OAuthProvidersSection(
                 return <>{entry.endpoints.map(ep => <span key={ep} className="ft-oauth-chip">{ep}</span>)}</>
               })()}
             </div>
+            {(() => {
+              const selectedStatus = mergedRows.find(r => r.id === selectedProviderId)?.statusInfo
+              if (isProviderVisibleInConnectedList(selectedStatus)) return null
+              return renderSubscribeLink(selectedProviderId, selectedStatus?.subscribeUrl)
+            })()}
           </div>
 
           {loginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{loginError}</div>}
@@ -1695,6 +1710,7 @@ export function OAuthProvidersSection(
             const timeLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000)) : 0
             const providerSharingItem = findSharingProvider(sharingStatus, row.id!)
             const sharingEligible = isSharingEligibleProvider(row.id!)
+            const limitBounds = sharingLimitBoundsForProvider(row.id!, sharingStatus)
             const isChatgptRow = row.id === 'chatgpt-api'
             const chatgptDowngrade = isChatgptRow
               ? (providerSharingItem?.downgrade ?? sharingStatus?.chatgptDowngrade)
@@ -1914,12 +1930,20 @@ export function OAuthProvidersSection(
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="ft-sharing-limits-title">{t(locale, 'oauth.sharing.limitsTitle')}</div>
+                              <div className="ft-sharing-limits-note" data-ft-sharing-limits-range="1">
+                                {t(locale, 'oauth.sharing.limitsRangeHint', {
+                                  minConcurrency: limitBounds.minConcurrency,
+                                  maxConcurrency: limitBounds.maxConcurrency,
+                                  minRpm: limitBounds.minRpm,
+                                  maxRpm: limitBounds.maxRpm,
+                                })}
+                              </div>
                               <label className="ft-sharing-limits-field">
                                 <span>{t(locale, 'oauth.sharing.limitsConcurrencyLabel')}</span>
                                 <input
                                   type="number"
-                                  min={SHARING_LIMIT_CONCURRENCY_MIN}
-                                  max={SHARING_LIMIT_CONCURRENCY_MAX}
+                                  min={limitBounds.minConcurrency}
+                                  max={limitBounds.maxConcurrency}
                                   step={1}
                                   className="ft-sharing-input ft-sharing-limits-input"
                                   data-ft-sharing-limit-concurrency={row.id!}
@@ -1937,8 +1961,8 @@ export function OAuthProvidersSection(
                                 <span>{t(locale, 'oauth.sharing.limitsRpmLabel')}</span>
                                 <input
                                   type="number"
-                                  min={SHARING_LIMIT_RPM_MIN}
-                                  max={SHARING_LIMIT_RPM_MAX}
+                                  min={limitBounds.minRpm}
+                                  max={limitBounds.maxRpm}
                                   step={1}
                                   className="ft-sharing-input ft-sharing-limits-input"
                                   data-ft-sharing-limit-rpm={row.id!}
@@ -2034,6 +2058,7 @@ export function OAuthProvidersSection(
                   >
                     {t(locale, 'oauth.actions.manageModels')}
                   </button>
+                  {renderSubscribeLink(row.id!, statusInfo.subscribeUrl)}
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
                       setRefreshError(null)
@@ -2099,6 +2124,14 @@ export function OAuthProvidersSection(
           balanceView={fatiaoBalanceView}
           onClose={() => setTopupOpen(false)}
           onCompleted={handleTopupCompleted}
+        />
+      )}
+      {giftCardOpen && (
+        <FatiaoGiftCardModal
+          open={giftCardOpen}
+          locale={locale}
+          onClose={() => setGiftCardOpen(false)}
+          onCompleted={() => { void handleTopupCompleted() }}
         />
       )}
       {sharingOpen && (

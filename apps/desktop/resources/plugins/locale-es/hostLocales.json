@@ -906,7 +906,7 @@
     "oauth.fatiao.links.billingGuide": "Guía de facturación y recarga",
     "oauth.fatiao.links.livePricing": "Precios en vivo",
     "oauth.sharing.masterLabel": "Compartir modelos",
-    "oauth.sharing.openEarnings": "Retirar / Transferir a saldo",
+    "oauth.sharing.openEarnings": "Retirar",
     "oauth.sharing.viewDetails": "Detalles de compartición",
     "oauth.sharing.statusOn": "Activado",
     "oauth.sharing.statusPaused": "Pausado",
@@ -964,7 +964,6 @@
     "oauth.fatiao.signInButton": "Iniciar sesión en FatiaoAI",
     "oauth.fatiao.steamDirectButton": "Iniciar sesión directamente con Steam",
     "oauth.fatiao.steamDirectHint": "Usa los modelos de FatiaoAI directamente con tu cuenta de Steam — no se requiere correo electrónico.",
-    "oauth.fatiao.bindEmailBonusButton": "Vincula tu correo y recibe $5",
     "oauth.fatiao.bindEmailSubmit": "Vincula tu correo y reclama $5",
     "oauth.sharing.limitsSummary": "{concurrency} conc · {rpm}/min",
     "oauth.sharing.limitsTriggerAria": "Configurar los límites de concurrencia y tasa de compartición de {name}",
@@ -974,7 +973,7 @@
     "oauth.sharing.limitsRiskNote": "La concurrencia y las solicitudes por minuto son proporcionales tanto a la recompensa como al riesgo: valores más altos aumentan las ganancias potenciales de compartición, pero también el riesgo de límites del proveedor o degradación de la cuenta. Valores predeterminados: {concurrency} de concurrencia, {rpm} RPM.",
     "oauth.sharing.limitsSave": "Guardar",
     "oauth.sharing.limitsSaving": "Guardando…",
-    "oauth.sharing.limitsErrorRange": "La concurrencia debe ser un entero de 1 a 16 y las solicitudes/minuto un entero de 1 a 120.",
+    "oauth.sharing.limitsErrorRange": "La concurrencia debe ser un entero de 1 a {maxConcurrency} y las solicitudes/minuto un entero de 1 a {maxRpm}.",
     "oauth.sharing.limitsSaveFailed": "No se pudieron guardar los límites. Inténtalo de nuevo más tarde.",
     "oauth.sharing.tabGiftCards": "Tarjetas de regalo",
     "oauth.sharing.giftCardsHint": "Crear una tarjeta de regalo descuenta al instante de tus ganancias de uso compartido disponibles; las tarjetas sin canjear se pueden eliminar en cualquier momento con reembolso total; las tarjetas canjeadas acreditan 1:1 el saldo de uso del destinatario (no retirable).",
@@ -1040,6 +1039,10 @@
     "settings.approval.revoke": "Revocar",
     "settings.approval.clearAll": "Borrar todo",
     "oauth.chatgpt.downgradeNoticeProbe": "Se detectó una degradación de ChatGPT (falló la prueba activa en {requested}). La compartición y el uso local se pausaron automáticamente hasta que se recupere.",
-    "chat.err.E_CHATGPT_DOWNGRADED": "Tu cuenta de ChatGPT está degradada actualmente. La compartición y el uso local están pausados. Cambia a otro modelo o vuelve a comprobar en Configuración → Modelo."
+    "chat.err.E_CHATGPT_DOWNGRADED": "Tu cuenta de ChatGPT está degradada actualmente. La compartición y el uso local están pausados. Cambia a otro modelo o vuelve a comprobar en Configuración → Modelo.",
+    "oauth.fatiao.redeemGiftCardButton": "Canjear tarjeta de regalo",
+    "oauth.actions.subscribe": "Suscribirse ↗",
+    "oauth.actions.subscribeHint": "Abre la página oficial de suscripción para suscribirte o mejorar el plan.",
+    "oauth.sharing.limitsRangeHint": "Rango permitido: {minConcurrency}–{maxConcurrency} de concurrencia, {minRpm}–{maxRpm} RPM."
   }
 }

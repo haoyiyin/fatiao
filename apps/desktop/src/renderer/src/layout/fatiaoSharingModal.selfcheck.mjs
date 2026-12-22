@@ -532,10 +532,15 @@ try {
       { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'on', paused: false },
     ],
   }))
-  check('normalizeSharingSnapshot defaults other providers maxConcurrency=3 and maxRpm=20 when absent',
-    nonAntigravityDefaults?.providers.every((p) => p.maxConcurrency === 3 && p.maxRpm === 20) === true
+  check('normalizeSharingSnapshot defaults deepseek-oauth to 500/2000 and other providers to 3/20 when absent (#90)',
+    nonAntigravityDefaults?.providers[0]?.providerId === 'deepseek-oauth'
+      && nonAntigravityDefaults?.providers[0]?.maxConcurrency === 500
+      && nonAntigravityDefaults?.providers[0]?.maxRpm === 2000
+      && nonAntigravityDefaults?.providers[0]?.maxConcurrencyLimit === 500
+      && nonAntigravityDefaults?.providers[0]?.maxRpmLimit === 2000
+      && nonAntigravityDefaults?.providers.slice(1).every((p) => p.maxConcurrency === 3 && p.maxRpm === 20 && p.maxConcurrencyLimit === 16 && p.maxRpmLimit === 120) === true
       && nonAntigravityDefaults?.providers.map((p) => p.providerId).join(',') === 'deepseek-oauth,omp-pass,chatgpt-api',
-    JSON.stringify(nonAntigravityDefaults?.providers.map((p) => ({ providerId: p.providerId, maxConcurrency: p.maxConcurrency, maxRpm: p.maxRpm }))))
+    JSON.stringify(nonAntigravityDefaults?.providers.map((p) => ({ providerId: p.providerId, maxConcurrency: p.maxConcurrency, maxRpm: p.maxRpm, maxConcurrencyLimit: p.maxConcurrencyLimit, maxRpmLimit: p.maxRpmLimit }))))
 
   const providerDowngrade = {
     downgraded: true,
