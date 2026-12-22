@@ -317,6 +317,7 @@ try {
   currentSnapshot = baseSnapshot()
   statusUpdates = []; balanceChanges = 0; calls.length = 0
   let tree = await mount()
+  check('renders a centered Modal', byProp(tree, 'data-ft-sharing-modal', '1').some((n) => n.type === 'modal' && n.props.centered === true))
   check('renders tabs withdraw+transfer', byProp(tree, 'data-ft-sharing-tab', 'withdraw').length === 1 && byProp(tree, 'data-ft-sharing-tab', 'transfer').length === 1)
   check('header shows available $12.3456', texts(tree).join(' ').includes('$12.3456'), texts(tree).join(' ').slice(0, 200))
   check('header shows settled + committed when > 0', texts(tree).join(' ').includes(t('en', 'oauth.sharing.pending')) && texts(tree).join(' ').includes(t('en', 'oauth.sharing.committed')))
@@ -804,6 +805,17 @@ try {
       texts(walk(byProp(tree, 'data-ft-sharing-giftcard-created-code', '1')[0])).join('') === 'FTGC-AAAA-BBBB-CCCC-DDDD' &&
       byProp(tree, 'data-ft-sharing-giftcard-copy', 'created').length === 1,
     texts(tree).join(' '))
+  const createdHighlight = byProp(tree, 'data-ft-sharing-giftcard-created', '1')[0]
+  const createdIndex = tree.indexOf(createdHighlight)
+  check('created status highlight appears above the gift card hint and form',
+    createdHighlight?.props.role === 'status' && createdIndex >= 0 &&
+      createdIndex < tree.indexOf(byProp(tree, 'data-ft-sharing-giftcard-hint', '1')[0]) &&
+      createdIndex < tree.indexOf(byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]) &&
+      createdIndex < tree.indexOf(byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]))
+  check('created highlight shows the formatted $5.00 amount',
+    textOf(byProp(walk(createdHighlight), 'data-ft-sharing-giftcard-created-amount', '1')[0]) === '$5.00')
+  check('created highlight replaces the generic success banner',
+    byProp(tree, 'data-ft-sharing-success', '1').length === 0)
   check('gift card inputs reset after create', byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value === '' && byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0]?.props.value === '')
   copiedTexts.length = 0
   byProp(tree, 'data-ft-sharing-giftcard-copy', 'created')[0].props.onClick()
@@ -822,6 +834,11 @@ try {
   check('gift card list renders active/redeemed/voided/new rows',
     byProp(tree, 'data-ft-sharing-giftcard-list', '1').length === 1 &&
       !!activeRow && !!redeemedRow && !!voidedRow && !!newRow)
+  for (const [status, row] of [['active', activeRow], ['redeemed', redeemedRow], ['voided', voidedRow]]) {
+    const badge = byProp(walk(row), 'data-ft-sharing-giftcard-status', status)[0]
+    check(`${status} gift card badge has the semantic status class`,
+      badge?.props.className?.split(/\s+/).includes(`ft-sharing-giftcard-status--${status}`))
+  }
   check('active row shows full code, copy button, delete button, amount/note/status/time',
     !!activeRow &&
       texts(walk(activeRow)).join(' ').includes('FTGC-ACTIVE-CODE-0001') &&
@@ -900,6 +917,32 @@ try {
     texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join('') === t('en', 'oauth.sharing.giftCardsActiveCount', { count: '0', max: '50' }),
     texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join(''))
 
+  currentSnapshot = baseSnapshot({
+    earnings: { ...baseSnapshot().earnings, availableUsd: '5.00000000', availableUnits: '500000000' },
+    giftCards: [],
+  })
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  // Older responses may omit the code even when creation succeeds.
+  createGiftCardHandler = async () => ({
+    ok: true,
+    value: {
+      giftCard: { ...snapshotAfterCreate.giftCards.at(-1), code: undefined },
+      status: { ...snapshotAfterCreate, giftCards: [] },
+    },
+  })
+  byProp(tree, 'data-ft-sharing-giftcard-max', '1')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const fallbackBanners = byProp(tree, 'data-ft-sharing-success', '1')
+  check('creation without a code shows only the localized fallback banner',
+    fallbackBanners.length === 1 && textOf(fallbackBanners[0]) === t('en', 'oauth.sharing.giftCardCreateSuccess') &&
+      byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 0,
+    JSON.stringify({ banners: fallbackBanners.map((n) => textOf(n)), created: byProp(tree, 'data-ft-sharing-giftcard-created', '1').length, amount: byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value }))
+
   console.log('\n[15] gift card i18n — zh/en + 7 locale packs genuinely translated')
   const giftSharingKeys = [
     'tabGiftCards', 'giftCardsHint', 'giftCardsActiveCount', 'giftCardAmountLabel', 'giftCardNoteLabel',
@@ -928,6 +971,10 @@ try {
     }
   }
   const giftCss = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
+  check('sharing modal content is capped to the viewport',
+    /\.ft-sharing-modal\s+\.ant-modal-content\s*\{[^}]*max-height:\s*calc\(100vh - 48px\)/.test(giftCss))
+  check('sharing modal body prevents horizontal scrolling',
+    /\.ft-sharing-modal\s+\.ant-modal-body\s*\{[^}]*overflow-x:\s*hidden\s*;/.test(giftCss))
   const giftCssBlock = giftCss.slice(giftCss.indexOf('.ft-sharing-giftcard-count'), giftCss.indexOf('/* ── Blocking approval card'))
   check('gift card sharing CSS uses tokens only (no box-shadow/hex/rgb/rgba)',
     giftCssBlock.length > 0 &&
@@ -936,6 +983,11 @@ try {
       !/rgba?\(/.test(giftCssBlock) &&
       !/border-radius\s*:\s*[^;]*\d+px/.test(giftCssBlock),
     giftCssBlock.slice(0, 200))
+
+  check('voided gift card status uses danger tokens and modal buttons use design-system focus ring',
+    /\.ft-sharing-giftcard-status--voided\s*\{[^}]*background\s*:\s*var\(--ft-danger-bg\)\s*;[^}]*color\s*:\s*var\(--ft-danger-text\)\s*;/.test(giftCss) &&
+      /\.ft-sharing-modal button:focus-visible\s*\{[^}]*outline\s*:\s*2px solid var\(--ft-focus\)\s*;/.test(giftCss),
+    'danger/focus token declarations missing')
 
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)

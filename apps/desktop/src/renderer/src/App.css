@@ -7883,20 +7883,39 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-chatgpt-recheck-btn--prominent {
   font-weight: 600;
 }
+.ft-sharing-modal {
+  padding-bottom: 0;
+  margin-block: 0;
+}
 .ft-sharing-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
   background: var(--ft-bg-elevated);
   color: var(--ft-text);
   border: var(--ft-border-strong);
 }
+.ft-sharing-modal .ant-modal-header {
+  flex: 0 0 auto;
+}
 .ft-sharing-modal .ant-modal-body {
-  max-height: min(72vh, 540px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 8px;
 }
 .ft-sharing-modal-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  padding: 2px 2px 4px 2px;
   color: var(--ft-text);
+}
+.ft-sharing-modal button:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
 }
 .ft-sharing-summary {
   display: flex;
@@ -7969,7 +7988,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-amount-row {
   display: flex;
   gap: 8px;
-  align-items: center;
+  align-items: stretch;
 }
 .ft-sharing-input {
   flex: 1;
@@ -8045,9 +8064,16 @@ html[data-platform="darwin"] .ft-bot-rail {
   gap: 6px;
   padding: 10px 12px;
   border: var(--ft-border);
+  border-inline-start: 3px solid var(--ft-ok);
   border-radius: var(--ft-radius-md);
   background: var(--ft-ok-bg);
   color: var(--ft-text);
+}
+.ft-sharing-giftcard-created-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .ft-sharing-giftcard-created-title {
   font-size: 13px;
@@ -8095,12 +8121,25 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-giftcard-status {
   display: inline-flex;
   align-items: center;
+  margin-inline-start: auto;
   padding: 2px 8px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-pill);
   background: var(--ft-bg-muted);
   color: var(--ft-text-secondary);
   font-size: 11px;
+}
+.ft-sharing-giftcard-status--active {
+  background: var(--ft-ok-bg);
+  color: var(--ft-ok);
+}
+.ft-sharing-giftcard-status--redeemed {
+  background: var(--ft-accent-muted);
+  color: var(--ft-text);
+}
+.ft-sharing-giftcard-status--voided {
+  background: var(--ft-danger-bg);
+  color: var(--ft-danger-text);
 }
 .ft-sharing-giftcard-note {
   font-size: 12px;
