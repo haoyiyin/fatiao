@@ -267,6 +267,13 @@ const MODELS = {
 const received = []
 let wsAuth = ''
 let payoutBody = null, transferBody = null, syncBodies = []
+let setPayoutAddressBody = null
+let sendPayoutCodeBody = null
+let payoutAddressState = '0xabc'
+let payoutAddressUpdatedAtState = '2026-01-03T00:00:00.000Z'
+let boundEmailState = 'owner@example.com'
+let emailBoundState = true
+let emailNewlyBoundState = false
 let giftCardCreateBody = null
 let giftCardDeletePath = null
 let giftCardListCalls = 0
@@ -309,10 +316,42 @@ const server = createServer((req, res) => {
       syncBodies.push(parsed)
       return json({ nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_SECRET123', nodeId: 'node1' })
     }
+    if (url.pathname === '/api/bsc/payout-address/code' && req.method === 'POST') {
+      sendPayoutCodeBody = JSON.parse(body)
+      if (sendPayoutCodeBody.email === 'bad@example.com') {
+        return json({ error: { code: 'E_INVALID_EMAIL', message: 'bad email address' } }, 400)
+      }
+      const email = sendPayoutCodeBody.email || boundEmailState || 'owner@example.com'
+      return json({ ok: true, sent: true, email, willBindEmail: Boolean(sendPayoutCodeBody.email) || !emailBoundState, cooldownSeconds: 45 })
+    }
+    if (url.pathname === '/api/bsc/payout-address' && req.method === 'PUT') {
+      setPayoutAddressBody = JSON.parse(body)
+      if (setPayoutAddressBody.destination_address === '0xbad') {
+        return json({ error: { code: 'E_INVALID_DESTINATION', message: 'bad destination address' } }, 400)
+      }
+      if (setPayoutAddressBody.code === '000000') {
+        return json({ error: { code: 'E_INVALID_CODE', message: 'invalid verification code' } }, 400)
+      }
+      payoutAddressState = setPayoutAddressBody.destination_address
+      payoutAddressUpdatedAtState = '2026-01-04T00:00:00.000Z'
+      emailNewlyBoundState = false
+      if (setPayoutAddressBody.email) {
+        boundEmailState = setPayoutAddressBody.email
+        emailBoundState = true
+        emailNewlyBoundState = true
+      }
+      return json({
+        payoutAddress: payoutAddressState,
+        payoutAddressUpdatedAt: payoutAddressUpdatedAtState,
+        boundEmail: boundEmailState,
+        emailBound: emailBoundState,
+        emailNewlyBound: emailNewlyBoundState,
+      })
+    }
     if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') {
       payoutHistoryRequests += 1
       if (failPayouts) return json({ error: { code: 'E_DOWN', message: 'payout service down' } }, 503)
-      return json({ payouts: [{ id: 'po-hist-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }] })
+      return json({ availableUnits: '0', availableUsd: '0', committedUnits: '0', minimumGrossUnits: '0', payoutAddress: payoutAddressState, payoutAddressUpdatedAt: payoutAddressUpdatedAtState, boundEmail: boundEmailState, emailBound: emailBoundState, payouts: [{ id: 'po-hist-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }] })
     }
     if (url.pathname === '/api/bsc/payouts' && req.method === 'POST') {
       payoutBody = JSON.parse(body)
@@ -543,6 +582,10 @@ try {
   eq(st1.earnings.shareBps, 8000)
   eq(st1.payouts.length, 1); eq(st1.payouts[0].id, 'po-hist-1')
   ok(payoutHistoryRequests >= 1, 'payout history endpoint called')
+  eq(st1.payoutAddress, '0xabc', 'fetchServerStatus parses payoutAddress from /api/bsc/payouts')
+  eq(st1.payoutAddressUpdatedAt, '2026-01-03T00:00:00.000Z', 'fetchServerStatus parses payoutAddressUpdatedAt from /api/bsc/payouts')
+  eq(st1.boundEmail, 'owner@example.com', 'fetchServerStatus parses boundEmail from /api/bsc/payouts')
+  eq(st1.emailBound, true, 'fetchServerStatus parses emailBound from /api/bsc/payouts')
   // secret only in credential store
   const nodeCred = store.get('fatiaoai-sharing-node')
   ok(nodeCred && JSON.stringify(nodeCred).includes('fatiao_node_SECRET123'), 'secret in cred store')
@@ -627,10 +670,113 @@ try {
   deep(Object.keys(payoutBody).sort(), ['destination_address', 'gross_units', 'idempotency_key'])
   eq(payoutBody.gross_units, '100500000'); eq(payoutBody.destination_address, '0xabc'); eq(payoutBody.idempotency_key, 'idem-1')
   eq(po.payout.id, 'po1'); eq(po.status.state, 'on')
+
+  // fetchServerStatus exposes unbound email state from /api/bsc/payouts
+  boundEmailState = null
+  emailBoundState = false
+  const cachedUnboundEmail = await mgr.fetchServerStatus(true)
+  eq(cachedUnboundEmail.boundEmail, null, 'fetchServerStatus preserves explicit null boundEmail')
+  eq(cachedUnboundEmail.emailBound, false, 'fetchServerStatus parses emailBound false')
+  const stUnboundEmail = await mgr.getStatus()
+  eq(stUnboundEmail.boundEmail, null, 'getStatus exposes unbound boundEmail')
+  eq(stUnboundEmail.emailBound, false, 'getStatus exposes unbound emailBound false')
+  boundEmailState = 'owner@example.com'
+  emailBoundState = true
+  await mgr.fetchServerStatus(true)
+
+  // sendPayoutAddressCode posts optional email + destination_address and returns cooldown metadata
+  sendPayoutCodeBody = null
+  const codeSentUnbound = await mgr.sendPayoutAddressCode({
+    email: '  newuser@example.com  ',
+    destinationAddress: '  0xboundaddress000000000000000000000000000001  ',
+  })
+  deep(sendPayoutCodeBody, {
+    email: 'newuser@example.com',
+    destination_address: '0xboundaddress000000000000000000000000000001',
+  })
+  eq(codeSentUnbound.email, 'newuser@example.com')
+  eq(codeSentUnbound.willBindEmail, true)
+  eq(codeSentUnbound.cooldownSeconds, 45)
+  sendPayoutCodeBody = null
+  await mgr.sendPayoutAddressCode({})
+  deep(sendPayoutCodeBody, {})
+  await assert.rejects(
+    () => mgr.sendPayoutAddressCode({ email: 'bad@example.com' }),
+    (e) => String(e?.message ?? e).includes('E_INVALID_EMAIL') && String(e?.message ?? e).includes('bad email address'),
+  )
+
+  // setPayoutAddress binds an address via PUT and updates snapshot (bound email, no OTP email field)
+  const bound = await mgr.setPayoutAddress({ destinationAddress: '  0xboundaddress000000000000000000000000000001  ', code: ' 123456 ' })
+  deep(setPayoutAddressBody, { destination_address: '0xboundaddress000000000000000000000000000001', code: '123456' })
+  eq(bound.payoutAddress, '0xboundaddress000000000000000000000000000001')
+  eq(bound.payoutAddressUpdatedAt, '2026-01-04T00:00:00.000Z')
+  eq(bound.boundEmail, 'owner@example.com')
+  eq(bound.emailBound, true)
+  eq(bound.emailNewlyBound, false)
+  eq(bound.status.payoutAddress, '0xboundaddress000000000000000000000000000001')
+  eq(bound.status.payoutAddressUpdatedAt, '2026-01-04T00:00:00.000Z')
+  eq(bound.status.boundEmail, 'owner@example.com')
+  eq(bound.status.emailBound, true)
+  await assert.rejects(() => mgr.setPayoutAddress({ destinationAddress: '   ', code: '123456' }), /destinationAddress is required/)
+  await assert.rejects(() => mgr.setPayoutAddress({ destinationAddress: '0xabc', code: '   ' }), /code is required/)
+  let setAddrErr = ''
+  try { await mgr.setPayoutAddress({ destinationAddress: '0xbad', code: '123456' }) } catch (e) { setAddrErr = String(e?.message ?? e) }
+  ok(setAddrErr.includes('E_INVALID_DESTINATION') && setAddrErr.includes('bad destination address'), 'setPayoutAddress surfaces API error: ' + setAddrErr)
+
+  // unbound setPayoutAddress with email + code binds both and refreshes Fatiao quota
+  boundEmailState = null
+  emailBoundState = false
+  await mgr.fetchServerStatus(true)
+  setPayoutAddressBody = null
+  const quotaBeforeEmailBind = quotaRefreshed
+  const boundWithEmail = await mgr.setPayoutAddress({
+    destinationAddress: '  0xboundaddress000000000000000000000000000002  ',
+    code: '654321',
+    email: '  newuser@example.com  ',
+  })
+  deep(setPayoutAddressBody, {
+    destination_address: '0xboundaddress000000000000000000000000000002',
+    code: '654321',
+    email: 'newuser@example.com',
+  })
+  eq(boundWithEmail.boundEmail, 'newuser@example.com')
+  eq(boundWithEmail.emailBound, true)
+  eq(boundWithEmail.emailNewlyBound, true)
+  eq(boundWithEmail.status.boundEmail, 'newuser@example.com')
+  eq(boundWithEmail.status.emailBound, true)
+  eq(quotaRefreshed, quotaBeforeEmailBind + 1, 'setPayoutAddress refreshes Fatiao quota when emailNewlyBound')
+  // restore bound address for subsequent payout fallback checks
+  boundEmailState = 'owner@example.com'
+  emailBoundState = true
+  payoutAddressState = '0xboundaddress000000000000000000000000000001'
+  payoutAddressUpdatedAtState = '2026-01-04T00:00:00.000Z'
+  setPayoutAddressBody = null
+  await mgr.setPayoutAddress({ destinationAddress: '0xboundaddress000000000000000000000000000001', code: '123456' })
+
+  // requestPayout omitting destinationAddress falls back to bound cached address
+  payoutBody = null
+  const poBound = await mgr.requestPayout({ amountUsd: '1.005', idempotencyKey: 'idem-bound' })
+  deep(Object.keys(payoutBody).sort(), ['destination_address', 'gross_units', 'idempotency_key'])
+  eq(payoutBody.destination_address, '0xboundaddress000000000000000000000000000001')
+  eq(payoutBody.gross_units, '100500000'); eq(payoutBody.idempotency_key, 'idem-bound')
+  eq(poBound.payout.id, 'po1')
+
+  // requestPayout when unbound omits destination_address (explicit null from GET is preserved)
+  payoutAddressState = null
+  const stUnbound = await mgr.getStatus({ refresh: true })
+  eq(stUnbound.payoutAddress, null, 'explicit null payoutAddress is preserved')
+  eq(stUnbound.payoutAddressUpdatedAt, '2026-01-04T00:00:00.000Z')
+  payoutBody = null
+  await mgr.requestPayout({ amountUsd: '1.005', idempotencyKey: 'idem-unbound' })
+  deep(Object.keys(payoutBody).sort(), ['gross_units', 'idempotency_key'])
+  eq(payoutBody.gross_units, '100500000'); eq(payoutBody.idempotency_key, 'idem-unbound')
+  payoutAddressState = '0xabc'
+  payoutAddressUpdatedAtState = '2026-01-03T00:00:00.000Z'
+  await mgr.fetchServerStatus(true)
   const tr = await mgr.transferToBalance({ amountUsd: '2.5', idempotencyKey: 'idem-2' })
   deep(Object.keys(transferBody).sort(), ['amountUnits', 'idempotencyKey'])
   eq(transferBody.amountUnits, '250000000'); eq(transferBody.idempotencyKey, 'idem-2')
-  eq(tr.transfer.amountUnits, '250000000'); eq(tr.buyerAvailableUsd, '99.00'); eq(quotaRefreshed, 1)
+  eq(tr.transfer.amountUnits, '250000000'); eq(tr.buyerAvailableUsd, '99.00'); eq(quotaRefreshed, 2)
 
   // backend error code/message preserved and sanitized
   let payoutErr = ''
@@ -1286,9 +1432,9 @@ try {
 
   // IPC + preload wiring (source pins)
   const ipcSrc = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
-  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
+  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingSendPayoutAddressCode', 'modelAuth:sharingSetPayoutAddress', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
   const preloadSrc = readFileSync(new URL('../../../../preload/index.ts', import.meta.url), 'utf8')
-  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
+  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingSendPayoutAddressCode', 'modelAuthSharingSetPayoutAddress', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
   ok(preloadSrc.includes("'modelAuth:sharingGetStatus'"))
 } finally {
   await mgr.stopAndDrain(200).catch(() => {})

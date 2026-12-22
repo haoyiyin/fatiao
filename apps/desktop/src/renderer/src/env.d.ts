@@ -433,6 +433,10 @@ interface FatiaoSharingStatusSnapshot {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  payoutAddress?: string | null
+  payoutAddressUpdatedAt?: string | null
+  boundEmail?: string | null
+  emailBound?: boolean
   chatgptDowngrade?: ChatgptDowngradeStatus
   giftCards?: FatiaoSharingGiftCardItem[]
   error?: string
@@ -634,7 +638,9 @@ interface Window {
     modelAuthSharingGetStatus: (opts?: { refresh?: boolean }) => Promise<unknown>
     modelAuthSharingSetEnabled: (enabled: boolean) => Promise<unknown>
     modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean) => Promise<unknown>
-    modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) => Promise<unknown>
+    modelAuthSharingSendPayoutAddressCode: (params: { email?: string; destinationAddress?: string }) => Promise<unknown>
+    modelAuthSharingSetPayoutAddress: (params: { destinationAddress: string; code: string; email?: string }) => Promise<unknown>
+    modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress?: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthSharingListGiftCards?: () => Promise<unknown>
     modelAuthSharingCreateGiftCard?: (params: { amountUsd: string; note?: string; idempotencyKey?: string }) => Promise<unknown>

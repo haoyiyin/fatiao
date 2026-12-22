@@ -271,6 +271,8 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
   const transfersRaw = Array.isArray(inner.transfers) ? inner.transfers : []
   const enabled = inner.enabled === true
   const chatgptDowngrade = normalizeChatgptDowngrade(inner.chatgptDowngrade ?? outer.chatgptDowngrade)
+  const boundEmail = readText(inner.boundEmail ?? inner.bound_email) ?? null
+  const emailBound = inner.emailBound === true || inner.email_bound === true || Boolean(boundEmail)
   const snapshot: FatiaoSharingStatusSnapshot = {
     fatiaoSignedIn: inner.fatiaoSignedIn === true,
     desktopSharingEnabled: inner.desktopSharingEnabled === true,
@@ -278,6 +280,11 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     state: normalizeDisplayState(inner.state, enabled),
     providers,
     earnings,
+    payoutAddress: readText(inner.payoutAddress ?? inner.payout_address) ?? null,
+    payoutAddressUpdatedAt:
+      readText(inner.payoutAddressUpdatedAt ?? inner.payout_address_updated_at) ?? null,
+    boundEmail,
+    emailBound,
     payouts: payoutsRaw.flatMap((entry) => {
       const rec = asRecord(entry)
       if (!rec) return []
@@ -528,6 +535,12 @@ export function FatiaoSharingModal({
 }: FatiaoSharingModalProps): JSX.Element | null {
   const [tab, setTab] = useState<SharingTab>('withdraw')
   const [address, setAddress] = useState('')
+  const [editingAddress, setEditingAddress] = useState(false)
+  const [addressBusy, setAddressBusy] = useState(false)
+  const [emailInput, setEmailInput] = useState('')
+  const [otpCode, setOtpCode] = useState('')
+  const [codeBusy, setCodeBusy] = useState(false)
+  const [codeCooldown, setCodeCooldown] = useState(0)
   const [withdrawAmount, setWithdrawAmount] = useState('')
   const [transferAmount, setTransferAmount] = useState('')
   const [transferConfirmed, setTransferConfirmed] = useState(false)
@@ -550,6 +563,12 @@ export function FatiaoSharingModal({
     if (!open) return
     setTab('withdraw')
     setAddress('')
+    setEditingAddress(false)
+    setAddressBusy(false)
+    setEmailInput('')
+    setOtpCode('')
+    setCodeBusy(false)
+    setCodeCooldown(0)
     setWithdrawAmount('')
     setTransferAmount('')
     setTransferConfirmed(false)
@@ -564,6 +583,14 @@ export function FatiaoSharingModal({
     setDeletingGiftCardId(null)
     setCopiedId(null)
   }, [open])
+
+  useEffect(() => {
+    if (!open || codeCooldown <= 0) return
+    const timer = setInterval(() => {
+      setCodeCooldown((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [open, codeCooldown])
 
   useEffect(() => {
     if (!open || tab !== 'giftCards' || !createdCard?.code) return
@@ -592,7 +619,27 @@ export function FatiaoSharingModal({
 
   const withdrawUnits = parseUsdToUnits(withdrawAmount)
   const transferUnits = parseUsdToUnits(transferAmount)
+  const boundAddress = readText(status?.payoutAddress) ?? null
+  const boundEmail = readText(status?.boundEmail) ?? null
+  const emailBound = status?.emailBound === true || Boolean(boundEmail)
+  const emailInputValid =
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim()) && emailInput.trim().length <= 190
+  const otpCodeValid = /^\d{6}$/.test(otpCode.trim())
   const addressValid = isValidBscAddress(address)
+  const addressUnchanged =
+    !!boundAddress && address.trim().toLowerCase() === boundAddress.toLowerCase()
+  const sendCodeDisabled =
+    codeBusy ||
+    addressBusy ||
+    codeCooldown > 0 ||
+    (!emailBound && !emailInputValid) ||
+    (address.trim() !== '' && !addressValid)
+  const bindSubmitDisabled =
+    !addressValid ||
+    !otpCodeValid ||
+    (!emailBound && !emailInputValid) ||
+    addressBusy ||
+    (editingAddress && addressUnchanged)
 
   const withdrawAmountError = ((): string | null => {
     if (busy) return null
@@ -612,7 +659,13 @@ export function FatiaoSharingModal({
     return null
   })()
 
-  const withdrawReady = bscEnabled && addressValid && withdrawUnits !== null && withdrawUnits > 0n && !withdrawAmountError
+  const withdrawReady =
+    bscEnabled &&
+    !!boundAddress &&
+    !editingAddress &&
+    withdrawUnits !== null &&
+    withdrawUnits > 0n &&
+    !withdrawAmountError
   const transferReady = transferConfirmed && transferUnits !== null && transferUnits > 0n && !transferAmountError
 
   const giftCards = status?.giftCards ?? []
@@ -674,6 +727,102 @@ export function FatiaoSharingModal({
     return readText(inner?.message) ?? readText(outer?.message) ?? readText(inner?.error) ?? t(locale, 'oauth.sharing.actionFailed')
   }
 
+  const handleSendCode = async () => {
+    if (codeBusy || addressBusy || codeCooldown > 0) return
+    if (!emailBound && !emailInputValid) return
+    const destinationAddress = address.trim()
+    if (destinationAddress !== '' && !addressValid) return
+    if (typeof window.api.modelAuthSharingSendPayoutAddressCode !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+      return
+    }
+    setCodeBusy(true)
+    setErrorText(null)
+    setSuccessText(null)
+    try {
+      const raw = await window.api.modelAuthSharingSendPayoutAddressCode({
+        ...(emailBound ? {} : { email: emailInput.trim() }),
+        ...(addressValid ? { destinationAddress } : {}),
+      })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        if (openRef.current) setErrorText(resultError(raw))
+        return
+      }
+      const value = asRecord(outer?.value) ?? outer
+      const cooldownRaw = value?.cooldownSeconds ?? value?.cooldown_seconds
+      const cooldownSeconds =
+        typeof cooldownRaw === 'number' && Number.isFinite(cooldownRaw)
+          ? cooldownRaw
+          : typeof cooldownRaw === 'string' && cooldownRaw.trim() !== '' && Number.isFinite(Number(cooldownRaw))
+            ? Number(cooldownRaw)
+            : 60
+      const sentEmail = readText(value?.email) ?? (emailBound ? boundEmail ?? '' : emailInput.trim())
+      if (openRef.current) {
+        setCodeCooldown(cooldownSeconds)
+        setSuccessText(t(locale, 'oauth.sharing.codeSentNotice', { email: sentEmail }))
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+    } finally {
+      if (openRef.current) setCodeBusy(false)
+    }
+  }
+
+  const handleSaveAddress = async () => {
+    if (addressBusy) return
+    const destinationAddress = address.trim()
+    const code = otpCode.trim()
+    if (!isValidBscAddress(destinationAddress)) return
+    if (!/^\d{6}$/.test(code)) return
+    if (!emailBound && !emailInputValid) return
+    if (boundAddress && editingAddress && destinationAddress.toLowerCase() === boundAddress.toLowerCase()) return
+    if (typeof window.api.modelAuthSharingSetPayoutAddress !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+      return
+    }
+    const wasBound = !!boundAddress
+    setAddressBusy(true)
+    setErrorText(null)
+    setSuccessText(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetPayoutAddress({
+        destinationAddress,
+        code,
+        ...(emailBound ? {} : { email: emailInput.trim() }),
+      })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        if (openRef.current) setErrorText(resultError(raw))
+        return
+      }
+      const value = asRecord(outer?.value) ?? outer
+      const emailNewlyBound = value?.emailNewlyBound === true || value?.email_newly_bound === true
+      await applyResult(raw)
+      if (openRef.current) {
+        setEditingAddress(false)
+        setAddress('')
+        setEmailInput('')
+        setOtpCode('')
+        setCodeCooldown(0)
+        setSuccessText(
+          t(
+            locale,
+            emailNewlyBound
+              ? 'oauth.sharing.addressAndEmailBindSuccess'
+              : wasBound
+                ? 'oauth.sharing.addressUpdateSuccess'
+                : 'oauth.sharing.addressBindSuccess',
+          ),
+        )
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+    } finally {
+      if (openRef.current) setAddressBusy(false)
+    }
+  }
+
   const handleWithdraw = async () => {
     if (!withdrawReady || busy) return
     if (typeof window.api.modelAuthSharingRequestPayout !== 'function') {
@@ -686,7 +835,7 @@ export function FatiaoSharingModal({
     try {
       const raw = await window.api.modelAuthSharingRequestPayout({
         amountUsd: withdrawAmount.trim().replace(/^\$/, ''),
-        destinationAddress: address.trim(),
+        destinationAddress: boundAddress,
         idempotencyKey: makeIdempotencyKey('fatiao-sharing-payout'),
       })
       const outer = asRecord(raw)
@@ -825,6 +974,68 @@ export function FatiaoSharingModal({
   const payouts = status?.payouts ?? []
   const transfers = status?.transfers ?? []
 
+  const renderVerificationFields = () => (
+    <>
+      {emailBound ? (
+        <div className="ft-sharing-hint" data-ft-sharing-bound-email-note="1">
+          {t(locale, 'oauth.sharing.boundEmailNote', { email: boundEmail ?? '' })}
+        </div>
+      ) : (
+        <>
+          <div className="ft-sharing-hint" data-ft-sharing-email-bind-hint="1">
+            {t(locale, 'oauth.sharing.emailBindHint')}
+          </div>
+          <label className="ft-sharing-field">
+            <span>{t(locale, 'oauth.sharing.emailLabel')}</span>
+            <input
+              type="email"
+              className="ft-sharing-input"
+              data-ft-sharing-payout-email="1"
+              value={emailInput}
+              placeholder={t(locale, 'oauth.sharing.emailPlaceholder')}
+              onChange={(e) => setEmailInput(e.target.value)}
+              aria-invalid={emailInput.trim() !== '' && !emailInputValid}
+            />
+          </label>
+          {emailInput.trim() !== '' && !emailInputValid && (
+            <div className="ft-sharing-field-error" data-ft-sharing-email-error="1">
+              {t(locale, 'oauth.sharing.emailInvalid')}
+            </div>
+          )}
+        </>
+      )}
+      <label className="ft-sharing-field">
+        <span>{t(locale, 'oauth.sharing.codeLabel')}</span>
+        <span className="ft-sharing-code-row">
+          <input
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            className="ft-sharing-input"
+            data-ft-sharing-payout-code="1"
+            value={otpCode}
+            placeholder={t(locale, 'oauth.sharing.codePlaceholder')}
+            onChange={(e) => setOtpCode(e.target.value)}
+            aria-invalid={otpCode.trim() !== '' && !otpCodeValid}
+          />
+          <button
+            type="button"
+            className="ft-oauth-btn ft-oauth-btn-ghost"
+            data-ft-sharing-send-code="1"
+            disabled={sendCodeDisabled}
+            onClick={() => { void handleSendCode() }}
+          >
+            {codeCooldown > 0
+              ? t(locale, 'oauth.sharing.resendCodeIn', { seconds: String(codeCooldown) })
+              : codeBusy
+                ? t(locale, 'oauth.sharing.sendingCode')
+                : t(locale, 'oauth.sharing.sendCode')}
+          </button>
+        </span>
+      </label>
+    </>
+  )
+
   return (
     <Modal
       open={open}
@@ -909,53 +1120,165 @@ export function FatiaoSharingModal({
           <div className="ft-sharing-pane" data-ft-sharing-pane="withdraw">
             <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.minPayout', { amount: formatUsdFromUnits(minPayoutUnits) })}</div>
             <div className="ft-sharing-hint">{bscEnabled ? t(locale, 'oauth.sharing.bscEnabledHint') : t(locale, 'oauth.sharing.bscDisabledHint')}</div>
-            <label className="ft-sharing-field">
-              <span>{t(locale, 'oauth.sharing.addressLabel')}</span>
-              <input
-                type="text"
-                className="ft-sharing-input"
-                data-ft-sharing-payout-address="1"
-                value={address}
-                placeholder={t(locale, 'oauth.sharing.addressPlaceholder')}
-                onChange={(e) => setAddress(e.target.value)}
-                aria-invalid={address.trim() !== '' && !addressValid}
-              />
-            </label>
-            {address.trim() !== '' && !addressValid && (
-              <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
-            )}
-            <label className="ft-sharing-field">
-              <span>{t(locale, 'oauth.sharing.amountLabel')}</span>
-              <span className="ft-sharing-amount-row">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  className="ft-sharing-input"
-                  data-ft-sharing-payout-amount="1"
-                  value={withdrawAmount}
-                  placeholder={t(locale, 'oauth.sharing.amountPlaceholder')}
-                  onChange={(e) => setWithdrawAmount(e.target.value)}
-                />
+            {!boundAddress ? (
+              <div className="ft-sharing-bound-card" data-ft-sharing-bind-address-card="1">
+                <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.bindAddressHint')}</div>
+                <label className="ft-sharing-field">
+                  <span>{t(locale, 'oauth.sharing.addressLabel')}</span>
+                  <input
+                    type="text"
+                    className="ft-sharing-input"
+                    data-ft-sharing-payout-address="1"
+                    value={address}
+                    placeholder={t(locale, 'oauth.sharing.addressPlaceholder')}
+                    onChange={(e) => setAddress(e.target.value)}
+                    aria-invalid={address.trim() !== '' && !addressValid}
+                  />
+                </label>
+                {address.trim() !== '' && !addressValid && (
+                  <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
+                )}
+                {renderVerificationFields()}
+                <div className="ft-sharing-address-actions">
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-primary"
+                    data-ft-sharing-bind-address-submit="1"
+                    disabled={bindSubmitDisabled}
+                    onClick={() => { void handleSaveAddress() }}
+                  >
+                    {addressBusy
+                      ? t(locale, 'oauth.sharing.processing')
+                      : !emailBound
+                        ? t(locale, 'oauth.sharing.addressAndEmailBindSubmit')
+                        : t(locale, 'oauth.sharing.bindAddressSubmit')}
+                  </button>
+                </div>
+              </div>
+            ) : editingAddress ? (
+              <div className="ft-sharing-bound-card" data-ft-sharing-edit-address-card="1">
+                <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.editAddressHint')}</div>
+                <label className="ft-sharing-field">
+                  <span>{t(locale, 'oauth.sharing.addressLabel')}</span>
+                  <input
+                    type="text"
+                    className="ft-sharing-input"
+                    data-ft-sharing-payout-address="1"
+                    value={address}
+                    placeholder={t(locale, 'oauth.sharing.addressPlaceholder')}
+                    onChange={(e) => setAddress(e.target.value)}
+                    aria-invalid={address.trim() !== '' && !addressValid}
+                  />
+                </label>
+                {address.trim() !== '' && !addressValid && (
+                  <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
+                )}
+                {renderVerificationFields()}
+                <div className="ft-sharing-address-actions">
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-primary"
+                    data-ft-sharing-bind-address-submit="1"
+                    disabled={bindSubmitDisabled}
+                    onClick={() => { void handleSaveAddress() }}
+                  >
+                    {addressBusy ? t(locale, 'oauth.sharing.processing') : t(locale, 'oauth.sharing.saveAddress')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-cancel-edit-address="1"
+                    disabled={addressBusy}
+                    onClick={() => {
+                      setEditingAddress(false)
+                      setAddress('')
+                      setEmailInput('')
+                      setOtpCode('')
+                      setCodeCooldown(0)
+                      setErrorText(null)
+                      setSuccessText(null)
+                    }}
+                  >
+                    {t(locale, 'oauth.sharing.cancelAddressEdit')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="ft-sharing-bound-card" data-ft-sharing-bound-address-card="1">
+                  <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.boundAddressLabel')}</div>
+                  <div className="ft-sharing-bound-row">
+                    <code
+                      className="ft-sharing-bound-value"
+                      data-ft-sharing-bound-address-value="1"
+                      title={boundAddress}
+                    >
+                      {truncateHexId(boundAddress)}
+                    </code>
+                    <div className="ft-sharing-bound-actions">
+                      <button
+                        type="button"
+                        className="ft-oauth-btn ft-oauth-btn-ghost"
+                        data-ft-sharing-bound-address-copy="1"
+                        onClick={() => { void handleCopy('bound-payout-address', boundAddress) }}
+                      >
+                        {copiedId === 'bound-payout-address'
+                          ? t(locale, 'oauth.sharing.payoutCopied')
+                          : t(locale, 'oauth.sharing.payoutCopy')}
+                      </button>
+                      <button
+                        type="button"
+                        className="ft-oauth-btn ft-oauth-btn-ghost"
+                        data-ft-sharing-edit-address="1"
+                        onClick={() => {
+                          setEditingAddress(true)
+                          setAddress(boundAddress)
+                          setEmailInput('')
+                          setOtpCode('')
+                          setCodeCooldown(0)
+                          setErrorText(null)
+                          setSuccessText(null)
+                        }}
+                      >
+                        {t(locale, 'oauth.sharing.editAddress')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <label className="ft-sharing-field">
+                  <span>{t(locale, 'oauth.sharing.amountLabel')}</span>
+                  <span className="ft-sharing-amount-row">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className="ft-sharing-input"
+                      data-ft-sharing-payout-amount="1"
+                      value={withdrawAmount}
+                      placeholder={t(locale, 'oauth.sharing.amountPlaceholder')}
+                      onChange={(e) => setWithdrawAmount(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="ft-oauth-btn ft-oauth-btn-ghost"
+                      data-ft-sharing-payout-max="1"
+                      onClick={() => setWithdrawAmount(unitsToInputUsd(availableUnits))}
+                    >
+                      {t(locale, 'oauth.sharing.maxAmount')}
+                    </button>
+                  </span>
+                </label>
+                {withdrawAmountError && <div className="ft-sharing-field-error" data-ft-sharing-payout-amount-error="1">{withdrawAmountError}</div>}
                 <button
                   type="button"
-                  className="ft-oauth-btn ft-oauth-btn-ghost"
-                  data-ft-sharing-payout-max="1"
-                  onClick={() => setWithdrawAmount(unitsToInputUsd(availableUnits))}
+                  className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
+                  data-ft-sharing-payout-submit="1"
+                  disabled={!withdrawReady || busy}
+                  onClick={() => { void handleWithdraw() }}
                 >
-                  {t(locale, 'oauth.sharing.maxAmount')}
+                  {busy ? t(locale, 'oauth.sharing.processing') : t(locale, 'oauth.sharing.withdrawSubmit')}
                 </button>
-              </span>
-            </label>
-            {withdrawAmountError && <div className="ft-sharing-field-error" data-ft-sharing-payout-amount-error="1">{withdrawAmountError}</div>}
-            <button
-              type="button"
-              className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
-              data-ft-sharing-payout-submit="1"
-              disabled={!withdrawReady || busy}
-              onClick={() => { void handleWithdraw() }}
-            >
-              {busy ? t(locale, 'oauth.sharing.processing') : t(locale, 'oauth.sharing.withdrawSubmit')}
-            </button>
+              </>
+            )}
             <div className="ft-sharing-history" data-ft-sharing-payout-history="1">
               <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.payoutHistory')}</div>
               {payouts.length === 0 ? (

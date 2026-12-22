@@ -188,6 +188,10 @@ export type FatiaoSharingStatusSnapshot = {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  payoutAddress?: string | null
+  payoutAddressUpdatedAt?: string | null
+  boundEmail?: string | null
+  emailBound?: boolean
   giftCards?: FatiaoSharingGiftCardItem[]
   chatgptDowngrade?: ChatgptDowngradeStatus
   error?: string

@@ -205,6 +205,68 @@ type CachedStatus = {
   transfers: FatiaoSharingTransferItem[]
   giftCards: FatiaoSharingGiftCardItem[]
   desktopSharingEnabled?: boolean
+  payoutAddress?: string | null
+  payoutAddressUpdatedAt?: string | null
+  boundEmail?: string | null
+  emailBound?: boolean
+}
+
+type PayoutAddressMeta = {
+  payoutAddress: string | null | undefined
+  payoutAddressUpdatedAt: string | null | undefined
+}
+
+type EmailMeta = {
+  boundEmail: string | null | undefined
+  emailBound: boolean | undefined
+}
+
+function parseEmailMeta(payload: unknown): EmailMeta {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const src = Object.keys(data).length ? { ...root, ...data } : root
+  const hasEmailKey =
+    Object.prototype.hasOwnProperty.call(src, 'boundEmail') ||
+    Object.prototype.hasOwnProperty.call(src, 'bound_email')
+  const rawEmail = src.boundEmail !== undefined ? src.boundEmail : src.bound_email
+  const boundEmail = hasEmailKey
+    ? rawEmail === null
+      ? null
+      : str(rawEmail) ?? null
+    : undefined
+  const hasBoundFlag =
+    Object.prototype.hasOwnProperty.call(src, 'emailBound') ||
+    Object.prototype.hasOwnProperty.call(src, 'email_bound')
+  const rawFlag = src.emailBound !== undefined ? src.emailBound : src.email_bound
+  const emailBound = hasBoundFlag || boundEmail !== undefined
+    ? rawFlag === true || src.email_bound === true || Boolean(boundEmail)
+    : undefined
+  return { boundEmail, emailBound }
+}
+
+function parsePayoutAddressMeta(payload: unknown): PayoutAddressMeta {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const src = Object.keys(data).length ? { ...root, ...data } : root
+  const hasAddressKey =
+    Object.prototype.hasOwnProperty.call(src, 'payoutAddress') ||
+    Object.prototype.hasOwnProperty.call(src, 'payout_address')
+  const rawAddress = src.payoutAddress !== undefined ? src.payoutAddress : src.payout_address
+  const payoutAddress = hasAddressKey
+    ? rawAddress === null
+      ? null
+      : str(rawAddress) ?? null
+    : undefined
+  const hasUpdatedKey =
+    Object.prototype.hasOwnProperty.call(src, 'payoutAddressUpdatedAt') ||
+    Object.prototype.hasOwnProperty.call(src, 'payout_address_updated_at')
+  const rawUpdated = src.payoutAddressUpdatedAt !== undefined ? src.payoutAddressUpdatedAt : src.payout_address_updated_at
+  const payoutAddressUpdatedAt = hasUpdatedKey
+    ? rawUpdated === null
+      ? null
+      : str(rawUpdated) ?? null
+    : undefined
+  return { payoutAddress, payoutAddressUpdatedAt }
 }
 
 function optNum(v: unknown): number | undefined {
@@ -329,6 +391,8 @@ function parseStatusPayload(payload: unknown): CachedStatus {
   } else {
     earnings = parseEarnings(src)
   }
+  const payoutMeta = parsePayoutAddressMeta(src)
+  const emailMeta = parseEmailMeta(src)
   return {
     sharableModels: Array.isArray(sharable) ? sharable : [],
     earnings,
@@ -336,6 +400,10 @@ function parseStatusPayload(payload: unknown): CachedStatus {
     transfers: arr(src.transfers).map(parseTransfer).filter((x): x is FatiaoSharingTransferItem => !!x),
     giftCards: parseGiftCardList(src.giftCards ?? src.gift_cards ?? src),
     desktopSharingEnabled: typeof src.desktopSharingEnabled === 'boolean' ? src.desktopSharingEnabled : typeof src.enabled === 'boolean' ? src.enabled : undefined,
+    ...(payoutMeta.payoutAddress !== undefined ? { payoutAddress: payoutMeta.payoutAddress } : {}),
+    ...(payoutMeta.payoutAddressUpdatedAt !== undefined ? { payoutAddressUpdatedAt: payoutMeta.payoutAddressUpdatedAt } : {}),
+    ...(emailMeta.boundEmail !== undefined ? { boundEmail: emailMeta.boundEmail } : {}),
+    ...(emailMeta.emailBound !== undefined ? { emailBound: emailMeta.emailBound } : {}),
   }
 }
 
@@ -714,7 +782,30 @@ export class SharingManager {
         const payoutRes = await this.apiFetch('/api/bsc/payouts?limit=50', { method: 'GET' })
         if (payoutRes.ok) {
           const payoutPayload = await payoutRes.json().catch(() => null)
-          if (payoutPayload) this.cached = { ...(this.cached ?? next), payouts: parsePayoutList(payoutPayload) }
+          if (payoutPayload) {
+            const payoutMeta = parsePayoutAddressMeta(payoutPayload)
+            const emailMeta = parseEmailMeta(payoutPayload)
+            const base = this.cached ?? next
+            const boundEmail =
+              emailMeta.boundEmail !== undefined ? emailMeta.boundEmail : base.boundEmail ?? null
+            this.cached = {
+              ...base,
+              payouts: parsePayoutList(payoutPayload),
+              payoutAddress:
+                payoutMeta.payoutAddress !== undefined
+                  ? payoutMeta.payoutAddress
+                  : base.payoutAddress ?? null,
+              payoutAddressUpdatedAt:
+                payoutMeta.payoutAddressUpdatedAt !== undefined
+                  ? payoutMeta.payoutAddressUpdatedAt
+                  : base.payoutAddressUpdatedAt ?? null,
+              boundEmail,
+              emailBound:
+                emailMeta.emailBound !== undefined
+                  ? emailMeta.emailBound
+                  : base.emailBound === true || Boolean(boundEmail),
+            }
+          }
         } else {
           await payoutRes.body?.cancel().catch(() => {})
         }
@@ -853,6 +944,18 @@ export class SharingManager {
           payouts: hasPayouts ? parsed.payouts : prior?.payouts ?? parsed.payouts,
           transfers: hasTransfers ? parsed.transfers : prior?.transfers ?? parsed.transfers,
           giftCards: hasGiftCards ? parsed.giftCards : prior?.giftCards ?? parsed.giftCards,
+          ...(parsed.payoutAddress === undefined && prior?.payoutAddress !== undefined
+            ? { payoutAddress: prior.payoutAddress }
+            : {}),
+          ...(parsed.payoutAddressUpdatedAt === undefined && prior?.payoutAddressUpdatedAt !== undefined
+            ? { payoutAddressUpdatedAt: prior.payoutAddressUpdatedAt }
+            : {}),
+          ...(parsed.boundEmail === undefined && prior?.boundEmail !== undefined
+            ? { boundEmail: prior.boundEmail }
+            : {}),
+          ...(parsed.emailBound === undefined && prior?.emailBound !== undefined
+            ? { emailBound: prior.emailBound }
+            : {}),
         }
       }
       const node = this.extractNodeCred(payload)
@@ -1379,6 +1482,10 @@ export class SharingManager {
       payouts: this.cached?.payouts ?? [],
       transfers: this.cached?.transfers ?? [],
       giftCards: this.cached?.giftCards ?? [],
+      payoutAddress: this.cached?.payoutAddress ?? null,
+      payoutAddressUpdatedAt: this.cached?.payoutAddressUpdatedAt ?? null,
+      boundEmail: this.cached?.boundEmail ?? null,
+      emailBound: this.cached?.emailBound === true || Boolean(this.cached?.boundEmail),
       ...(downgradeStatus ? { chatgptDowngrade: { ...downgradeStatus } } : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     }
@@ -1807,15 +1914,79 @@ export class SharingManager {
     return { giftCard, refundedUnits, refundedUsd, replayed, status }
   }
 
-  async requestPayout(params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }): Promise<{ payout: FatiaoSharingPayoutItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
-    const units = usdDecimalToUnits(params.amountUsd)
-    if (!units || units === '0') throw new Error('Invalid payout amount')
+  async sendPayoutAddressCode(params: { email?: string; destinationAddress?: string }): Promise<{ email: string; willBindEmail: boolean; cooldownSeconds: number }> {
+    const email = (params.email ?? '').trim()
+    const destinationAddress = (params.destinationAddress ?? '').trim()
+    const body: Record<string, unknown> = {}
+    if (email) body.email = email
+    if (destinationAddress) body.destination_address = destinationAddress
+    const res = await this.apiFetch('/api/bsc/payout-address/code', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `send payout address code failed: ${res.status}`))
+    const root = rec(payload)
+    const data = rec(root.data)
+    const src = Object.keys(data).length ? { ...root, ...data } : root
+    const resolvedEmail = str(src.email) ?? email
+    const willBindEmail = src.willBindEmail === true || src.will_bind_email === true
+    const cooldownSeconds = optNum(src.cooldownSeconds ?? src.cooldown_seconds) ?? 60
+    return { email: resolvedEmail, willBindEmail, cooldownSeconds }
+  }
+
+  async setPayoutAddress(params: { destinationAddress: string; code: string; email?: string }): Promise<{ payoutAddress: string; payoutAddressUpdatedAt: string | null; boundEmail: string | null; emailBound: boolean; emailNewlyBound: boolean; status: FatiaoSharingStatusSnapshot }> {
     const destinationAddress = (params.destinationAddress ?? '').trim()
     if (!destinationAddress) throw new Error('destinationAddress is required')
+    const code = (params.code ?? '').trim()
+    if (!code) throw new Error('code is required')
+    const email = (params.email ?? '').trim()
+    const res = await this.apiFetch('/api/bsc/payout-address', {
+      method: 'PUT',
+      body: JSON.stringify({ destination_address: destinationAddress, code, ...(email ? { email } : {}) }),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `set payout address failed: ${res.status}`))
+    const meta = parsePayoutAddressMeta(payload)
+    const emailMeta = parseEmailMeta(payload)
+    const payoutAddress = meta.payoutAddress ?? destinationAddress
+    const payoutAddressUpdatedAt = meta.payoutAddressUpdatedAt ?? null
+    const emailNewlyBound = (() => {
+      const root = rec(payload)
+      const data = rec(root.data)
+      const src = Object.keys(data).length ? { ...root, ...data } : root
+      return src.emailNewlyBound === true || src.email_newly_bound === true
+    })()
+    const base: CachedStatus = this.cached ?? {
+      sharableModels: [],
+      earnings: null,
+      payouts: [],
+      transfers: [],
+      giftCards: [],
+    }
+    const boundEmail =
+      emailMeta.boundEmail !== undefined ? emailMeta.boundEmail : base.boundEmail ?? (email || null)
+    const emailBound = emailMeta.emailBound !== undefined ? emailMeta.emailBound : Boolean(boundEmail)
+    this.cached = { ...base, payoutAddress, payoutAddressUpdatedAt, boundEmail, emailBound }
+    if (emailNewlyBound) { try { await this.deps.refreshFatiaoQuota?.() } catch {} }
+    const status = await this.getStatus({ refresh: true })
+    this.emit(status)
+    return { payoutAddress, payoutAddressUpdatedAt, boundEmail, emailBound, emailNewlyBound, status }
+  }
+
+  async requestPayout(params: { amountUsd: string; destinationAddress?: string; idempotencyKey?: string }): Promise<{ payout: FatiaoSharingPayoutItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
+    const units = usdDecimalToUnits(params.amountUsd)
+    if (!units || units === '0') throw new Error('Invalid payout amount')
+    const destinationAddress = (params.destinationAddress ?? this.cached?.payoutAddress ?? '').trim()
     const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()
+    const body = {
+      gross_units: units,
+      idempotency_key: idempotencyKey,
+      ...(destinationAddress ? { destination_address: destinationAddress } : {}),
+    }
     const res = await this.apiFetch('/api/bsc/payouts', {
       method: 'POST',
-      body: JSON.stringify({ gross_units: units, destination_address: destinationAddress, idempotency_key: idempotencyKey }),
+      body: JSON.stringify(body),
     })
     const payload = await res.json().catch(() => null)
     if (!res.ok) throw new Error(extractApiError(payload, `payout failed: ${res.status}`))

@@ -8150,7 +8150,36 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-text-secondary);
   font-size: 13px;
 }
-.ft-sharing-amount-row {
+.ft-sharing-bound-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--ft-radius-md);
+  border: var(--ft-border);
+  background: var(--ft-bg-surface);
+}
+.ft-sharing-bound-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-sharing-bound-value {
+  font-family: var(--ft-mono);
+  color: var(--ft-text);
+  font-size: 13px;
+}
+.ft-sharing-bound-actions,
+.ft-sharing-address-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ft-sharing-amount-row,
+.ft-sharing-code-row {
   display: flex;
   gap: 8px;
   align-items: stretch;
