@@ -503,6 +503,7 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
       authKinds: adapter.authKinds,
       quotaSupport: adapter.quotaSupport,
       usageUrl: adapter.usageUrl,
+      subscribeUrl: adapter.subscribeUrl,
       signedIn,
       status,
       accountLabel,

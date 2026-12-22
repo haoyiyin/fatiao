@@ -104,6 +104,7 @@ export function createKimiOAuthAdapter(opts?: {
     displayName: 'Kimi',
     authKinds: ['device_code'] as const,
     quotaSupport: 'active' as const,
+    subscribeUrl: 'https://www.kimi.com/membership/pricing',
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {

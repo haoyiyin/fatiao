@@ -148,6 +148,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         authKinds: ['device_code'],
         quotaSupport: 'active',
         usageUrl: 'https://github.com/settings/copilot',
+        subscribeUrl: 'https://github.com/features/copilot/plans',
         defaultApi: 'openai-completions',
 
         async login(ctx) {

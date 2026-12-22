@@ -416,6 +416,8 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
     authKinds: ['device_code'] as const,
     quotaSupport: 'active' as const,
     usageUrl: USAGE_URLS.global,
+    // Same official token-plan subscription page used by the MiniMax adapter
+    subscribeUrl: 'https://platform.minimax.io/user-center/payment/token-plan',
     defaultApi: 'anthropic-messages',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
