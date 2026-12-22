@@ -96,8 +96,8 @@ export type MessageKey =
   | 'oauth.fatiao.signInButton'
   | 'oauth.fatiao.steamDirectButton'
   | 'oauth.fatiao.steamDirectHint'
-  | 'oauth.fatiao.bindEmailBonusButton'
   | 'oauth.fatiao.bindEmailSubmit'
+  | 'oauth.fatiao.redeemGiftCardButton'
   | 'oauth.addLogin'
   | 'oauth.mode.used'
   | 'oauth.mode.left'
@@ -121,6 +121,8 @@ export type MessageKey =
   | 'oauth.actions.openUrl'
   | 'oauth.actions.copyCode'
   | 'oauth.actions.manageModels'
+  | 'oauth.actions.subscribe'
+  | 'oauth.actions.subscribeHint'
   | 'oauth.models.title'
   | 'oauth.models.refresh'
   | 'oauth.models.refreshing'
@@ -303,6 +305,7 @@ export type MessageKey =
   | 'oauth.sharing.limitsSave'
   | 'oauth.sharing.limitsSaving'
   | 'oauth.sharing.limitsErrorRange'
+  | 'oauth.sharing.limitsRangeHint'
   | 'oauth.sharing.limitsSaveFailed'
   | 'oauth.sharing.tabGiftCards'
   | 'oauth.sharing.giftCardsHint'
@@ -1173,8 +1176,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.signInButton': '登录 FatiaoAI',
   'oauth.fatiao.steamDirectButton': '使用 Steam 直接登录',
   'oauth.fatiao.steamDirectHint': '无需绑定邮箱，直接使用 Steam 账号按量付费调用模型（含免费模型）。',
-  'oauth.fatiao.bindEmailBonusButton': '绑定邮箱领 $5',
   'oauth.fatiao.bindEmailSubmit': '绑定邮箱并领取 $5',
+  'oauth.fatiao.redeemGiftCardButton': '兑换礼品卡',
   'oauth.addLogin': '登录',
   'oauth.mode.used': '已用 %',
   'oauth.mode.left': '剩余 %',
@@ -1198,6 +1201,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.actions.openUrl': '打开链接',
   'oauth.actions.copyCode': '复制授权码',
   'oauth.actions.manageModels': '模型',
+  'oauth.actions.subscribe': '订阅 ↗',
+  'oauth.actions.subscribeHint': '前往官方页面开通或升级订阅',
   'oauth.models.title': '模型管理',
   'oauth.models.refresh': '刷新列表',
   'oauth.models.refreshing': '刷新中…',
@@ -1315,7 +1320,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.links.billingGuide': '计费与充值说明',
   'oauth.fatiao.links.livePricing': '实时价格表',
   'oauth.sharing.masterLabel': '模型共享',
-  'oauth.sharing.openEarnings': '提现 / 转入余额',
+  'oauth.sharing.openEarnings': '提现',
   'oauth.sharing.viewDetails': '共享明细',
   'oauth.sharing.statusOn': '开启',
   'oauth.sharing.statusPaused': '暂停',
@@ -1375,7 +1380,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.limitsRiskNote': '并发数和每分钟发出数与风险和收益成正比：数值越高，潜在共享收益越高，但触发上游限流或账号风控降智的风险也会同步上升。默认：{concurrency} 并发、{rpm} 次/分钟。',
   'oauth.sharing.limitsSave': '保存',
   'oauth.sharing.limitsSaving': '保存中…',
-  'oauth.sharing.limitsErrorRange': '并发数需为 1–16 的整数，每分钟发出数需为 1–120 的整数。',
+  'oauth.sharing.limitsErrorRange': '并发数需为 1–{maxConcurrency} 的整数，每分钟发出数需为 1–{maxRpm} 的整数。',
+  'oauth.sharing.limitsRangeHint': '可设置范围：并发 {minConcurrency}–{maxConcurrency}，每分钟 {minRpm}–{maxRpm} 次。',
   'oauth.sharing.limitsSaveFailed': '保存失败，请稍后再试。',
   'oauth.sharing.tabGiftCards': '礼品卡',
   'oauth.sharing.giftCardsHint': '创建礼品卡会立即从可用共享收益中扣除；未兑换的礼品卡可随时删除并全额退回；已兑换的礼品卡按 1:1 计入接收方的调用余额（不可提现）。',
@@ -2258,8 +2264,8 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.signInButton': 'Sign in to FatiaoAI',
   'oauth.fatiao.steamDirectButton': 'Continue with Steam',
   'oauth.fatiao.steamDirectHint': 'Use FatiaoAI models directly with your Steam account — no email required.',
-  'oauth.fatiao.bindEmailBonusButton': 'Bind email for $5',
   'oauth.fatiao.bindEmailSubmit': 'Bind email & claim $5',
+  'oauth.fatiao.redeemGiftCardButton': 'Redeem gift card',
   'oauth.addLogin': 'Sign in',
   'oauth.mode.used': 'Used %',
   'oauth.mode.left': 'Left %',
@@ -2283,6 +2289,8 @@ const en: Record<MessageKey, string> = {
   'oauth.actions.openUrl': 'Open link',
   'oauth.actions.copyCode': 'Copy code',
   'oauth.actions.manageModels': 'Models',
+  'oauth.actions.subscribe': 'Subscribe ↗',
+  'oauth.actions.subscribeHint': 'Open official subscription page',
   'oauth.models.title': 'Manage Models',
   'oauth.models.refresh': 'Refresh list',
   'oauth.models.refreshing': 'Refreshing…',
@@ -2400,7 +2408,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.links.billingGuide': 'Billing & Top-Up Guide',
   'oauth.fatiao.links.livePricing': 'Live Pricing',
   'oauth.sharing.masterLabel': 'Model Sharing',
-  'oauth.sharing.openEarnings': 'Withdraw / Transfer to Balance',
+  'oauth.sharing.openEarnings': 'Withdraw',
   'oauth.sharing.viewDetails': 'Sharing Details',
   'oauth.sharing.statusOn': 'On',
   'oauth.sharing.statusPaused': 'Paused',
@@ -2460,7 +2468,8 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.limitsRiskNote': 'Concurrency and requests/min scale proportionally with both reward and risk: higher values increase potential sharing earnings, but also raise the risk of upstream rate limits or account downgrade. Defaults: {concurrency} concurrency, {rpm} RPM.',
   'oauth.sharing.limitsSave': 'Save',
   'oauth.sharing.limitsSaving': 'Saving…',
-  'oauth.sharing.limitsErrorRange': 'Concurrency must be an integer from 1 to 16; requests/min must be an integer from 1 to 120.',
+  'oauth.sharing.limitsErrorRange': 'Concurrency must be an integer from 1 to {maxConcurrency}; requests/min must be an integer from 1 to {maxRpm}.',
+  'oauth.sharing.limitsRangeHint': 'Allowed range: {minConcurrency}–{maxConcurrency} concurrency, {minRpm}–{maxRpm} RPM.',
   'oauth.sharing.limitsSaveFailed': 'Could not save limits. Please try again.',
   'oauth.sharing.tabGiftCards': 'Gift Cards',
   'oauth.sharing.giftCardsHint': 'Creating a gift card deducts from your available sharing earnings immediately. Unredeemed cards can be deleted anytime for a full refund; redeemed cards credit the recipient\'s usage balance 1:1 (non-withdrawable).',

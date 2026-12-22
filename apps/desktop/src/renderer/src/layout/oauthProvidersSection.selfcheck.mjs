@@ -246,6 +246,7 @@ globalThis.window = {
 const { t } = await import('../i18n/i18n.ts')
 const { parseAntigravityCliMissingVersion } = await import('./quotaRingModel.ts')
 const { OAuthProvidersSection } = await import('./OAuthProvidersSection.tsx')
+const { FatiaoGiftCardModal } = await import('./FatiaoGiftCardModal.tsx')
 const { QuotaRing } = await import('./QuotaRing.tsx')
 const {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
@@ -1276,8 +1277,9 @@ check('Popover preserves open/onOpenChange/content/trigger/placement',
   JSON.stringify(popoverClosed ? Object.keys(popoverClosed.props || {}) : null))
 check('the connected row no longer renders the inline fatiao web links', fatiaoRowTree.every(n => n.props?.['data-ft-fatiao-web-links'] === undefined))
 check('the popover menu is not exposed while closed', elements(fatiaoRowTree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
-const fatiaoActionsClosed = elements(fatiaoRowTree).find(n => n.props?.className === 'ft-oauth-row-actions' && walk(n).some(k => k.props?.['data-ft-oauth-manage-models'] === FATIAOAI_OAUTH_PROVIDER_ID))
+const fatiaoActionsClosed = elements(fatiaoRowTree).find(n => n.props?.className === 'ft-oauth-row-actions')
 check('standalone Top Up button is absent from .ft-oauth-row-actions', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-fatiao-topup', '1').length === 0)
+check('FatiaoAI row actions expose the gift-card door but no manage-models button', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-fatiao-giftcard-open', '1').length === 1 && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-manage-models', FATIAOAI_OAUTH_PROVIDER_ID).length === 0)
 const claudeRowTree = claudeRow ? walk(claudeRow) : []
 const claudePopovers = byType(claudeRowTree, 'popover')
 check('a non-FatiaoAI sharing-eligible row renders no balance popover and no topup/pricing/usage/docs links',
@@ -2024,33 +2026,55 @@ console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Acco
 }
 
 
-console.log('[F8] Steam-connected $5 bind-email + one-click Steam direct login')
+console.log('[F8] FatiaoAI row simplification + gift-card modal + one-click Steam direct login')
 window.api.steamProfile = async () => ({ ok: true, value: { entitled: true, reason: 'ok', steamId64: '76561198000000000' } })
-// 1. Connected + claimable -> bind-email button opens steam_bind form while connected
+// 1. Connected + claimable: no bind-email / manage-models / clickable row; gift-card button opens modal
 providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'claimable', availableUsd: 0, totalUsd: 5, steamLinked: true, hasEmail: false })] } }
 setLocale('en'); Runtime.reset(); tree = await mount()
-check('connected claimable renders [data-ft-fatiao-bind-email="1"]', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-bind-email', '1').length}`)
-if (byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 1) {
-  check('bind-email button label is localized Bind email for $5', texts(walk(byProp(tree, 'data-ft-fatiao-bind-email', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailBonusButton'))
-  byProp(tree, 'data-ft-fatiao-bind-email', '1')[0].props.onClick(); tree = render()
-  check('clicking bind-email opens [data-ft-fatiao-login-form="1"] while fatiaoActiveConnected', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-login-form', '1').length}`)
-  check('connected bind form hides mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
-  check('connected bind form shows confirm fields (steam_bind)', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
-  check('connected bind submit label is bindEmailSubmit', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
-  // submit calls steam_bind
+check('connected FatiaoAI row removes [data-ft-fatiao-bind-email]', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0, `count=${byProp(tree, 'data-ft-fatiao-bind-email', '1').length}`)
+check('connected FatiaoAI row removes [data-ft-oauth-manage-models] and [data-ft-oauth-row-manage]',
+  byProp(tree, 'data-ft-oauth-manage-models', FATIAOAI_OAUTH_PROVIDER_ID).length === 0 &&
+    byProp(tree, 'data-ft-oauth-row-manage', FATIAOAI_OAUTH_PROVIDER_ID).length === 0,
+  JSON.stringify({ manage: byProp(tree, 'data-ft-oauth-manage-models', FATIAOAI_OAUTH_PROVIDER_ID).length, row: byProp(tree, 'data-ft-oauth-row-manage', FATIAOAI_OAUTH_PROVIDER_ID).length }))
+const fatiaoRowNode = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const fatiaoLeftNode = fatiaoRowNode ? walk(fatiaoRowNode).find(n => String(n.props?.className ?? '').split(' ').includes('ft-oauth-row-left')) : null
+check('FatiaoAI row left side is a plain non-clickable div', !!fatiaoLeftNode && fatiaoLeftNode.props.role === undefined && fatiaoLeftNode.props.tabIndex === undefined && fatiaoLeftNode.props.onClick === undefined && !String(fatiaoLeftNode.props.className).includes('--clickable'), JSON.stringify(fatiaoLeftNode?.props))
+check('SteamBonusBanner card remains mounted as the $5 claim entry', elements(tree).filter(n => typeof n.props?.onClaim === 'function').length === 1, 'banner missing')
+const giftCardBtn = byProp(tree, 'data-ft-fatiao-giftcard-open', '1')
+check('connected FatiaoAI row renders the gift-card button with ghost class and localized label',
+  giftCardBtn.length === 1 &&
+    String(giftCardBtn[0].props?.className ?? '').includes('ft-oauth-btn-ghost') &&
+    texts(walk(giftCardBtn[0])).join('') === t('en', 'oauth.fatiao.redeemGiftCardButton'),
+  JSON.stringify(giftCardBtn.length ? { cls: giftCardBtn[0].props?.className, txt: texts(walk(giftCardBtn[0])).join('') } : null))
+if (giftCardBtn.length === 1) {
   calls.length = 0
-  byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
-  byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
-  byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
-  byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
-  await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
-  check('connected bind submit calls steam_bind with email+password', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_bind' && c.options?.email === 'user@example.com'), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+  giftCardBtn[0].props.onClick(); tree = render()
+  const giftNodes = elements(tree).filter(n => n.type === FatiaoGiftCardModal)
+  check('clicking gift-card button opens <FatiaoGiftCardModal> open=true', giftNodes.length === 1 && giftNodes[0].props?.open === true, `count=${giftNodes.length}`)
+  giftNodes[0]?.props.onClose?.(); tree = render()
+  check('gift-card modal onClose closes it', elements(tree).filter(n => n.type === FatiaoGiftCardModal).length === 0)
 }
-// 2. Connected + ineligible -> no bind button
+// connected bind form still reachable from the SteamBonusBanner claim door
+const bannerClaim = elements(tree).find(n => typeof n.props?.onClaim === 'function')
+bannerClaim?.props.onClaim(); tree = render()
+check('banner claim opens [data-ft-fatiao-login-form="1"] while fatiaoActiveConnected', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-login-form', '1').length}`)
+check('connected bind form hides mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
+check('connected bind form shows confirm fields (steam_bind)', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
+check('connected bind submit label is bindEmailSubmit', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+calls.length = 0
+byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
+byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
+byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
+byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
+await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
+check('connected bind submit calls steam_bind with email+password', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_bind' && c.options?.email === 'user@example.com'), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+// 2. Connected + ineligible still shows the gift-card button (shown whenever connected), never bind-email
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true })] } }
 Runtime.reset(); tree = await mount()
-check('connected ineligible does NOT render [data-ft-fatiao-bind-email="1"]', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0, `count=${byProp(tree, 'data-ft-fatiao-bind-email', '1').length}`)
+check('connected ineligible still renders gift-card button and no bind-email',
+  byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0,
+  JSON.stringify({ gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length }))
 // 3. Signed out + Steam available -> direct button calls steam_ticket
 providersList = []
 quotasMap = {}
@@ -2171,13 +2195,17 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   sharingNodes(tree)[0]?.props.onClose(); tree = render()
   check('sharing modal onClose closes it', sharingNodes(tree).length === 0)
 
-  // open modal from FatiaoAI balance popover menu item
+  // balance popover no longer contains the withdraw/transfer-to-balance entry
   byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))?.props.onOpenChange(true); tree = render()
-  check('balance popover menu item [data-ft-oauth-fatiao-sharing-earnings] present', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length}`)
-  check('balance popover menu item is role=menuitem with localized label', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0]?.props.role === 'menuitem' && texts(walk(byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0])).join('') === t('en', 'oauth.sharing.openEarnings'))
-  byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0].props.onClick(); tree = render()
-  check('popover menu item opens FatiaoSharingModal', sharingNodes(tree).length === 1)
-  sharingNodes(tree)[0]?.props.onClose(); tree = render()
+  check('balance popover menu item [data-ft-oauth-fatiao-sharing-earnings] removed', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length}`)
+  check('balance popover retains Top Up / Pricing / Usage / Docs entries',
+    ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => byProp(tree, attr, '1').length === 1),
+    JSON.stringify(['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].map(attr => byProp(tree, attr, '1').length)))
+  check('sharing bar keeps [data-ft-sharing-open-modal] entry into FatiaoSharingModal', byProp(tree, 'data-ft-sharing-open-modal', '1').length === 1)
+  check('sharing open button label is the single-word Withdraw/提现 copy',
+    texts(walk(byProp(tree, 'data-ft-sharing-open-modal', '1')[0])).join('') === 'Withdraw' &&
+      t('zh', 'oauth.sharing.openEarnings') === '提现',
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-open-modal', '1')[0] ?? { children: [] })).join('')))
 
   // provider toggle error path
   sharingSetProviderPausedHandler = async () => ({ ok: false, message: 'provider boom' })
@@ -2410,6 +2438,34 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     JSON.stringify(probeNoticeText))
 
   // 5. Per-provider concurrency/RPM limits popover.
+  const sharingMod = await import('./FatiaoSharingModal.tsx')
+  check('defaultSharingLimitsForProvider: deepseek 500/2000, google 5/30, others 3/20',
+    sharingMod.defaultSharingLimitsForProvider('deepseek-oauth').maxConcurrency === 500 &&
+      sharingMod.defaultSharingLimitsForProvider('deepseek-oauth').maxRpm === 2000 &&
+      sharingMod.defaultSharingLimitsForProvider('google-antigravity-acp').maxConcurrency === 5 &&
+      sharingMod.defaultSharingLimitsForProvider('google-antigravity-acp').maxRpm === 30 &&
+      sharingMod.defaultSharingLimitsForProvider('kimi-oauth').maxConcurrency === 3 &&
+      sharingMod.defaultSharingLimitsForProvider('kimi-oauth').maxRpm === 20,
+    JSON.stringify([sharingMod.defaultSharingLimitsForProvider('deepseek-oauth'), sharingMod.defaultSharingLimitsForProvider('google-antigravity-acp'), sharingMod.defaultSharingLimitsForProvider('kimi-oauth')]))
+  const normalizedLimits = sharingMod.normalizeSharingSnapshot(defaultSharingSnapshot())
+  const normDeep = normalizedLimits?.providers.find((p) => p.providerId === 'deepseek-oauth')
+  const normGoogle = normalizedLimits?.providers.find((p) => p.providerId === 'google-antigravity-acp')
+  check('normalizeSharingSnapshot parses maxConcurrencyLimit/maxRpmLimit with per-provider fallbacks',
+    normDeep?.maxConcurrencyLimit === 500 && normDeep?.maxRpmLimit === 2000 &&
+      normGoogle?.maxConcurrencyLimit === 16 && normGoogle?.maxRpmLimit === 120,
+    JSON.stringify({ deep: normDeep, google: normGoogle }))
+  const customLimits = sharingMod.normalizeSharingSnapshot({
+    enabled: true, state: 'on',
+    providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'on', paused: false, maxConcurrencyLimit: 44, maxRpmLimit: 88 }],
+  })
+  check('normalizeSharingSnapshot preserves explicit maxConcurrencyLimit/maxRpmLimit', customLimits?.providers[0]?.maxConcurrencyLimit === 44 && customLimits?.providers[0]?.maxRpmLimit === 88, JSON.stringify(customLimits?.providers[0]))
+  const deepBounds = sharingMod.sharingLimitBoundsForProvider('deepseek-oauth', normalizedLimits)
+  const kimiBounds = sharingMod.sharingLimitBoundsForProvider('kimi-oauth', normalizedLimits)
+  check('sharingLimitBoundsForProvider returns 500/2000 for deepseek and 16/120 for others',
+    deepBounds.minConcurrency === 1 && deepBounds.maxConcurrency === 500 && deepBounds.minRpm === 1 && deepBounds.maxRpm === 2000 &&
+      kimiBounds.minConcurrency === 1 && kimiBounds.maxConcurrency === 16 && kimiBounds.minRpm === 1 && kimiBounds.maxRpm === 120,
+    JSON.stringify({ deepBounds, kimiBounds }))
+
   providersList = [
     { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, status: 'connected' },
     { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
@@ -2430,8 +2486,8 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   tree = await mountSharing()
   const claudeTrigger = byProp(rowTree('deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth')[0]
   const triggerText = claudeTrigger ? texts(walk(claudeTrigger)).join('') : ''
-  check('eligible connected row trigger displays default 3 concurrency and 20 RPM',
-    !!claudeTrigger && triggerText === t('en', 'oauth.sharing.limitsSummary', { concurrency: '3', rpm: '20' }) && triggerText.includes('3') && triggerText.includes('20'),
+  check('eligble deepseek row trigger displays default 500 concurrency and 2000 RPM',
+    !!claudeTrigger && triggerText === t('en', 'oauth.sharing.limitsSummary', { concurrency: '500', rpm: '2000' }) && triggerText.includes('500') && triggerText.includes('2000'),
     JSON.stringify(triggerText))
   check('non-eligible row renders NO limits trigger',
     byProp(rowTree('github-copilot'), 'data-ft-sharing-limits-trigger', 'github-copilot').length === 0)
@@ -2449,15 +2505,46 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   const concurrencyInput = byProp(tree, 'data-ft-sharing-limit-concurrency', 'deepseek-oauth')[0]
   const rpmInput = byProp(tree, 'data-ft-sharing-limit-rpm', 'deepseek-oauth')[0]
   const limitsNote = byProp(tree, 'data-ft-sharing-limits-note', '1')
+  const limitsRangeHint = byProp(tree, 'data-ft-sharing-limits-range', '1')
   const limitsSave = byProp(tree, 'data-ft-sharing-limits-save', 'deepseek-oauth')[0]
-  check('opening Popover renders limits content with default inputs, note, and save button',
-    limitsPopover.length === 1 && !!concurrencyInput && concurrencyInput.props?.value === 3
-      && !!rpmInput && rpmInput.props?.value === 20 && limitsNote.length === 1 && !!limitsSave,
-    JSON.stringify({ popover: limitsPopover.length, concurrency: concurrencyInput?.props?.value, rpm: rpmInput?.props?.value, note: limitsNote.length, save: !!limitsSave }))
-  check('limits popover note explains risk/reward tradeoff',
-    limitsNote.length === 1 && texts(walk(limitsNote[0])).join('') === t('en', 'oauth.sharing.limitsRiskNote', { concurrency: 3, rpm: 20 }))
+  check('deepseek limits popover renders default inputs 500/2000 with max caps 500/2000',
+    limitsPopover.length === 1 && !!concurrencyInput && concurrencyInput.props?.value === 500 &&
+      concurrencyInput.props?.min === 1 && concurrencyInput.props?.max === 500 &&
+      !!rpmInput && rpmInput.props?.value === 2000 && rpmInput.props?.min === 1 && rpmInput.props?.max === 2000 &&
+      limitsNote.length === 1 && !!limitsSave,
+    JSON.stringify({ popover: limitsPopover.length, concurrency: concurrencyInput?.props, rpm: rpmInput?.props, note: limitsNote.length, save: !!limitsSave }))
+  check('deepseek limits popover range hint shows 1-500 and 1-2000 bounds',
+    limitsRangeHint.length === 1 &&
+      texts(walk(limitsRangeHint[0])).join('') === t('en', 'oauth.sharing.limitsRangeHint', { minConcurrency: 1, maxConcurrency: 500, minRpm: 1, maxRpm: 2000 }) &&
+      texts(walk(limitsRangeHint[0])).join('').includes('1–500') &&
+      texts(walk(limitsRangeHint[0])).join('').includes('1–2000'),
+    limitsRangeHint.length === 1 ? texts(walk(limitsRangeHint[0])).join('') : 'missing')
+  check('limits popover note explains risk/reward tradeoff with deepseek defaults',
+    limitsNote.length === 1 && texts(walk(limitsNote[0])).join('') === t('en', 'oauth.sharing.limitsRiskNote', { concurrency: 500, rpm: 2000 }))
 
-  if (concurrencyInput) concurrencyInput.props.onChange({ target: { value: '7' } })
+  // out-of-range validation uses the active provider's bounds (reject >500 / >2000 for deepseek)
+  calls.length = 0
+  if (concurrencyInput) concurrencyInput.props.onChange({ target: { value: '501' } })
+  tree = render()
+  const rpmInputBad = byProp(tree, 'data-ft-sharing-limit-rpm', 'deepseek-oauth')[0]
+  if (rpmInputBad) rpmInputBad.props.onChange({ target: { value: '2001' } })
+  tree = render()
+  const saveBtnBad = byProp(tree, 'data-ft-sharing-limits-save', 'deepseek-oauth')[0]
+  if (saveBtnBad) {
+    await saveBtnBad.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    await tick()
+    tree = render()
+  }
+  const badError = byProp(tree, 'data-ft-sharing-limits-error', 'deepseek-oauth')[0]
+  check('deepseek out-of-range save is rejected with localized 1-500 / 1-2000 error copy',
+    !!badError &&
+      texts(walk(badError)).join('') === t('en', 'oauth.sharing.limitsErrorRange', { maxConcurrency: 500, maxRpm: 2000 }) &&
+      texts(walk(badError)).join('').includes('1 to 500') && texts(walk(badError)).join('').includes('1 to 2000') &&
+      !calls.some((c) => c.method === 'modelAuthSharingSetProviderLimits'),
+    JSON.stringify({ err: badError ? texts(walk(badError)).join('') : null, calls: calls.filter((c) => c.method === 'modelAuthSharingSetProviderLimits') }))
+
+  const concurrencyInput2 = byProp(tree, 'data-ft-sharing-limit-concurrency', 'deepseek-oauth')[0]
+  if (concurrencyInput2) concurrencyInput2.props.onChange({ target: { value: '7' } })
   tree = render()
   const rpmInput2 = byProp(tree, 'data-ft-sharing-limit-rpm', 'deepseek-oauth')[0]
   if (rpmInput2) rpmInput2.props.onChange({ target: { value: '55' } })
@@ -2478,8 +2565,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     !!updatedTrigger && texts(walk(updatedTrigger)).join('') === t('en', 'oauth.sharing.limitsSummary', { concurrency: '7', rpm: '55' }),
     JSON.stringify(updatedTrigger ? texts(walk(updatedTrigger)).join('') : null))
 
-  // Provider-specific defaults: google-antigravity-acp defaults to 5/30, so the
-  // limits popover must interpolate those values rather than hardcoding 3/20.
+  // Provider-specific defaults/bounds: google-antigravity-acp defaults to 5/30 with 16/120 caps.
   const googleTrigger = byProp(rowTree('google-antigravity-acp'), 'data-ft-sharing-limits-trigger', 'google-antigravity-acp')[0]
   if (googleTrigger) {
     googleTrigger.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
@@ -2488,17 +2574,28 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   const googlePopover = byProp(tree, 'data-ft-sharing-limits-popover', 'google-antigravity-acp')
   const googleNote = byProp(tree, 'data-ft-sharing-limits-note', '1')
   const googleNoteText = googleNote.length === 1 ? texts(walk(googleNote[0])).join('') : ''
+  const googleRange = byProp(tree, 'data-ft-sharing-limits-range', '1')
+  const googleRangeText = googleRange.length === 1 ? texts(walk(googleRange[0])).join('') : ''
+  const googleConc = byProp(tree, 'data-ft-sharing-limit-concurrency', 'google-antigravity-acp')[0]
+  const googleRpm = byProp(tree, 'data-ft-sharing-limit-rpm', 'google-antigravity-acp')[0]
   check('google-antigravity-acp limits popover note interpolates default 5 concurrency and 30 RPM',
     googlePopover.length === 1 && googleNote.length === 1
       && googleNoteText === t('en', 'oauth.sharing.limitsRiskNote', { concurrency: 5, rpm: 30 })
       && googleNoteText.includes('5') && googleNoteText.includes('30'),
     JSON.stringify(googleNoteText))
+  check('google-antigravity-acp limits inputs cap at 16/120 and range hint shows 1-16 / 1-120',
+    googleConc?.props?.max === 16 && googleRpm?.props?.max === 120 &&
+      googleRangeText === t('en', 'oauth.sharing.limitsRangeHint', { minConcurrency: 1, maxConcurrency: 16, minRpm: 1, maxRpm: 120 }) &&
+      googleRangeText.includes('1–16') && googleRangeText.includes('1–120'),
+    JSON.stringify({ concMax: googleConc?.props?.max, rpmMax: googleRpm?.props?.max, range: googleRangeText }))
 
   // 6. Explicit i18n parity for all new keys + zero emoji on both UI sources.
   const newOauthKeys = [
     'oauth.sharing.limitsSummary', 'oauth.sharing.limitsTriggerAria', 'oauth.sharing.limitsTitle',
     'oauth.sharing.limitsConcurrencyLabel', 'oauth.sharing.limitsRpmLabel', 'oauth.sharing.limitsRiskNote',
     'oauth.sharing.limitsSave', 'oauth.sharing.limitsSaving', 'oauth.sharing.limitsErrorRange',
+    'oauth.sharing.limitsRangeHint', 'oauth.actions.subscribe', 'oauth.actions.subscribeHint',
+    'oauth.fatiao.redeemGiftCardButton',
     'oauth.sharing.limitsSaveFailed', 'oauth.chatgpt.downgradeNotice', 'oauth.chatgpt.downgradeNoticeActual',
     'oauth.chatgpt.downgradeNoticeProbe',
     'oauth.chatgpt.recheck', 'oauth.chatgpt.rechecking', 'oauth.chatgpt.recheckCooldown', 'oauth.chatgpt.recheckError',
@@ -2523,6 +2620,77 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   delete window.api.modelAuthSharingTransferToBalance
   delete window.api.modelAuthSharingSetProviderLimits
   delete window.api.modelAuthSharingRecheckChatgptDowngrade
+}
+
+console.log('\n[F12] OAuth subscribe links on all 10 provider rows')
+{
+  const allProviders = DEFAULT_OAUTH_PROVIDER_CATALOG.map((c) => ({
+    providerId: c.id,
+    displayName: c.displayName,
+    signedIn: true,
+    status: 'connected',
+    subscribeUrl: `https://example.com/subscribe/${c.id}`,
+  }))
+  providersList = allProviders
+  quotasMap = {}
+  setLocale('en')
+  tree = await mount()
+  for (const c of DEFAULT_OAUTH_PROVIDER_CATALOG) {
+    const links = byProp(tree, 'data-ft-oauth-subscribe', c.id)
+    const row = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === c.id)
+    check(`connected ${c.id} row renders exactly one subscribe link in its row`,
+      links.length === 1 && !!row && walk(row).includes(links[0]) &&
+        String(links[0].props?.className ?? '').split(' ').includes('ft-oauth-subscribe-link') &&
+        links[0].props?.title === t('en', 'oauth.actions.subscribeHint') &&
+        texts(walk(links[0])).join('') === t('en', 'oauth.actions.subscribe'),
+      JSON.stringify({ links: links.length, inRow: !!row && links.length === 1 ? walk(row).includes(links[0]) : false, cls: links[0]?.props?.className, title: links[0]?.props?.title }))
+  }
+  // Clicking one calls stopPropagation and opens the official subscribe URL; never row manage.
+  const deepLink = byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth')[0]
+  calls.length = 0
+  let subStopped = false
+  deepLink?.props?.onClick?.({ stopPropagation: () => { subStopped = true }, preventDefault: () => {} })
+  check('subscribe link click stops propagation and opens subscribeUrl externally',
+    subStopped === true && calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://example.com/subscribe/deepseek-oauth'),
+    JSON.stringify({ stopped: subStopped, calls }))
+  check('subscribe link click does not open OAuthModelsModal', elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0 && byProp(tree, 'data-ft-oauth-models-modal', '1').length === 0)
+
+  // Non-https/invalid subscribeUrl is never rendered.
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected', subscribeUrl: 'http://insecure.example/x' }]
+  tree = await mount()
+  check('non-https subscribeUrl is not rendered', byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0, `count=${byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length}`)
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected', subscribeUrl: 'not a url' }]
+  tree = await mount()
+  check('malformed subscribeUrl is not rendered', byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0)
+
+  // FatiaoAI signed-out header still exposes its official subscribe link alongside Sign in.
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: false, status: 'signed_out', subscribeUrl: 'https://fatiaoai.com/console' }]
+  quotasMap = {}
+  tree = await mount()
+  check('signed-out FatiaoAI header renders subscribe link without replacing Sign in',
+    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 1 &&
+      byProp(tree, 'data-ft-fatiao-signin', '1').length === 1,
+    JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, signin: byProp(tree, 'data-ft-fatiao-signin', '1').length }))
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', subscribeUrl: 'https://fatiaoai.com/console' }]
+  quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(1, '$1.00')] } }
+  tree = await mount()
+  check('signed-in FatiaoAI row renders subscribe link alongside actions',
+    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 1 &&
+      byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1,
+    JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length }))
+
+  // #91 single-word Withdraw / 提现 across host dicts + all 7 locale packs.
+  check('oauth.sharing.openEarnings is Withdraw / 提现 in host dicts',
+    t('en', 'oauth.sharing.openEarnings') === 'Withdraw' && t('zh', 'oauth.sharing.openEarnings') === '提现',
+    JSON.stringify([t('en', 'oauth.sharing.openEarnings'), t('zh', 'oauth.sharing.openEarnings')]))
+  const expectedWithdraw = { 'zh-hant': '提現', ja: '出金', ko: '출금', es: 'Retirar', ru: 'Вывести', vi: 'Rút tiền', ar: 'سحب' }
+  for (const [code, expected] of Object.entries(expectedWithdraw)) {
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
+    const value = hostLocales[code]?.['oauth.sharing.openEarnings']
+    check(`locale-${code} oauth.sharing.openEarnings is the single-word ${expected}`, value === expected, JSON.stringify(value))
+  }
+  providersList = []
+  quotasMap = {}
 }
 
 console.log('\n=== SUMMARY ===')

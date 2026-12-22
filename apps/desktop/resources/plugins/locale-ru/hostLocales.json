@@ -901,7 +901,7 @@
     "oauth.fatiao.links.billingGuide": "Оплата и пополнение",
     "oauth.fatiao.links.livePricing": "Актуальные цены",
     "oauth.sharing.masterLabel": "Совместное использование моделей",
-    "oauth.sharing.openEarnings": "Вывести / Перевести на баланс",
+    "oauth.sharing.openEarnings": "Вывести",
     "oauth.sharing.viewDetails": "Детали совместного доступа",
     "oauth.sharing.statusOn": "Вкл",
     "oauth.sharing.statusPaused": "Пауза",
@@ -959,7 +959,6 @@
     "oauth.fatiao.signInButton": "Войти в FatiaoAI",
     "oauth.fatiao.steamDirectButton": "Войти напрямую через Steam",
     "oauth.fatiao.steamDirectHint": "Используйте модели FatiaoAI напрямую через аккаунт Steam — почта не требуется.",
-    "oauth.fatiao.bindEmailBonusButton": "Привяжите почту и получите $5",
     "oauth.fatiao.bindEmailSubmit": "Привяжите почту и заберите $5",
     "oauth.sharing.limitsSummary": "Паралл. {concurrency} · {rpm}/мин",
     "oauth.sharing.limitsTriggerAria": "Настроить ограничения параллельности и частоты для общего доступа {name}",
@@ -969,7 +968,7 @@
     "oauth.sharing.limitsRiskNote": "Параллельность и число запросов в минуту пропорциональны как награде, так и риску: большие значения повышают потенциальный доход от общего доступа, но и риск ограничений со стороны провайдера или деградации аккаунта. По умолчанию: параллельность {concurrency}, {rpm} запросов/мин.",
     "oauth.sharing.limitsSave": "Сохранить",
     "oauth.sharing.limitsSaving": "Сохранение…",
-    "oauth.sharing.limitsErrorRange": "Параллельность должна быть целым числом от 1 до 16, а число запросов в минуту — целым числом от 1 до 120.",
+    "oauth.sharing.limitsErrorRange": "Параллельность должна быть целым числом от 1 до {maxConcurrency}, а число запросов в минуту — целым числом от 1 до {maxRpm}.",
     "oauth.sharing.limitsSaveFailed": "Не удалось сохранить ограничения. Попробуйте позже.",
     "oauth.sharing.tabGiftCards": "Подарочные карты",
     "oauth.sharing.giftCardsHint": "Создание подарочной карты сразу списывает средства из доступного дохода от совместного использования; неактивированные карты можно удалить в любой момент с полным возвратом; активированные карты зачисляются 1:1 на баланс использования получателя (без вывода).",
@@ -1036,6 +1035,10 @@
     "settings.approval.clearAll": "Очистить всё",
     "oauth.chatgpt.downgradeNoticeProbe": "Обнаружена деградация ChatGPT (активная проверка не пройдена для {requested}). Общий доступ и локальное использование автоматически приостановлены до восстановления.",
     "composer.model.badge.downgraded": "Деградация",
-    "chat.err.E_CHATGPT_DOWNGRADED": "Ваш аккаунт ChatGPT сейчас в состоянии деградации. Общий доступ и локальное использование приостановлены. Переключитесь на другую модель или выполните повторную проверку в разделе Настройки → Модель."
+    "chat.err.E_CHATGPT_DOWNGRADED": "Ваш аккаунт ChatGPT сейчас в состоянии деградации. Общий доступ и локальное использование приостановлены. Переключитесь на другую модель или выполните повторную проверку в разделе Настройки → Модель.",
+    "oauth.fatiao.redeemGiftCardButton": "Погасить подарочную карту",
+    "oauth.actions.subscribe": "Подписаться ↗",
+    "oauth.actions.subscribeHint": "Откройте официальную страницу подписки, чтобы оформить или обновить подписку.",
+    "oauth.sharing.limitsRangeHint": "Допустимый диапазон: параллельность {minConcurrency}–{maxConcurrency}, {minRpm}–{maxRpm} запросов в минуту."
   }
 }

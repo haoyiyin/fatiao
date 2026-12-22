@@ -901,7 +901,7 @@
     "oauth.fatiao.links.billingGuide": "Hướng dẫn thanh toán và nạp tiền",
     "oauth.fatiao.links.livePricing": "Bảng giá trực tiếp",
     "oauth.sharing.masterLabel": "Chia sẻ mô hình",
-    "oauth.sharing.openEarnings": "Rút / Chuyển vào số dư",
+    "oauth.sharing.openEarnings": "Rút tiền",
     "oauth.sharing.viewDetails": "Chi tiết chia sẻ",
     "oauth.sharing.statusOn": "Bật",
     "oauth.sharing.statusPaused": "Tạm dừng",
@@ -959,7 +959,6 @@
     "oauth.fatiao.signInButton": "Đăng nhập FatiaoAI",
     "oauth.fatiao.steamDirectButton": "Đăng nhập trực tiếp bằng Steam",
     "oauth.fatiao.steamDirectHint": "Dùng các mô hình FatiaoAI trực tiếp bằng tài khoản Steam — không cần email.",
-    "oauth.fatiao.bindEmailBonusButton": "Liên kết email nhận $5",
     "oauth.fatiao.bindEmailSubmit": "Liên kết email và nhận $5",
     "oauth.sharing.limitsSummary": "Đồng thời {concurrency} · {rpm}/phút",
     "oauth.sharing.limitsTriggerAria": "Đặt giới hạn đồng thời và tốc độ yêu cầu cho chia sẻ của {name}",
@@ -969,7 +968,7 @@
     "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời {concurrency}, {rpm} RPM.",
     "oauth.sharing.limitsSave": "Lưu",
     "oauth.sharing.limitsSaving": "Đang lưu…",
-    "oauth.sharing.limitsErrorRange": "Đồng thời phải là số nguyên từ 1 đến 16 và số yêu cầu mỗi phút phải là số nguyên từ 1 đến 120.",
+    "oauth.sharing.limitsErrorRange": "Đồng thời phải là số nguyên từ 1 đến {maxConcurrency} và số yêu cầu mỗi phút phải là số nguyên từ 1 đến {maxRpm}.",
     "oauth.sharing.limitsSaveFailed": "Không thể lưu giới hạn. Hãy thử lại sau.",
     "oauth.sharing.tabGiftCards": "Thẻ quà tặng",
     "oauth.sharing.giftCardsHint": "Tạo thẻ quà tặng sẽ khấu trừ ngay từ thu nhập chia sẻ khả dụng; thẻ chưa đổi có thể xóa bất cứ lúc nào để hoàn tiền toàn bộ; thẻ đã đổi được cộng 1:1 vào số dư sử dụng của người nhận (không rút được).",
@@ -1036,6 +1035,10 @@
     "settings.approval.clearAll": "Xóa tất cả",
     "oauth.chatgpt.downgradeNoticeProbe": "Đã phát hiện ChatGPT bị hạ cấp (kiểm tra chủ động thất bại trên {requested}). Chia sẻ và sử dụng cục bộ đã tự động tạm dừng cho đến khi phục hồi.",
     "composer.model.badge.downgraded": "Bị hạ cấp",
-    "chat.err.E_CHATGPT_DOWNGRADED": "Tài khoản ChatGPT của bạn hiện đang bị hạ cấp. Chia sẻ và sử dụng cục bộ đã tạm dừng. Hãy chuyển sang mô hình khác hoặc kiểm tra lại trong Cài đặt → Mô hình."
+    "chat.err.E_CHATGPT_DOWNGRADED": "Tài khoản ChatGPT của bạn hiện đang bị hạ cấp. Chia sẻ và sử dụng cục bộ đã tạm dừng. Hãy chuyển sang mô hình khác hoặc kiểm tra lại trong Cài đặt → Mô hình.",
+    "oauth.fatiao.redeemGiftCardButton": "Đổi thẻ quà tặng",
+    "oauth.actions.subscribe": "Đăng ký ↗",
+    "oauth.actions.subscribeHint": "Mở trang đăng ký chính thức để đăng ký hoặc nâng cấp gói.",
+    "oauth.sharing.limitsRangeHint": "Phạm vi cho phép: đồng thời {minConcurrency}–{maxConcurrency}, {minRpm}–{maxRpm} RPM."
   }
 }

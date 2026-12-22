@@ -16,6 +16,13 @@ import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
 import { buildFatiaoWebUrl, isSharingEligibleProvider } from './quotaRingModel'
 
+declare global {
+  interface FatiaoSharingProviderItem {
+    maxConcurrencyLimit?: number
+    maxRpmLimit?: number
+  }
+}
+
 export interface FatiaoSharingModalProps {
   open: boolean
   locale: string
@@ -66,9 +73,39 @@ function snapshotRecord(rec: Record<string, unknown> | null): Record<string, unk
 }
 
 export function defaultSharingLimitsForProvider(providerId?: string): { maxConcurrency: number; maxRpm: number } {
+  if (providerId === 'deepseek-oauth') return { maxConcurrency: 500, maxRpm: 2000 }
   return providerId === 'google-antigravity-acp'
     ? { maxConcurrency: 5, maxRpm: 30 }
     : { maxConcurrency: 3, maxRpm: 20 }
+}
+
+export interface SharingLimitBounds {
+  minConcurrency: number
+  maxConcurrency: number
+  minRpm: number
+  maxRpm: number
+}
+
+export function defaultSharingLimitBoundsForProvider(providerId?: string): SharingLimitBounds {
+  return providerId === 'deepseek-oauth'
+    ? { minConcurrency: 1, maxConcurrency: 500, minRpm: 1, maxRpm: 2000 }
+    : { minConcurrency: 1, maxConcurrency: 16, minRpm: 1, maxRpm: 120 }
+}
+
+export function sharingLimitBoundsForProvider(
+  providerId: string | undefined,
+  status: FatiaoSharingStatusSnapshot | null | undefined,
+): SharingLimitBounds {
+  const fallback = defaultSharingLimitBoundsForProvider(providerId)
+  const item = providerId ? status?.providers?.find((p) => p.providerId === providerId) : undefined
+  const maxConcurrency = readLimitNumber(item?.maxConcurrencyLimit, fallback.maxConcurrency)
+  const maxRpm = readLimitNumber(item?.maxRpmLimit, fallback.maxRpm)
+  return {
+    minConcurrency: fallback.minConcurrency,
+    maxConcurrency,
+    minRpm: fallback.minRpm,
+    maxRpm,
+  }
 }
 
 function readLimitNumber(value: unknown, fallback: number): number {
@@ -179,6 +216,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     if (!providerId) continue
     const paused = rec.paused === true
     const defaults = defaultSharingLimitsForProvider(providerId)
+    const limitBounds = defaultSharingLimitBoundsForProvider(providerId)
     const matchedModels = Array.isArray(rec.matchedModels)
       ? rec.matchedModels.map((model) => readText(model)).filter((model): model is string => model !== null)
       : []
@@ -192,6 +230,11 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       matchedModels,
       maxConcurrency: readLimitNumber(rec.maxConcurrency, defaults.maxConcurrency),
       maxRpm: readLimitNumber(rec.maxRpm, defaults.maxRpm),
+      maxConcurrencyLimit: readLimitNumber(
+        rec.maxConcurrencyLimit ?? rec.max_concurrency_limit,
+        limitBounds.maxConcurrency,
+      ),
+      maxRpmLimit: readLimitNumber(rec.maxRpmLimit ?? rec.max_rpm_limit, limitBounds.maxRpm),
     }
     const autoPauseReason = readText(rec.autoPauseReason)
     if (autoPauseReason) provider.autoPauseReason = autoPauseReason
