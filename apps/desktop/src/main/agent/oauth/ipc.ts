@@ -10,6 +10,7 @@ import { ipcMain, type BrowserWindow } from 'electron'
 import { isTrustedSenderForEvent } from '../../ipcSender'
 import { z } from 'zod'
 import type { QuotaSnapshot, OAuthProviderStatus } from './types'
+import { providerLimitBounds } from './sharing/types'
 import {
   listOAuthProviderStatuses,
   loginOAuthProvider,
@@ -412,8 +413,24 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
     try {
       const parsed = z.object({
         providerId: z.string().min(1),
-        maxConcurrency: z.number().int().min(1).max(16),
-        maxRpm: z.number().int().min(1).max(120),
+        maxConcurrency: z.number().int().min(1).max(500),
+        maxRpm: z.number().int().min(1).max(2000),
+      }).superRefine((data, ctx) => {
+        const bounds = providerLimitBounds(data.providerId)
+        if (data.maxConcurrency < bounds.minConcurrency || data.maxConcurrency > bounds.maxConcurrency) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['maxConcurrency'],
+            message: `maxConcurrency must be an integer between ${bounds.minConcurrency} and ${bounds.maxConcurrency}`,
+          })
+        }
+        if (data.maxRpm < bounds.minRpm || data.maxRpm > bounds.maxRpm) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['maxRpm'],
+            message: `maxRpm must be an integer between ${bounds.minRpm} and ${bounds.maxRpm}`,
+          })
+        }
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await sharingSetProviderLimits(parsed.data))

@@ -14,6 +14,10 @@ export const MIN_PROVIDER_MAX_CONCURRENCY = 1
 export const MAX_PROVIDER_MAX_CONCURRENCY = 16
 export const MIN_PROVIDER_MAX_RPM = 1
 export const MAX_PROVIDER_MAX_RPM = 120
+export const DEEPSEEK_DEFAULT_MAX_CONCURRENCY = 500
+export const DEEPSEEK_DEFAULT_MAX_RPM = 2000
+export const DEEPSEEK_MAX_PROVIDER_CONCURRENCY = 500
+export const DEEPSEEK_MAX_PROVIDER_RPM = 2000
 export const CHATGPT_PROBE_COOLDOWN_MS = 10 * 60 * 1000
 export const CHATGPT_AUTO_PROBE_INTERVAL_MS = 72 * 60 * 60 * 1000
 
@@ -24,6 +28,31 @@ export type ProviderSharingLimits = {
 
 export const PROVIDER_DEFAULT_SHARING_LIMITS: Readonly<Record<string, ProviderSharingLimits>> = {
   'google-antigravity-acp': { maxConcurrency: 5, maxRpm: 30 },
+  'deepseek-oauth': { maxConcurrency: DEEPSEEK_DEFAULT_MAX_CONCURRENCY, maxRpm: DEEPSEEK_DEFAULT_MAX_RPM },
+}
+
+export type ProviderLimitBounds = {
+  minConcurrency: number
+  maxConcurrency: number
+  minRpm: number
+  maxRpm: number
+}
+
+export function providerLimitBounds(providerId: string): ProviderLimitBounds {
+  if (providerId === 'deepseek-oauth') {
+    return {
+      minConcurrency: MIN_PROVIDER_MAX_CONCURRENCY,
+      maxConcurrency: DEEPSEEK_MAX_PROVIDER_CONCURRENCY,
+      minRpm: MIN_PROVIDER_MAX_RPM,
+      maxRpm: DEEPSEEK_MAX_PROVIDER_RPM,
+    }
+  }
+  return {
+    minConcurrency: MIN_PROVIDER_MAX_CONCURRENCY,
+    maxConcurrency: MAX_PROVIDER_MAX_CONCURRENCY,
+    minRpm: MIN_PROVIDER_MAX_RPM,
+    maxRpm: MAX_PROVIDER_MAX_RPM,
+  }
 }
 
 export function defaultProviderSharingLimits(providerId?: string): ProviderSharingLimits {
@@ -79,6 +108,8 @@ export type FatiaoSharingProviderItem = {
   matchedModels: string[]
   maxConcurrency: number
   maxRpm: number
+  maxConcurrencyLimit?: number
+  maxRpmLimit?: number
   autoPauseReason?: string
   downgrade?: ChatgptDowngradeStatus
 }

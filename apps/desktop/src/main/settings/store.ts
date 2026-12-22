@@ -6,7 +6,7 @@ import {
   type OAuthModelOverridesMap,
   type OAuthProviderModelOverrides,
 } from '../agent/oauth/modelOverrides'
-import type { ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
+import { providerLimitBounds, type ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
 
 // ── Schema ──
 
@@ -196,8 +196,9 @@ function sanitizeSharingProviderLimits(raw: unknown): SharingProviderLimitsMap {
     if (typeof providerId !== 'string' || providerId.length === 0 || providerId.length > 128) continue
     if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
     const entry = rawEntry as Record<string, unknown>
-    const maxConcurrency = optionalClampedSharingInt(entry.maxConcurrency, 1, 16)
-    const maxRpm = optionalClampedSharingInt(entry.maxRpm, 1, 120)
+    const bounds = providerLimitBounds(providerId)
+    const maxConcurrency = optionalClampedSharingInt(entry.maxConcurrency, bounds.minConcurrency, bounds.maxConcurrency)
+    const maxRpm = optionalClampedSharingInt(entry.maxRpm, bounds.minRpm, bounds.maxRpm)
     if (maxConcurrency === undefined && maxRpm === undefined) continue
     out[providerId] = {
       ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
