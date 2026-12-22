@@ -481,14 +481,17 @@ export function registerAgentIpc(
       // Prefer bot default over global lastModel when no explicit override
       const effectiveLastModel = botDefaultModel || s.lastModel
 
-      const inventedPool = getChatgptDowngradeBlock()
-        ? runnable.filter((r) => r.providerId !== 'chatgpt-api')
-        : runnable
-      inventedHead = inventedPool.length > 0 ? inventedPool[0] : (runnable[0] ?? undefined)
+      inventedHead = runnable.length > 0 ? runnable[0] : undefined
       effectiveOverride =
         pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
         inventedHead
       inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
+      if (inventedByUs && effectiveOverride?.providerId === 'chatgpt-api' && getChatgptDowngradeBlock()) {
+        const healthyFallback = runnable.find((r) => r.providerId !== 'chatgpt-api')
+        if (healthyFallback) {
+          effectiveOverride = healthyFallback
+        }
+      }
     }
     const effectiveProviderId =
       effectiveOverride?.providerId ?? (envLocked ? process.env['FATIAO_LLM_PROVIDER']?.trim() : undefined)
