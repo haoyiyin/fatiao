@@ -189,6 +189,7 @@ export type OAuthSubscriptionAdapter = {
   readonly quotaSupport: OAuthQuotaSupport
   readonly usageUrl?: string
   readonly defaultApi: string
+  readonly defaultModelCompat?: Record<string, unknown>
   login(ctx: OAuthLoginContext): Promise<void>
   logout?(ctx: OAuthAdapterContext): Promise<void>
   refresh?(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential>
