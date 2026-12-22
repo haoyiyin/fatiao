@@ -323,6 +323,7 @@ export type MessageKey =
   | 'oauth.sharing.giftCardLimitReached'
   | 'oauth.chatgpt.downgradeNotice'
   | 'oauth.chatgpt.downgradeNoticeActual'
+  | 'oauth.chatgpt.downgradeNoticeProbe'
   | 'oauth.chatgpt.recheck'
   | 'oauth.chatgpt.rechecking'
   | 'oauth.chatgpt.recheckCooldown'
@@ -464,6 +465,7 @@ export type MessageKey =
   | 'composer.model.deleted'
   | 'composer.model.badge.free'
   | 'composer.model.badge.discount'
+  | 'composer.model.badge.downgraded'
   // 每模型思考档位（#238）：控件名 + 四档标签（低/中/高/极致）。
   // 故意不用 `chat.thinking.*` —— 那一组是助手“思考过程”折叠面板的文案。
   | 'composer.thinking.label'
@@ -668,6 +670,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_BALANCE'
   | 'chat.err.E_MODEL_UNAVAILABLE'
+  | 'chat.err.E_CHATGPT_DOWNGRADED'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.err.E_CONTEXT_OVERFLOW'
@@ -1380,8 +1383,9 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.giftCardDeleteFailed': '删除礼品卡失败，请稍后再试。',
   'oauth.sharing.giftCardCreateSuccess': '礼品卡创建成功。',
   'oauth.sharing.giftCardLimitReached': '生效中的礼品卡已达上限 {max} 张。',
-  'oauth.chatgpt.downgradeNotice': '已检测到 ChatGPT 降智（请求 {requested} → 实际 {actual}），已自动停止共享，降智期间无法开启共享。',
-  'oauth.chatgpt.downgradeNoticeActual': '已检测到 ChatGPT 降智（实际模型：{actual}），已自动停止共享，降智期间无法开启共享。',
+  'oauth.chatgpt.downgradeNotice': '已检测到 ChatGPT 降智（请求 {requested} → 实际 {actual}），已自动暂停共享与本地使用，恢复前无法使用。',
+  'oauth.chatgpt.downgradeNoticeActual': '已检测到 ChatGPT 降智（实际模型：{actual}），已自动暂停共享与本地使用，恢复前无法使用。',
+  'oauth.chatgpt.downgradeNoticeProbe': '已检测到 ChatGPT 降智（主动探测未通过：{requested}），已自动暂停共享与本地使用，恢复前无法使用。',
   'oauth.chatgpt.recheck': '重新检测',
   'oauth.chatgpt.rechecking': '检测中…',
   'oauth.chatgpt.recheckCooldown': '重新检测 ({time})',
@@ -1521,6 +1525,7 @@ const zh: Record<MessageKey, string> = {
   'composer.model.deleted': '已删除',
   'composer.model.badge.free': '免费',
   'composer.model.badge.discount': '省{pct}%',
+  'composer.model.badge.downgraded': '已降智',
   'composer.thinking.label': '思考档位',
   'composer.thinking.low': '低',
   'composer.thinking.medium': '中',
@@ -1739,6 +1744,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_BALANCE': '模型额度不足（上游返回余额不足）。请充值或更换模型。',
   // 上游暂时没有可用供给（503）：不是额度用尽、也不是网络/超时。
   'chat.err.E_MODEL_UNAVAILABLE': '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',
+  'chat.err.E_CHATGPT_DOWNGRADED': '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   'chat.err.E_SANDBOX_UNAVAILABLE':
@@ -2451,8 +2457,9 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.giftCardDeleteFailed': 'Could not delete the gift card. Please try again.',
   'oauth.sharing.giftCardCreateSuccess': 'Gift card created.',
   'oauth.sharing.giftCardLimitReached': 'You have reached the maximum of {max} active gift cards.',
-  'oauth.chatgpt.downgradeNotice': 'ChatGPT downgrade detected ({requested} -> {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
-  'oauth.chatgpt.downgradeNoticeActual': 'ChatGPT downgrade detected (actual model: {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
+  'oauth.chatgpt.downgradeNotice': 'ChatGPT downgrade detected ({requested} -> {actual}). Sharing and local use were automatically paused until recovered.',
+  'oauth.chatgpt.downgradeNoticeActual': 'ChatGPT downgrade detected (actual model: {actual}). Sharing and local use were automatically paused until recovered.',
+  'oauth.chatgpt.downgradeNoticeProbe': 'ChatGPT downgrade detected (active probe failed on {requested}). Sharing and local use were automatically paused until recovered.',
   'oauth.chatgpt.recheck': 'Re-check',
   'oauth.chatgpt.rechecking': 'Checking…',
   'oauth.chatgpt.recheckCooldown': 'Re-check ({time})',
@@ -2591,6 +2598,7 @@ const en: Record<MessageKey, string> = {
   'composer.model.deleted': 'deleted',
   'composer.model.badge.free': 'Free',
   'composer.model.badge.discount': '{pct}% OFF',
+  'composer.model.badge.downgraded': 'Downgraded',
   'composer.thinking.label': 'Thinking level',
   'composer.thinking.low': 'Low',
   'composer.thinking.medium': 'Medium',
@@ -2804,6 +2812,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_BALANCE': 'The model account is out of credits. Top up or switch to a different model in Settings → Model.',
   'chat.err.E_MODEL_UNAVAILABLE': 'The selected model has no available capacity right now. Switch to another model, or retry later.',
+  'chat.err.E_CHATGPT_DOWNGRADED': 'Your ChatGPT account is currently downgraded. Sharing and local use are paused. Switch to another model or re-check in Settings → Model.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
   'chat.err.E_SANDBOX_UNAVAILABLE':

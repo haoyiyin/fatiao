@@ -988,8 +988,8 @@
     "oauth.sharing.giftCardDeleteFailed": "Не удалось удалить подарочную карту. Попробуйте ещё раз.",
     "oauth.sharing.giftCardCreateSuccess": "Подарочная карта создана.",
     "oauth.sharing.giftCardLimitReached": "Достигнут максимум активных подарочных карт: {max}.",
-    "oauth.chatgpt.downgradeNotice": "Обнаружена деградация ChatGPT (запрошено {requested} → фактически {actual}). Общий доступ автоматически приостановлен и не может быть снова включён до восстановления.",
-    "oauth.chatgpt.downgradeNoticeActual": "Обнаружена деградация ChatGPT (фактическая модель: {actual}). Общий доступ автоматически приостановлен и не может быть снова включён до восстановления.",
+    "oauth.chatgpt.downgradeNotice": "Обнаружена деградация ChatGPT (запрошено {requested} → фактически {actual}). Общий доступ и локальное использование автоматически приостановлены до восстановления.",
+    "oauth.chatgpt.downgradeNoticeActual": "Обнаружена деградация ChatGPT (фактическая модель: {actual}). Общий доступ и локальное использование автоматически приостановлены до восстановления.",
     "oauth.chatgpt.recheck": "Проверить снова",
     "oauth.chatgpt.rechecking": "Проверка…",
     "oauth.chatgpt.recheckCooldown": "Проверить снова ({time})",
@@ -1022,6 +1022,9 @@
     "settings.approval.scopeSession": "Сессия",
     "settings.approval.scopeProject": "Проект",
     "settings.approval.revoke": "Отозвать",
-    "settings.approval.clearAll": "Очистить всё"
+    "settings.approval.clearAll": "Очистить всё",
+    "oauth.chatgpt.downgradeNoticeProbe": "Обнаружена деградация ChatGPT (активная проверка не пройдена для {requested}). Общий доступ и локальное использование автоматически приостановлены до восстановления.",
+    "composer.model.badge.downgraded": "Деградация",
+    "chat.err.E_CHATGPT_DOWNGRADED": "Ваш аккаунт ChatGPT сейчас в состоянии деградации. Общий доступ и локальное использование приостановлены. Переключитесь на другую модель или выполните повторную проверку в разделе Настройки → Модель."
   }
 }

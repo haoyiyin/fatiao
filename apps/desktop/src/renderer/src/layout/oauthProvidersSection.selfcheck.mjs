@@ -2392,6 +2392,23 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   check('not-downgraded chatgpt-api still exposes enabled manual re-check button',
     !!healthyRecheck && healthyRecheck.props?.disabled !== true, JSON.stringify(healthyRecheck?.props))
 
+  // 4b. Candy-probe downgrade (no actualModel) uses the probe-specific notice.
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: [],
+      downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', reason: 'probe_candy_wrong_answer' },
+    }],
+  })
+  tree = await mountSharing()
+  const probeNotice = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1')
+  const probeNoticeText = probeNotice.length > 0 ? texts(walk(probeNotice[0])).join('') : ''
+  check('candy-probe downgrade renders oauth.chatgpt.downgradeNoticeProbe with requested model',
+    probeNotice.length === 1 && probeNoticeText.includes('gpt-6.3-astra')
+      && probeNoticeText === t('en', 'oauth.chatgpt.downgradeNoticeProbe', { requested: 'gpt-6.3-astra' })
+      && probeNoticeText.includes('Sharing and local use'),
+    JSON.stringify(probeNoticeText))
+
   // 5. Per-provider concurrency/RPM limits popover.
   providersList = [
     { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
@@ -2466,6 +2483,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     'oauth.sharing.limitsConcurrencyLabel', 'oauth.sharing.limitsRpmLabel', 'oauth.sharing.limitsRiskNote',
     'oauth.sharing.limitsSave', 'oauth.sharing.limitsSaving', 'oauth.sharing.limitsErrorRange',
     'oauth.sharing.limitsSaveFailed', 'oauth.chatgpt.downgradeNotice', 'oauth.chatgpt.downgradeNoticeActual',
+    'oauth.chatgpt.downgradeNoticeProbe',
     'oauth.chatgpt.recheck', 'oauth.chatgpt.rechecking', 'oauth.chatgpt.recheckCooldown', 'oauth.chatgpt.recheckError',
   ]
   for (const loc of ['en', 'zh']) {

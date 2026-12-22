@@ -186,6 +186,7 @@ const {
   formatHistoryTimestamp,
   formatUsdFromUnits,
   isValidBscAddress,
+  normalizeChatgptDowngrade,
   normalizeSharingSnapshot,
   parseUsdToUnits,
   sharingMasterState,
@@ -507,9 +508,20 @@ try {
 
   // ── Lane D: normalized limits / downgrade fields + modal scope ─────────────
   console.log('\n[11] Lane D — normalized limits/downgrade and no limits UI in modal')
-  check('normalizeSharingSnapshot defaults maxConcurrency=3 and maxRpm=20 when absent',
-    norm?.providers[0]?.maxConcurrency === 3 && norm?.providers[0]?.maxRpm === 20,
-    JSON.stringify({ maxConcurrency: norm?.providers[0]?.maxConcurrency, maxRpm: norm?.providers[0]?.maxRpm }))
+  check('normalizeSharingSnapshot defaults google-antigravity-acp maxConcurrency=5 and maxRpm=30 when absent',
+    norm?.providers[0]?.providerId === 'google-antigravity-acp' && norm?.providers[0]?.maxConcurrency === 5 && norm?.providers[0]?.maxRpm === 30,
+    JSON.stringify({ providerId: norm?.providers[0]?.providerId, maxConcurrency: norm?.providers[0]?.maxConcurrency, maxRpm: norm?.providers[0]?.maxRpm }))
+  const nonAntigravityDefaults = normalizeSharingSnapshot(baseSnapshot({
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false },
+      { providerId: 'omp-pass', displayName: 'OMP Pass', signedIn: true, state: 'on', paused: false },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'on', paused: false },
+    ],
+  }))
+  check('normalizeSharingSnapshot defaults other providers maxConcurrency=3 and maxRpm=20 when absent',
+    nonAntigravityDefaults?.providers.every((p) => p.maxConcurrency === 3 && p.maxRpm === 20) === true
+      && nonAntigravityDefaults?.providers.map((p) => p.providerId).join(',') === 'deepseek-oauth,omp-pass,chatgpt-api',
+    JSON.stringify(nonAntigravityDefaults?.providers.map((p) => ({ providerId: p.providerId, maxConcurrency: p.maxConcurrency, maxRpm: p.maxRpm }))))
 
   const providerDowngrade = {
     downgraded: true,
@@ -517,6 +529,7 @@ try {
     actualModel: 'gpt-5.6-luna',
     reason: 'engine_id_mismatch',
     source: 'probe',
+    lastAutoProbeAt: '2026-02-01T00:04:00.000Z',
     probeCooldownUntil: '2026-02-01T00:05:00.000Z',
   }
   const limitsNorm = normalizeSharingSnapshot(baseSnapshot({
@@ -545,14 +558,19 @@ try {
       && chatgptNorm?.downgrade?.requestedModel === 'gpt-6.3-astra'
       && chatgptNorm?.downgrade?.actualModel === 'gpt-5.6-luna'
       && chatgptNorm?.downgrade?.reason === 'engine_id_mismatch'
+      && chatgptNorm?.downgrade?.lastAutoProbeAt === '2026-02-01T00:04:00.000Z'
       && chatgptNorm?.downgrade?.probeCooldownUntil === '2026-02-01T00:05:00.000Z',
     JSON.stringify(chatgptNorm?.downgrade))
   check('normalizeSharingSnapshot preserves top-level chatgptDowngrade',
     limitsNorm?.chatgptDowngrade?.downgraded === true
       && limitsNorm?.chatgptDowngrade?.requestedModel === 'gpt-6.3-astra'
       && limitsNorm?.chatgptDowngrade?.actualModel === 'gpt-5.6-luna'
-      && limitsNorm?.chatgptDowngrade?.reason === 'engine_id_mismatch',
+      && limitsNorm?.chatgptDowngrade?.reason === 'engine_id_mismatch'
+      && limitsNorm?.chatgptDowngrade?.lastAutoProbeAt === '2026-02-01T00:04:00.000Z',
     JSON.stringify(limitsNorm?.chatgptDowngrade))
+  check('normalizeChatgptDowngrade preserves lastAutoProbeAt',
+    normalizeChatgptDowngrade(providerDowngrade)?.lastAutoProbeAt === '2026-02-01T00:04:00.000Z',
+    JSON.stringify(normalizeChatgptDowngrade(providerDowngrade)))
 
   const downgradedActiveMaster = normalizeSharingSnapshot(baseSnapshot({
     enabled: true,
