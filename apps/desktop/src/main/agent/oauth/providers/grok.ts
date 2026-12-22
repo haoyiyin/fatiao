@@ -277,6 +277,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         displayName: 'Grok',
         authKinds: ['device_code'] as const,
         quotaSupport: 'hybrid' as const,
+        subscribeUrl: 'https://grok.com/plans',
         defaultApi: 'openai-responses',
 
         async login(ctx: OAuthLoginContext): Promise<void> {

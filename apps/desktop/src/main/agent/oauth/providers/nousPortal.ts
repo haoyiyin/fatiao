@@ -197,6 +197,7 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         authKinds: ['device_code'],
         quotaSupport: 'hybrid' as const,
         usageUrl: 'https://portal.nousresearch.com',
+        subscribeUrl: 'https://portal.nousresearch.com/manage-subscription',
         defaultApi: 'openai-completions',
 
         async login(ctx) {
