@@ -3,6 +3,7 @@
 export type AgentErrorCode =
   | 'E_NO_CREDENTIALS'
   | 'E_MODEL_NOT_FOUND'
+  | 'E_CHATGPT_DOWNGRADED'
   | 'E_NO_RESPONSE'
   | 'E_MODEL_AUTH'
   | 'E_MODEL_RATE'
@@ -19,6 +20,7 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_NO_CREDENTIALS:
     '未配置模型密钥。请到「设置 → 模型」登录，或为自定义模型填写密钥后重试。',
   E_MODEL_NOT_FOUND: '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
+  E_CHATGPT_DOWNGRADED: '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
   E_NO_RESPONSE: '模型无响应。请检查网络与模型配置后重试。',
   E_MODEL_AUTH: '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
@@ -206,6 +208,9 @@ export function classifyAgentError(
   }
   if (/not found in pi registry/i.test(msg) || /找不到.*模型/.test(msg)) {
     return { code: 'E_MODEL_NOT_FOUND', message: FRIENDLY_ZH.E_MODEL_NOT_FOUND }
+  }
+  if (/E_CHATGPT_DOWNGRADED/i.test(msg)) {
+    return { code: 'E_CHATGPT_DOWNGRADED', message: FRIENDLY_ZH.E_CHATGPT_DOWNGRADED }
   }
   // Host JSONL response timeouts are transport/start misses, never a bad key:
   // probe-* = spawn/handshake miss; prompt/setmodel = slow ACK. Never 密钥 copy.

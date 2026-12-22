@@ -568,6 +568,68 @@ async function main() {
       }
     }
 
+    // Test 7h: provider downgrade lockout returns 403 for forwarding requests while health stays 200
+    {
+      class BlockAdapter {
+        id = 'block-provider'
+        displayName = 'Block Mock'
+        authKinds = ['pkce']
+        quotaSupport = 'active'
+        defaultApi = 'https://api.block'
+        forwardCalls = 0
+        async login() {
+          await credStore.modify(this.id, async () => ({ type: 'oauth', access: 'tok-block', refresh: 'ref-block', expires: Date.now() + 300_000 }))
+        }
+        async logout() { await credStore.delete(this.id) }
+        async refresh(ctx, cred) { return cred }
+        async forwardRequest() {
+          this.forwardCalls++
+          return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+      }
+      const blockAdapter = new BlockAdapter()
+      registerOAuthAdapter(blockAdapter)
+      await blockAdapter.login()
+      let blocked = { code: 'E_CHATGPT_DOWNGRADED', message: 'E_CHATGPT_DOWNGRADED: paused' }
+      const gwBlock = await startOAuthGateway({
+        dataRoot,
+        credentialStore: credStore,
+        isProviderBlocked: (id) => (id === 'block-provider' ? blocked : null),
+      })
+      try {
+        const blockedRes = await fetch(`${gwBlock.baseUrl}/block-provider/responses`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${gwBlock.bearer}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ input: [] }),
+        })
+        assert.strictEqual(blockedRes.status, 403, 'blocked provider POST returns 403')
+        const blockedJson = await blockedRes.json()
+        assert.strictEqual(blockedJson.error.code, 'E_CHATGPT_DOWNGRADED', '403 error.code is E_CHATGPT_DOWNGRADED')
+        assert.strictEqual(blockedJson.error.type, 'provider_downgraded_error', '403 error.type is provider_downgraded_error')
+        assert.strictEqual(blockAdapter.forwardCalls, 0, 'blocked provider never invokes adapter.forwardRequest')
+
+        const healthBlocked = await fetch(`${gwBlock.baseUrl}/block-provider/_fatiao-ai/health`, {
+          headers: { Authorization: `Bearer ${gwBlock.bearer}` },
+        })
+        assert.strictEqual(healthBlocked.status, 200, 'health stays 200 while blocked')
+        const healthBlockedJson = await healthBlocked.json()
+        assert.deepStrictEqual(healthBlockedJson, { signedIn: true, status: 'connected', ok: true }, 'health body stays connected while blocked')
+
+        blocked = null
+        const unblockedRes = await fetch(`${gwBlock.baseUrl}/block-provider/responses`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${gwBlock.bearer}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ input: [] }),
+        })
+        assert.strictEqual(unblockedRes.status, 200, 'unblocked provider POST returns 200')
+        assert.strictEqual(blockAdapter.forwardCalls, 1, 'unblocked provider invokes adapter.forwardRequest')
+        pass()
+      } finally {
+        await gwBlock.close()
+        unregisterOAuthAdapter('block-provider')
+      }
+    }
+
     // Test 8: list/build have zero secrets
     const statuses = [{ providerId: 'mock-test', displayName: 'Mock test', authKinds: ['pkce'], quotaSupport: 'active', signedIn: false, status: 'signed_out' }]
     const bridge = { gatewayBaseUrl: 'http://127.0.0.1:12345/oauth', gatewayBearer: 'fake-bearer', providers: [] }
