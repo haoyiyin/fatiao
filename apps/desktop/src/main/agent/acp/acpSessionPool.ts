@@ -7,17 +7,16 @@
  * serializes through a tail-chained per-session mutex. Requests are synced to
  * the isolated ACP session by message digests: an unchanged history prefix
  * sends only the appended messages, otherwise the ACP session is reopened and
- * the full history is replayed. Streaming emits OpenAI SSE chunks
- * (`reasoning_content` for thoughts, `content` for messages, `tool_calls`
- * when the agent calls a client tool via the MCP bridge — which also fires
- * `session/cancel` to stop the isolated turn immediately).
+ * the full history is replayed. Tool-enabled turns keep one long-lived
+ * `session/prompt` open and suspend it across HTTP tool rounds, resolving the
+ * held MCP calls when the client sends `role: 'tool'` results back.
  *
  * No electron imports: transitively bundled into agentWorker.js.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { AcpStdioClient, buildIsolatedAcpEnv, killProcessTree } from './acpClient.js';
 import {
   ACP_MCP_SERVER_NAME,
@@ -26,6 +25,24 @@ import {
   type CapturedToolCall,
   type OpenAIToolDef
 } from './acpMcpBridge.js';
+import {
+  ACP_EMPTY_REPLY_PROMPT,
+  ACP_TOOL_OFF_PROMPT,
+  detectAgyWarningBanner,
+  extractRequestedReasoningEffort,
+  isCatalogDegraded,
+  mightBeLeadingWarningBanner,
+  resolveModelConfigSelection,
+  resolveThoughtLevelValue,
+  type AcpBannerError,
+  type AcpConfigOption
+} from './acpErrorBanner.js';
+import { resolveAgyDataDir, writeAcpWorkspaceFiles } from './acpWorkspace.js';
+import {
+  DEFAULT_ACP_HISTORY_TTL_MS,
+  pruneMadeAcpSessions,
+  recordMadeAcpSession
+} from './acpHistoryGc.js';
 
 export type AcpPoolOptions = {
   dataRoot: string;
@@ -34,6 +51,18 @@ export type AcpPoolOptions = {
   /** Cap on concurrent `x-fatiao-sharing: 1` sessions. Defaults to half of maxProcesses. */
   maxSharingProcesses?: number;
   idleTtlMs?: number;
+  /** Idle TTL for pooled sharing sessions. Defaults to 5 minutes. */
+  sharingIdleTtlMs?: number;
+  /** Tool-call batch window for parallel sibling calls. Defaults to 30ms. */
+  toolBatchWindowMs?: number;
+  /** How long a suspended tool turn waits for client tool results. */
+  toolResultTimeoutMs?: number;
+  /** Pool-pressure eviction grace for detached suspended turns. */
+  detachedEvictMs?: number;
+  /** ACP-made history GC TTL; `0` disables history recording/pruning. */
+  historyGcTtlMs?: number;
+  /** State file for ACP-made history GC entries. */
+  historyGcStateFile?: string;
   spawnFn?: typeof import('node:child_process').spawn;
   killTreeFn?: (pid: number) => Promise<void>;
   argsOverride?: string[];
@@ -43,12 +72,66 @@ export type AcpPoolOptions = {
 
 export type AcpSessionKey = { key: string; ephemeral: boolean };
 
+type AcpRawUsage = {
+  uncachedInput: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  thinking: number;
+};
+
+type ActiveTurn = {
+  promptPromise: Promise<any>;
+  promptSettled: boolean;
+  promptResult?: any;
+  promptError?: Error;
+  awaitingCallIds: Set<string>;
+  emittedCallIds: Set<string>;
+  reportedUsage: AcpRawUsage;
+  latestUsage: AcpRawUsage;
+  hasUsage: boolean;
+  deniedBuiltIn: boolean;
+  suspendTimer: ReturnType<typeof setTimeout> | null;
+  segment: TurnSegment | null;
+  bufferedReasoning: string;
+  bufferedContent: string;
+  bufferedToolCalls: CapturedToolCall[];
+  cancelled: boolean;
+  aborting: boolean;
+  abortController: AbortController;
+  settledPromise: Promise<void>;
+  resolveSettle: () => void;
+};
+
+type TurnSegment = {
+  reasoning: string;
+  content: string;
+  toolCalls: CapturedToolCall[];
+  usageRaw: AcpRawUsage | null;
+  error?: Error;
+  cancelled: boolean;
+  promptSettled: boolean;
+  suspended: boolean;
+  deniedBuiltIn: boolean;
+  batchTimer: ReturnType<typeof setTimeout> | null;
+  batchStartedAt: number;
+  onReasoning?: (text: string) => void;
+  onContent?: (text: string) => void;
+  finished: boolean;
+  done: Promise<TurnSegment>;
+  resolveDone: (seg: TurnSegment) => void;
+  finalize: (opts?: { promptSettled?: boolean; suspended?: boolean }) => void;
+  scheduleBatch: () => void;
+};
+
 const SESSION_HEADER_PRIORITY = [
   'x-fatiao-session-id',
   'x-session-id',
   'session-id',
   'session_id'
 ] as const;
+
+const HISTORY_GC_THROTTLE_MS = 60_000;
 
 function headerValue(headers: Record<string, string>, name: string): string {
   const wanted = name.toLowerCase();
@@ -60,19 +143,85 @@ function headerValue(headers: Record<string, string>, name: string): string {
   return '';
 }
 
+function sha256Hex(input: string): string {
+  return createHash('sha256').update(input).digest('hex');
+}
+
+function messageToText(msg: any): string {
+  if (!msg || typeof msg !== 'object') return '';
+  const content = msg.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          if (typeof part.text === 'string') return part.text;
+          if (typeof part.content === 'string') return part.content;
+        }
+        return '';
+      })
+      .join('');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') return content.text;
+  return '';
+}
+
+function splitLeadingSystemMessages(messages: any[]): {
+  systemText: string;
+  restMessages: any[];
+} {
+  const parts: string[] = [];
+  let index = 0;
+  while (index < messages.length) {
+    const role = messages[index]?.role;
+    if (role !== 'system' && role !== 'developer') break;
+    const text = messageToText(messages[index]);
+    if (text) parts.push(text);
+    index += 1;
+  }
+  return { systemText: parts.join('\n\n'), restMessages: messages.slice(index) };
+}
+
+function readSharingCacheKey(body: Record<string, unknown> | undefined): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const direct = body.prompt_cache_key;
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim();
+  const metadata = body.metadata;
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const nested = (metadata as Record<string, unknown>).prompt_cache_key;
+    if (typeof nested === 'string' && nested.trim().length > 0) return nested.trim();
+  }
+  return undefined;
+}
+
 /**
- * Resolve the pooling identity for a request. Explicit session headers win;
- * `prompt_cache_key` maps to a stable-but-evictable ("ephemeral") key;
- * otherwise a fresh ephemeral key is minted per request.
+ * Resolve the pooling identity for a request.
+ *
+ * Local requests: explicit session header wins; `prompt_cache_key` maps to a
+ * stable-but-evictable ("ephemeral") key; otherwise a fresh ephemeral key.
+ *
+ * Sharing requests: `prompt_cache_key` plus a deterministic conversation scope
+ * (leading system/developer messages + first user message) yields a pooled but
+ * tenant-isolated key; absent a cache key, a fresh ephemeral sharing key.
  */
 export function extractFatiaoSessionKey(
   headers: Record<string, string>,
   body?: Record<string, unknown>
 ): AcpSessionKey {
-  // Sharing (P2P) traffic is always isolated on a fresh ephemeral key: it
-  // must never collide with, reuse, or evict a local desktop session.
   if (headerValue(headers, 'x-fatiao-sharing') === '1') {
-    return { key: `sharing:${randomUUID()}`, ephemeral: true };
+    const cacheKey = readSharingCacheKey(body);
+    if (!cacheKey) {
+      return { key: `sharing:${randomUUID()}`, ephemeral: true };
+    }
+    const messages: any[] = Array.isArray((body as any)?.messages) ? (body as any).messages : [];
+    const { systemText } = splitLeadingSystemMessages(messages);
+    const firstUserMessage = messages.find((msg) => msg?.role === 'user');
+    const firstUserText = firstUserMessage ? messageToText(firstUserMessage) : '';
+    const systemScope = systemText.slice(0, 4096);
+    const firstUserScope = firstUserText.slice(0, 4096);
+    const digest = sha256Hex(`${cacheKey}\0${systemScope}\0${firstUserScope}`).slice(0, 32);
+    return { key: `sharing:cache:${digest}`, ephemeral: false };
   }
   for (const name of SESSION_HEADER_PRIORITY) {
     const value = headerValue(headers, name);
@@ -96,8 +245,17 @@ export interface PoolEntry {
   acpSessionId?: string;
   /** Origin of the request that created this entry. */
   origin: 'local' | 'sharing';
+  /** Whether the owning session key is ephemeral and disposed after its turn. */
+  ephemeral: boolean;
   currentModel?: string;
+  currentEffort?: string;
   currentToolsDigest?: string;
+  currentSystemDigest?: string;
+  configOptions?: AcpConfigOption[];
+  initialized: boolean;
+  supportsSystemPromptAppend: boolean;
+  agyDataDir: string | null;
+  activeTurn: ActiveTurn | null;
   /** Current turn's session/update sink; null when idle. */
   turnHandler: ((params: any) => void) | null;
   /** Tail-chained mutex: each new turn chains onto this promise. */
@@ -125,30 +283,6 @@ function poolExhausted(): PoolExhaustedError {
   return err;
 }
 
-function sha256Hex(input: string): string {
-  return createHash('sha256').update(input).digest('hex');
-}
-
-function messageToText(msg: any): string {
-  if (!msg || typeof msg !== 'object') return '';
-  const content = msg.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part: any) => {
-        if (typeof part === 'string') return part;
-        if (part && typeof part === 'object') {
-          if (typeof part.text === 'string') return part.text;
-          if (typeof part.content === 'string') return part.content;
-        }
-        return '';
-      })
-      .join('');
-  }
-  if (content && typeof content === 'object' && typeof content.text === 'string') return content.text;
-  return '';
-}
-
 function digestMessage(msg: any): string {
   const role = typeof msg?.role === 'string' ? msg.role : '';
   const name = typeof msg?.name === 'string' ? msg.name : '';
@@ -167,6 +301,12 @@ function isPrefix(prefix: readonly string[], full: readonly string[]): boolean {
     if (prefix[i] !== full[i]) return false;
   }
   return true;
+}
+
+function isRpcMethodNotFound(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return code === -32601 || code === '-32601';
 }
 
 const TOOL_USAGE_INSTRUCTION =
@@ -232,6 +372,41 @@ export function buildPromptText(messages: any[]): string {
   return parts.join('\n\n');
 }
 
+type TrailingToolResults = {
+  resultsById: Map<string, { content: string; isError: boolean }>;
+  ids: string[];
+};
+
+function extractTrailingToolResults(messages: any[]): TrailingToolResults | null {
+  let assistantIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (
+      msg?.role === 'assistant' &&
+      Array.isArray(msg.tool_calls) &&
+      msg.tool_calls.length > 0
+    ) {
+      assistantIdx = i;
+      break;
+    }
+  }
+  if (assistantIdx < 0) return null;
+  const after = messages.slice(assistantIdx + 1);
+  if (after.length === 0) return null;
+  if (!after.every((msg) => msg?.role === 'tool')) return null;
+  const resultsById = new Map<string, { content: string; isError: boolean }>();
+  for (const msg of after) {
+    const id = typeof msg?.tool_call_id === 'string' ? msg.tool_call_id.trim() : '';
+    if (!id) continue;
+    resultsById.set(id, {
+      content: messageToText(msg),
+      isError: msg?.is_error === true
+    });
+  }
+  if (resultsById.size === 0) return null;
+  return { resultsById, ids: [...resultsById.keys()] };
+}
+
 function textFromChunk(params: any): string {
   if (!params || typeof params !== 'object') return '';
   const update = params.update && typeof params.update === 'object' ? params.update : params;
@@ -243,43 +418,177 @@ function textFromChunk(params: any): string {
   return '';
 }
 
-function usageFromPromptResult(result: any): Record<string, number> | null {
-  if (!result || typeof result !== 'object') return null;
-  const candidates = [
-    result._meta?.['antigravity']?.turnUsage,
-    result._meta?.turnUsage,
-    result.usage,
-    result._meta?.usage
-  ];
-  for (const candidate of candidates) {
-    if (candidate && typeof candidate === 'object') {
-      const promptTokens =
-        num(candidate.prompt_tokens) ?? num(candidate.inputTokens) ?? num(candidate.promptTokens) ?? 0;
-      const completionTokens =
-        num(candidate.completion_tokens) ??
-        num(candidate.outputTokens) ??
-        num(candidate.completionTokens) ??
-        0;
-      const total = num(candidate.total_tokens) ?? promptTokens + completionTokens;
-      return {
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: total
-      };
-    }
-  }
-  return null;
-}
-
 function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function firstNum(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const n = num(value);
+    if (n !== undefined) return n;
+  }
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+const RAW_USAGE_KEYS = [
+  'inputTokens',
+  'prompt_tokens',
+  'promptTokens',
+  'cachedReadTokens',
+  'cacheReadTokens',
+  'cache_read_tokens',
+  'cache_read_input_tokens',
+  'cachedWriteTokens',
+  'cacheWriteTokens',
+  'cache_write_tokens',
+  'cache_creation_input_tokens',
+  'outputTokens',
+  'completion_tokens',
+  'completionTokens',
+  'thoughtTokens',
+  'thinkingTokens',
+  'thinking_tokens',
+  'totalTokens',
+  'total_tokens',
+  'prompt_tokens_details',
+  'cached_tokens'
+];
+
+function extractUsageCandidate(obj: any): any | null {
+  if (!isPlainRecord(obj)) return null;
+  const nested = [
+    obj._meta?.['antigravity']?.turnUsage,
+    obj._meta?.turnUsage,
+    obj.turnUsage,
+    obj.usage,
+    obj._meta?.usage
+  ];
+  for (const candidate of nested) {
+    if (isPlainRecord(candidate)) return candidate;
+  }
+  return obj;
+}
+
+function parseAcpRawUsage(candidate: any): AcpRawUsage | null {
+  if (!isPlainRecord(candidate)) return null;
+  if (!RAW_USAGE_KEYS.some((key) => Object.prototype.hasOwnProperty.call(candidate, key))) {
+    return null;
+  }
+  const details = isPlainRecord(candidate.prompt_tokens_details)
+    ? candidate.prompt_tokens_details
+    : undefined;
+  const inputRaw =
+    firstNum(
+      candidate.inputTokens,
+      candidate.prompt_tokens,
+      candidate.promptTokens
+    ) ?? 0;
+  const cacheRead =
+    firstNum(
+      candidate.cachedReadTokens,
+      candidate.cacheReadTokens,
+      candidate.cache_read_tokens,
+      candidate.cache_read_input_tokens,
+      details?.cached_tokens,
+      candidate.cached_tokens
+    ) ?? 0;
+  const cacheWrite =
+    firstNum(
+      candidate.cachedWriteTokens,
+      candidate.cacheWriteTokens,
+      candidate.cache_write_tokens,
+      candidate.cache_creation_input_tokens,
+      details?.cache_write_tokens
+    ) ?? 0;
+  const output =
+    firstNum(
+      candidate.outputTokens,
+      candidate.completion_tokens,
+      candidate.completionTokens
+    ) ?? 0;
+  const thinking =
+    firstNum(candidate.thoughtTokens, candidate.thinkingTokens, candidate.thinking_tokens) ?? 0;
+  const total = firstNum(candidate.totalTokens, candidate.total_tokens) ?? 0;
+
+  let uncachedInput = Math.max(0, inputRaw);
+  if (total > 0 && (cacheRead > 0 || cacheWrite > 0)) {
+    const inclusiveTotal = inputRaw + output;
+    const uncachedTotal = inputRaw + cacheRead + cacheWrite + output;
+    if (Math.abs(inclusiveTotal - total) < Math.abs(uncachedTotal - total)) {
+      uncachedInput = Math.max(0, inputRaw - cacheRead - cacheWrite);
+    }
+  }
+  return {
+    uncachedInput,
+    cacheRead: Math.max(0, cacheRead),
+    cacheWrite: Math.max(0, cacheWrite),
+    output: Math.max(0, output),
+    thinking: Math.max(0, thinking)
+  };
+}
+
+function extractRawUsage(obj: any): AcpRawUsage | null {
+  const candidate = extractUsageCandidate(obj);
+  return candidate ? parseAcpRawUsage(candidate) : null;
+}
+
+function zeroRawUsage(): AcpRawUsage {
+  return { uncachedInput: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 };
+}
+
+function addRawUsage(a: AcpRawUsage, b: AcpRawUsage): AcpRawUsage {
+  return {
+    uncachedInput: a.uncachedInput + b.uncachedInput,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    output: a.output + b.output,
+    thinking: a.thinking + b.thinking
+  };
+}
+
+function subtractRawUsage(latest: AcpRawUsage, reported: AcpRawUsage): AcpRawUsage {
+  return {
+    uncachedInput: Math.max(0, latest.uncachedInput - reported.uncachedInput),
+    cacheRead: Math.max(0, latest.cacheRead - reported.cacheRead),
+    cacheWrite: Math.max(0, latest.cacheWrite - reported.cacheWrite),
+    output: Math.max(0, latest.output - reported.output),
+    thinking: Math.max(0, latest.thinking - reported.thinking)
+  };
+}
+
+function formatRawUsage(raw: AcpRawUsage): Record<string, any> {
+  const promptTokens = raw.uncachedInput + raw.cacheRead + raw.cacheWrite;
+  const usage: Record<string, any> = {
+    prompt_tokens: promptTokens,
+    completion_tokens: raw.output,
+    total_tokens: promptTokens + raw.output
+  };
+  if (raw.cacheRead > 0 || raw.cacheWrite > 0) {
+    usage.prompt_tokens_details = {
+      cached_tokens: raw.cacheRead,
+      ...(raw.cacheWrite > 0 ? { cache_write_tokens: raw.cacheWrite } : {})
+    };
+  }
+  return usage;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 type TurnOutcome = {
   reasoning: string;
   content: string;
   toolCalls: CapturedToolCall[];
-  usage: Record<string, number> | null;
+  usage: Record<string, any> | null;
+  usageRaw?: AcpRawUsage | null;
   cancelled: boolean;
   error?: Error;
 };
@@ -302,18 +611,19 @@ export function estimateCallerTokens(text: string): number {
 
 /**
  * Normalize ACP usage for sharing-mode requests only. Antigravity reports its
- * hidden ~11.5k agent scaffolding as input tokens and may report raw hidden
- * output tokens; both are bounded by what the caller actually sent/received
- * (and the requested max_tokens cap) so sharing fairness/quota checks stay
- * caller-based and cancelled turns still report non-zero usage.
+ * hidden agent scaffolding as input tokens and may report raw hidden output
+ * tokens; both are bounded by what the caller actually sent/received (and the
+ * requested max_tokens cap) so sharing fairness/quota checks stay caller-based
+ * and cancelled turns still report non-zero usage.
  */
 function normalizeSharingUsage(args: {
-  promptText: string;
+  messages: any[];
   tools?: OpenAIToolDef[];
   body?: any;
   outcome: TurnOutcome;
-}): Record<string, number> | null {
-  const { promptText, tools, body, outcome } = args;
+  isResumedToolSegment: boolean;
+}): Record<string, any> | null {
+  const { messages, tools, body, outcome, isResumedToolSegment } = args;
   const hasRealOutput =
     Boolean(outcome.content) ||
     Boolean(outcome.reasoning) ||
@@ -322,37 +632,78 @@ function normalizeSharingUsage(args: {
   if (!hasRealOutput) return null;
 
   const callerInputText =
-    promptText + (tools && tools.length > 0 ? `\n${JSON.stringify(tools)}` : '');
-  const estInput = Math.max(1, estimateCallerTokens(callerInputText));
+    buildPromptText(messages) + (tools && tools.length > 0 ? `\n${JSON.stringify(tools)}` : '');
+  const estFullInput = Math.max(1, estimateCallerTokens(callerInputText));
 
   const deliveredOutputText =
     outcome.reasoning +
     outcome.content +
     (outcome.toolCalls.length > 0 ? JSON.stringify(outcome.toolCalls) : '');
-  const estOutput =
-    deliveredOutputText.length > 0 ? estimateCallerTokens(deliveredOutputText) : 0;
+  const estOutput = deliveredOutputText.length > 0 ? estimateCallerTokens(deliveredOutputText) : 0;
 
   const rawMaxTokens = num(body?.max_completion_tokens) ?? num(body?.max_tokens);
   const maxOutputCap =
     rawMaxTokens !== undefined && rawMaxTokens > 0 ? Math.floor(rawMaxTokens) : undefined;
 
-  const promptTokens =
-    outcome.usage && outcome.usage.prompt_tokens > 0
-      ? Math.min(outcome.usage.prompt_tokens, estInput)
-      : estInput;
+  const rawUsage = outcome.usageRaw ?? null;
+  const deltaHasZeroTokens =
+    !rawUsage ||
+    rawUsage.uncachedInput +
+      rawUsage.cacheRead +
+      rawUsage.cacheWrite +
+      rawUsage.output +
+      rawUsage.thinking <=
+      0;
+  if (
+    isResumedToolSegment &&
+    deltaHasZeroTokens &&
+    outcome.toolCalls.length > 0
+  ) {
+    const minimalOutput = Math.max(1, estOutput);
+    return {
+      prompt_tokens: 1,
+      completion_tokens: minimalOutput,
+      total_tokens: 1 + minimalOutput,
+      prompt_tokens_details: { cached_tokens: 1 }
+    };
+  }
+
+  const rawTotalPrompt = outcome.usage?.prompt_tokens ?? 0;
+  const cappedPrompt =
+    rawTotalPrompt > 0 ? Math.min(rawTotalPrompt, estFullInput) : estFullInput;
+
+  const rawCacheRead = rawUsage
+    ? rawUsage.cacheRead
+    : (outcome.usage?.prompt_tokens_details?.cached_tokens ?? 0);
+  const rawCacheWrite = rawUsage
+    ? rawUsage.cacheWrite
+    : (outcome.usage?.prompt_tokens_details?.cache_write_tokens ?? 0);
+  const cachedTokens =
+    rawTotalPrompt > 0 && rawCacheRead > 0
+      ? Math.min(cappedPrompt, Math.round(cappedPrompt * (rawCacheRead / rawTotalPrompt)))
+      : 0;
+  const cacheWriteTokens =
+    rawTotalPrompt > 0 && rawCacheWrite > 0
+      ? Math.min(cappedPrompt, Math.round(cappedPrompt * (rawCacheWrite / rawTotalPrompt)))
+      : 0;
 
   let rawOut =
-    (outcome.usage?.completion_tokens ?? 0) > 0
-      ? outcome.usage!.completion_tokens
-      : estOutput;
+    (outcome.usage?.completion_tokens ?? 0) > 0 ? outcome.usage!.completion_tokens : estOutput;
   if (maxOutputCap !== undefined) rawOut = Math.min(rawOut, maxOutputCap);
   const completionTokens = Math.max(rawOut, deliveredOutputText.length > 0 ? 1 : 0);
 
-  return {
-    prompt_tokens: promptTokens,
+  const normalized: Record<string, any> = {
+    prompt_tokens: cappedPrompt,
     completion_tokens: completionTokens,
-    total_tokens: promptTokens + completionTokens
+    total_tokens: cappedPrompt + completionTokens
   };
+  if (cachedTokens > 0 || cacheWriteTokens > 0) {
+    normalized.prompt_tokens_details = {
+      cached_tokens: cachedTokens,
+      ...(cacheWriteTokens > 0 ? { cache_write_tokens: cacheWriteTokens } : {})
+    };
+  }
+  return normalized;
 }
 
 export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
@@ -362,17 +713,26 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     maxProcesses = 6,
     maxSharingProcesses,
     idleTtlMs = 10 * 60 * 1000,
+    toolBatchWindowMs = 30,
+    toolResultTimeoutMs = 150_000,
+    detachedEvictMs = 30_000,
     spawnFn = nodeSpawn as any,
     killTreeFn = killProcessTree,
     argsOverride,
     onUpdate
   } = opts;
+  const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
+  const historyGcTtlMs = opts.historyGcTtlMs ?? DEFAULT_ACP_HISTORY_TTL_MS;
+  const historyGcStateFile =
+    opts.historyGcStateFile ?? join(dataRoot, 'acp-made-sessions.json');
   const sharingLimit = Math.min(
     maxProcesses,
     Math.max(1, Math.floor(maxSharingProcesses ?? maxProcesses / 2))
   );
 
   const sessions = new Map<string, PoolEntry>();
+  /** Pool-level callId -> sessionKey mapping for suspended tool turns. */
+  const pendingToolCallToSession = new Map<string, string>();
   /** In-flight first-creations per key: dedupes concurrent first turns for a
    *  brand-new key, which otherwise could double-spawn processes/bridges
    *  (the entry only enters `sessions` after the async spawn completes). */
@@ -381,10 +741,119 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
    *  and are not yet present in `sessions`, tagged with their origin. */
   const admittedCreating = new Map<string, 'local' | 'sharing'>();
 
+  let lastHistoryGcAt = 0;
+  let historyGcInFlight = false;
+  const scheduleHistoryGc = (): void => {
+    if (historyGcTtlMs <= 0) return;
+    const now = Date.now();
+    if (historyGcInFlight || now - lastHistoryGcAt < HISTORY_GC_THROTTLE_MS) return;
+    lastHistoryGcAt = now;
+    historyGcInFlight = true;
+    void pruneMadeAcpSessions({
+      stateFile: historyGcStateFile,
+      ttlMs: historyGcTtlMs,
+      heldSessionIds: () => {
+        const held = new Set<string>();
+        for (const entry of sessions.values()) {
+          if (entry.acpSessionId) held.add(entry.acpSessionId);
+        }
+        return held;
+      }
+    })
+      .catch(() => {})
+      .finally(() => {
+        historyGcInFlight = false;
+      });
+  };
+
   const scratchDirFor = (key: string): string =>
     join(dataRoot, 'acp-workspaces', sha256Hex(key).slice(0, 24));
 
-  const disposeEntry = async (key: string, entry: PoolEntry): Promise<void> => {
+  const makeActiveTurn = (): ActiveTurn => {
+    let resolveSettle!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettle = resolve;
+    });
+    return {
+      promptPromise: Promise.resolve(),
+      promptSettled: false,
+      awaitingCallIds: new Set(),
+      emittedCallIds: new Set(),
+      reportedUsage: zeroRawUsage(),
+      latestUsage: zeroRawUsage(),
+      hasUsage: false,
+      deniedBuiltIn: false,
+      suspendTimer: null,
+      segment: null,
+      bufferedReasoning: '',
+      bufferedContent: '',
+      bufferedToolCalls: [],
+      cancelled: false,
+      aborting: false,
+      abortController: new AbortController(),
+      settledPromise,
+      resolveSettle
+    };
+  };
+
+  const abortActiveTurn = async (entry: PoolEntry, reason: string): Promise<void> => {
+    const turn = entry.activeTurn;
+    if (!turn) return;
+    turn.aborting = true;
+    if (turn.suspendTimer) {
+      clearTimeout(turn.suspendTimer);
+      turn.suspendTimer = null;
+    }
+    for (const id of turn.emittedCallIds) {
+      pendingToolCallToSession.delete(id);
+    }
+    try {
+      entry.bridge.rejectAllPendingToolCalls(reason);
+    } catch {
+      // Bridge already closed.
+    }
+    try {
+      entry.client.notify(
+        'session/cancel',
+        entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
+      );
+    } catch {
+      // Process died while aborting; nothing left to cancel.
+    }
+    turn.cancelled = true;
+    if (!turn.abortController.signal.aborted) {
+      turn.abortController.abort(new Error(reason));
+    }
+    let settledInTime = turn.promptSettled;
+    if (!turn.promptSettled) {
+      const outcome = await Promise.race([
+        turn.settledPromise.then(() => 'settled' as const),
+        delay(2000).then(() => 'timeout' as const)
+      ]);
+      settledInTime = outcome === 'settled';
+    }
+    if (!turn.promptSettled) {
+      turn.promptSettled = true;
+      turn.cancelled = true;
+      turn.resolveSettle();
+    }
+    if (turn.segment) {
+      turn.segment.finalize({ promptSettled: true });
+    }
+    for (const id of turn.emittedCallIds) {
+      pendingToolCallToSession.delete(id);
+    }
+    if (!settledInTime || turn.promptError) {
+      entry.acpSessionId = undefined;
+    }
+    if (entry.activeTurn === turn) entry.activeTurn = null;
+  };
+
+  const disposeEntry = async (
+    key: string,
+    entry: PoolEntry,
+    disposeOpts?: { skipTailWait?: boolean }
+  ): Promise<void> => {
     if (entry.disposePromise) {
       await entry.disposePromise;
       return;
@@ -392,11 +861,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     entry.disposePromise = (async (): Promise<void> => {
       entry.turnHandler = null;
       if (sessions.get(key) === entry) sessions.delete(key);
-      // Wait for an in-flight turn to unwind before tearing the entry down.
+      await abortActiveTurn(entry, 'ACP session disposed');
+      if (!disposeOpts?.skipTailWait) {
+        // Wait for an in-flight turn to unwind before tearing the entry down.
+        try {
+          await entry.tail;
+        } catch {
+          // Tail never rejects by construction; belt and braces.
+        }
+      }
       try {
-        await entry.tail;
+        entry.bridge.rejectAllPendingToolCalls('ACP session disposed');
       } catch {
-        // Tail never rejects by construction; belt and braces.
+        // Best effort.
       }
       await entry.client.close().catch(() => {});
       await entry.bridge.close().catch(() => {});
@@ -418,12 +895,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         void disposeEntry(key, entry).catch(() => {});
         continue;
       }
-      if (!entry.busy && now - entry.lastUsed > idleTtlMs) {
+      if (entry.busy || entry.activeTurn !== null) continue;
+      const ttl = entry.origin === 'sharing' ? sharingIdleTtlMs : idleTtlMs;
+      if (now - entry.lastUsed > ttl) {
         void disposeEntry(key, entry).catch(() => {});
       }
     }
   };
-  const sweepTimer = setInterval(sweepIdle, Math.max(1000, Math.floor(idleTtlMs / 2)));
+  const sweepIntervalMs = Math.max(
+    25,
+    Math.min(1000, Math.floor(Math.min(idleTtlMs, sharingIdleTtlMs) / 2))
+  );
+  const sweepTimer = setInterval(sweepIdle, sweepIntervalMs);
   sweepTimer.unref();
 
   /** Serializes admission decisions so concurrent cold starts reserve slots. */
@@ -460,25 +943,47 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   };
 
   const evictOneIdle = async (origin?: 'local' | 'sharing'): Promise<boolean> => {
-    let lruKey: string | undefined;
-    let lruUsedAt = Number.POSITIVE_INFINITY;
+    const now = Date.now();
+    let idleKey: string | undefined;
+    let idleUsedAt = Number.POSITIVE_INFINITY;
+    let detachedKey: string | undefined;
+    let detachedUsedAt = Number.POSITIVE_INFINITY;
     for (const [key, entry] of sessions) {
       if (entry.busy) continue;
       if (origin && entry.origin !== origin) continue;
-      if (entry.lastUsed < lruUsedAt) {
-        lruUsedAt = entry.lastUsed;
-        lruKey = key;
+      if (entry.activeTurn === null) {
+        if (entry.lastUsed < idleUsedAt) {
+          idleUsedAt = entry.lastUsed;
+          idleKey = key;
+        }
+      } else if (now - entry.lastUsed >= detachedEvictMs) {
+        if (entry.lastUsed < detachedUsedAt) {
+          detachedUsedAt = entry.lastUsed;
+          detachedKey = key;
+        }
       }
     }
+    const lruKey = idleKey ?? detachedKey;
     if (lruKey === undefined) return false;
     await disposeSession(lruKey);
     return true;
   };
 
-  const createSession = async (key: string, origin: 'local' | 'sharing'): Promise<PoolEntry> => {
+  const createSession = async (
+    key: string,
+    origin: 'local' | 'sharing',
+    ephemeral: boolean
+  ): Promise<PoolEntry> => {
     const cwd = scratchDirFor(key);
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     await chmod(cwd, 0o700).catch(() => {});
+    const isolatedEnv = buildIsolatedAcpEnv();
+    const agyDataDir = resolveAgyDataDir(isolatedEnv);
+    const geminiDir = agyDataDir ? dirname(agyDataDir) : undefined;
+    await writeAcpWorkspaceFiles(cwd, {
+      serverName: ACP_MCP_SERVER_NAME,
+      geminiDir
+    });
     const binaryPath = await resolveBinary();
     const bridge = await startAcpMcpBridge();
 
@@ -490,15 +995,23 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       busy: false,
       sentMessageDigests: [],
       origin,
+      ephemeral,
+      initialized: false,
+      supportsSystemPromptAppend: false,
+      agyDataDir,
+      activeTurn: null,
       turnHandler: null,
       tail: Promise.resolve(),
       disposePromise: null
     };
     const client = new AcpStdioClient(binaryPath, cwd, {
-      env: buildIsolatedAcpEnv(),
+      env: isolatedEnv,
       spawnFn: spawnFn as typeof nodeSpawn,
       killTreeFn,
       argsOverride,
+      onPermissionDenied: () => {
+        if (entry.activeTurn) entry.activeTurn.deniedBuiltIn = true;
+      },
       onSessionUpdate: (params: any) => {
         try {
           onUpdate?.(params);
@@ -513,7 +1026,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     return entry;
   };
 
-  const getOrCreateSession = async (key: string, origin: 'local' | 'sharing'): Promise<PoolEntry> => {
+  const getOrCreateSession = async (
+    key: string,
+    origin: 'local' | 'sharing',
+    ephemeral: boolean
+  ): Promise<PoolEntry> => {
     const existing = sessions.get(key);
     if (existing) {
       if (existing.client.isClosed) {
@@ -564,7 +1081,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       release();
       try {
-        const entry = await createSession(key, origin);
+        const entry = await createSession(key, origin, ephemeral);
         resolvePending(entry);
       } catch (err) {
         if (creating.get(key) === pending) creating.delete(key);
@@ -582,18 +1099,59 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
   /** Open a fresh ACP session on the entry's process (best-effort close first). */
   const openAcpSession = async (
+    key: string,
     entry: PoolEntry,
-    opts2: { model?: string; tools?: OpenAIToolDef[]; signal: AbortSignal }
+    opts2: {
+      model?: string;
+      effort?: string;
+      tools?: OpenAIToolDef[];
+      systemText: string;
+      signal: AbortSignal;
+    }
   ): Promise<void> => {
     if (entry.acpSessionId) {
       const previousSessionId = entry.acpSessionId;
       await entry.client
         .request('session/close', { sessionId: previousSessionId }, { timeoutMs: 3000 })
         .catch(() => {});
-      entry.acpSessionId = undefined;
     }
+    entry.acpSessionId = undefined;
     entry.sentMessageDigests = [];
     entry.currentModel = undefined;
+    entry.currentEffort = undefined;
+    entry.currentSystemDigest = undefined;
+    entry.configOptions = undefined;
+
+    if (!entry.initialized) {
+      try {
+        const init: any = await entry.client.request(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientInfo: { name: 'fatiao-desktop', version: '1.0.0' },
+            clientCapabilities: {
+              fs: { readTextFile: false, writeTextFile: false },
+              terminal: false
+            }
+          },
+          { signal: opts2.signal, timeoutMs: 15_000 }
+        );
+        entry.initialized = true;
+        entry.supportsSystemPromptAppend =
+          init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+      } catch (err) {
+        if (isRpcMethodNotFound(err)) {
+          entry.initialized = true;
+          entry.supportsSystemPromptAppend = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    entry.bridge.setTools(opts2.tools ?? []);
+    entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+
     const mcpServers =
       opts2.tools && opts2.tools.length > 0
         ? [
@@ -604,174 +1162,487 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
           ]
         : [];
-    const res: any = await entry.client.request(
-      'session/new',
-      { cwd: entry.cwd, mcpServers },
-      { signal: opts2.signal, timeoutMs: 30_000 }
-    );
+    const newSessionParams: Record<string, unknown> = {
+      cwd: entry.cwd,
+      mcpServers
+    };
+    if (entry.supportsSystemPromptAppend && opts2.systemText.length > 0) {
+      newSessionParams._meta = {
+        antigravity: {
+          systemPrompt: { append: opts2.systemText }
+        }
+      };
+    }
+    const res: any = await entry.client.request('session/new', newSessionParams, {
+      signal: opts2.signal,
+      timeoutMs: 30_000
+    });
     entry.acpSessionId =
       typeof res?.sessionId === 'string' && res.sessionId.trim()
         ? res.sessionId.trim()
         : undefined;
-    if (opts2.model && opts2.model !== entry.currentModel) {
-      await entry.client
-        .request(
-          'session/set_model',
-          {
-            ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-            modelId: opts2.model
-          },
-          { signal: opts2.signal, timeoutMs: 10_000 }
-        )
-        .catch(() => {});
-      entry.currentModel = opts2.model;
+    entry.configOptions = Array.isArray(res?.configOptions) ? res.configOptions : undefined;
+
+    if (entry.acpSessionId && entry.agyDataDir && historyGcTtlMs > 0) {
+      const sessionId = entry.acpSessionId;
+      const agyDataDir = entry.agyDataDir;
+      void recordMadeAcpSession(historyGcStateFile, sessionId, agyDataDir)
+        .catch(() => {})
+        .then(() => {
+          scheduleHistoryGc();
+        });
     }
+
+    if (isCatalogDegraded(res)) {
+      await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+      throw new Error('ACP session opened with degraded empty model catalog');
+    }
+
+    try {
+      if (opts2.model) {
+        let configured = false;
+        const sel = resolveModelConfigSelection(
+          entry.configOptions,
+          opts2.model,
+          opts2.effort
+        );
+        if (sel) {
+          try {
+            const modelOption = (entry.configOptions ?? []).find(
+              (option) => option.id === sel.modelConfigId || option.category === 'model'
+            );
+            if (modelOption?.currentValue !== sel.modelValue) {
+              const updated: any = await entry.client.request(
+                'session/set_config_option',
+                {
+                  ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                  configId: sel.modelConfigId,
+                  value: sel.modelValue
+                },
+                { signal: opts2.signal, timeoutMs: 10_000 }
+              );
+              const nextOptions = Array.isArray(updated?.configOptions)
+                ? updated.configOptions
+                : entry.configOptions;
+              const matched = Array.isArray(nextOptions)
+                ? nextOptions.some(
+                    (option: AcpConfigOption) =>
+                      (option.id === sel.modelConfigId || option.category === 'model') &&
+                      option.currentValue === sel.modelValue
+                  )
+                : false;
+              if (!matched) {
+                throw new Error(`Failed to apply model config ${sel.modelValue}`);
+              }
+              entry.configOptions = nextOptions as AcpConfigOption[];
+            }
+            const thought = resolveThoughtLevelValue(
+              entry.configOptions,
+              sel.desiredEffort
+            );
+            if (thought) {
+              const thoughtOption = (entry.configOptions ?? []).find(
+                (option) =>
+                  option.id === thought.thoughtConfigId || option.category === 'thought_level'
+              );
+              if (thoughtOption?.currentValue !== thought.thoughtValue) {
+                const updated: any = await entry.client.request(
+                  'session/set_config_option',
+                  {
+                    ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                    configId: thought.thoughtConfigId,
+                    value: thought.thoughtValue
+                  },
+                  { signal: opts2.signal, timeoutMs: 10_000 }
+                );
+                const nextOptions = Array.isArray(updated?.configOptions)
+                  ? updated.configOptions
+                  : entry.configOptions;
+                const matched = Array.isArray(nextOptions)
+                  ? nextOptions.some(
+                      (option: AcpConfigOption) =>
+                        (option.id === thought.thoughtConfigId ||
+                          option.category === 'thought_level') &&
+                        option.currentValue === thought.thoughtValue
+                    )
+                  : false;
+                if (!matched) {
+                  throw new Error(`Failed to apply thought level ${thought.thoughtValue}`);
+                }
+                entry.configOptions = nextOptions as AcpConfigOption[];
+              }
+            }
+            configured = true;
+          } catch (err) {
+            if (!isRpcMethodNotFound(err)) throw err;
+          }
+        }
+        if (!configured) {
+          try {
+            await entry.client.request(
+              'session/set_model',
+              {
+                ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                modelId: opts2.model
+              },
+              { signal: opts2.signal, timeoutMs: 10_000 }
+            );
+          } catch (err) {
+            if (!isRpcMethodNotFound(err)) throw err;
+          }
+        }
+      }
+    } catch (err) {
+      await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+      throw err;
+    }
+    entry.currentModel = opts2.model;
+    entry.currentEffort = opts2.effort;
   };
 
-  const runTurn = async (
+  const makeSegment = (
     entry: PoolEntry,
-    args: {
-      promptText: string;
-      signal: AbortSignal;
+    key: string,
+    turn: ActiveTurn,
+    handlers?: {
       onReasoning?: (text: string) => void;
       onContent?: (text: string) => void;
-      onToolCall?: (tc: CapturedToolCall) => void;
     }
-  ): Promise<TurnOutcome> => {
-    const outcome: TurnOutcome = {
+  ): TurnSegment => {
+    let resolveDone!: (seg: TurnSegment) => void;
+    const done = new Promise<TurnSegment>((resolve) => {
+      resolveDone = resolve;
+    });
+    const seg: TurnSegment = {
       reasoning: '',
       content: '',
       toolCalls: [],
-      usage: null,
-      cancelled: false
+      usageRaw: null,
+      cancelled: false,
+      promptSettled: false,
+      suspended: false,
+      deniedBuiltIn: false,
+      batchTimer: null,
+      batchStartedAt: 0,
+      onReasoning: handlers?.onReasoning,
+      onContent: handlers?.onContent,
+      finished: false,
+      done,
+      resolveDone,
+      finalize: () => {},
+      scheduleBatch: () => {}
     };
-    let sawToolCall = false;
-    let resolveDone: (() => void) | null = null;
-    const done = new Promise<void>((resolve) => {
-      resolveDone = resolve;
-    });
-    const finish = (): void => {
-      if (resolveDone) {
-        const r = resolveDone;
-        resolveDone = null;
-        r();
+    const maxWindow = Math.max(120, toolBatchWindowMs * 4);
+    const scheduleBatch = (): void => {
+      if (seg.finished) return;
+      if (seg.batchTimer) clearTimeout(seg.batchTimer);
+      const elapsed = Date.now() - seg.batchStartedAt;
+      const remaining = Math.max(0, maxWindow - elapsed);
+      const delayMs = Math.min(toolBatchWindowMs, remaining);
+      seg.batchTimer = setTimeout(() => {
+        seg.batchTimer = null;
+        if (seg.finished) return;
+        seg.finalize({ suspended: true });
+      }, delayMs);
+      seg.batchTimer.unref?.();
+    };
+    seg.scheduleBatch = scheduleBatch;
+    seg.finalize = (finalizeOpts?: { promptSettled?: boolean; suspended?: boolean }): void => {
+      if (seg.finished) return;
+      seg.finished = true;
+      if (seg.batchTimer) {
+        clearTimeout(seg.batchTimer);
+        seg.batchTimer = null;
       }
-    };
-
-    const normalizeToolCall = (tc: CapturedToolCall): CapturedToolCall => {
-      const prefix = `${ACP_MCP_SERVER_NAME}__`;
-      return tc.name.startsWith(prefix) ? { ...tc, name: tc.name.slice(prefix.length) } : tc;
-    };
-    entry.bridge.beginTurn((tc) => {
-      const normalized = normalizeToolCall(tc);
-      outcome.toolCalls.push(normalized);
-      if (!sawToolCall) {
-        sawToolCall = true;
-        args.onToolCall?.(normalized);
-        // Stop the isolated agent immediately; the client tool result arrives
-        // as OpenAI messages on the next turn.
-        try {
-          entry.client.notify(
-            'session/cancel',
-            entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
-          );
-        } catch {
-          // Process died while capturing the tool call; the turn outcome below
-          // carries the failure if the prompt also rejects.
-        }
-        finish();
+      if (turn.segment === seg) turn.segment = null;
+      if (finalizeOpts?.promptSettled) {
+        seg.promptSettled = true;
+        if (turn.promptError) seg.error = turn.promptError;
+        if (turn.cancelled) seg.cancelled = true;
+      } else if (finalizeOpts?.suspended) {
+        seg.suspended = true;
       }
-    });
+      seg.deniedBuiltIn = turn.deniedBuiltIn;
+      if (turn.hasUsage) {
+        seg.usageRaw = subtractRawUsage(turn.latestUsage, turn.reportedUsage);
+        turn.reportedUsage = { ...turn.latestUsage };
+      } else {
+        seg.usageRaw = null;
+      }
+      if (finalizeOpts?.suspended && !turn.promptSettled) {
+        if (turn.suspendTimer) clearTimeout(turn.suspendTimer);
+        turn.suspendTimer = setTimeout(() => {
+          turn.suspendTimer = null;
+          if (entry.activeTurn !== turn) return;
+          void (async () => {
+            await abortActiveTurn(entry, 'Tool result timeout');
+            if (entry.ephemeral) {
+              await disposeEntry(key, entry).catch(() => {});
+            }
+          })();
+        }, toolResultTimeoutMs);
+        turn.suspendTimer.unref?.();
+      }
+      seg.resolveDone(seg);
+    };
+    return seg;
+  };
 
-    entry.turnHandler = (params: any) => {
-      const update = params && typeof params === 'object' ? (params.update ?? params) : params;
-      const updateType = typeof params?.update?.sessionUpdate === 'string'
+  const attachSegment = (turn: ActiveTurn, seg: TurnSegment): void => {
+    if (turn.suspendTimer) {
+      clearTimeout(turn.suspendTimer);
+      turn.suspendTimer = null;
+    }
+    turn.segment = seg;
+    if (turn.bufferedReasoning) {
+      const text = turn.bufferedReasoning;
+      turn.bufferedReasoning = '';
+      seg.reasoning += text;
+      try {
+        seg.onReasoning?.(text);
+      } catch {
+        // Consumer stream failure must not break the ACP reader loop.
+      }
+    }
+    if (turn.bufferedContent) {
+      const text = turn.bufferedContent;
+      turn.bufferedContent = '';
+      seg.content += text;
+      try {
+        seg.onContent?.(text);
+      } catch {
+        // Consumer stream failure must not break the ACP reader loop.
+      }
+    }
+    if (turn.bufferedToolCalls.length > 0) {
+      const calls = turn.bufferedToolCalls;
+      turn.bufferedToolCalls = [];
+      if (seg.toolCalls.length === 0) seg.batchStartedAt = Date.now();
+      for (const tc of calls) seg.toolCalls.push(tc);
+      seg.scheduleBatch();
+    }
+  };
+
+  const normalizeToolName = (tc: CapturedToolCall): CapturedToolCall => {
+    const legacyPrefix = `${ACP_MCP_SERVER_NAME}__`;
+    const eagerPrefix = `mcp_${ACP_MCP_SERVER_NAME}_`;
+    if (tc.name.startsWith(legacyPrefix)) {
+      return { ...tc, name: tc.name.slice(legacyPrefix.length) };
+    }
+    if (tc.name.startsWith(eagerPrefix)) {
+      return { ...tc, name: tc.name.slice(eagerPrefix.length) };
+    }
+    return tc;
+  };
+
+  const handleBridgeToolCall = (
+    entry: PoolEntry,
+    key: string,
+    turn: ActiveTurn,
+    tc: CapturedToolCall
+  ): void => {
+    if (entry.activeTurn !== turn) return;
+    const normalized = normalizeToolName(tc);
+    turn.awaitingCallIds.add(normalized.id);
+    turn.emittedCallIds.add(normalized.id);
+    pendingToolCallToSession.set(normalized.id, key);
+    if (turn.segment) {
+      const seg = turn.segment;
+      if (seg.toolCalls.length === 0) seg.batchStartedAt = Date.now();
+      seg.toolCalls.push(normalized);
+      seg.scheduleBatch();
+    } else {
+      turn.bufferedToolCalls.push(normalized);
+    }
+  };
+
+  const handleSessionUpdate = (
+    entry: PoolEntry,
+    turn: ActiveTurn,
+    params: any
+  ): void => {
+    if (entry.activeTurn !== turn) return;
+    const update = params && typeof params === 'object' ? (params.update ?? params) : params;
+    const updateType =
+      typeof params?.update?.sessionUpdate === 'string'
         ? params.update.sessionUpdate
         : typeof params?.sessionUpdate === 'string'
           ? params.sessionUpdate
           : typeof update?.sessionUpdate === 'string'
             ? update.sessionUpdate
             : '';
-      const text = textFromChunk(params);
-      if (updateType === 'usage_update') {
-        const u = usageFromPromptResult(update) ?? usageFromPromptResult(params);
-        if (u) outcome.usage = u;
-      } else if (updateType === 'agent_thought_chunk' || updateType === 'agent_thought') {
-        outcome.reasoning += text;
-        if (text) args.onReasoning?.(text);
-      } else if (
-        updateType === 'agent_message_chunk' ||
-        updateType === 'agent_message' ||
-        updateType === 'agent_message_text'
-      ) {
-        outcome.content += text;
-        if (text) args.onContent?.(text);
-      } else if (updateType === 'tool_call' || updateType === 'tool_call_update') {
-        // Tool progress from agy built-ins is deliberately not surfaced: only
-        // client tools (via the MCP bridge) may produce tool_calls deltas.
+    if (updateType === 'usage_update') {
+      const raw = extractRawUsage(update) ?? extractRawUsage(params);
+      if (raw) {
+        turn.latestUsage = raw;
+        turn.hasUsage = true;
       }
-    };
+      return;
+    }
+    const text = textFromChunk(params);
+    if (
+      updateType === 'agent_thought_chunk' ||
+      updateType === 'agent_thought'
+    ) {
+      if (!text) return;
+      if (turn.segment) {
+        const seg = turn.segment;
+        seg.reasoning += text;
+        try {
+          seg.onReasoning?.(text);
+        } catch {
+          // Stream failure must not break the ACP reader loop.
+        }
+      } else {
+        turn.bufferedReasoning += text;
+      }
+    } else if (
+      updateType === 'agent_message_chunk' ||
+      updateType === 'agent_message' ||
+      updateType === 'agent_message_text'
+    ) {
+      if (!text) return;
+      if (turn.segment) {
+        const seg = turn.segment;
+        seg.content += text;
+        try {
+          seg.onContent?.(text);
+        } catch {
+          // Stream failure must not break the ACP reader loop.
+        }
+      } else {
+        turn.bufferedContent += text;
+      }
+    }
+  };
 
+  const cleanupDetachedTurn = (entry: PoolEntry, key: string, turn: ActiveTurn): void => {
+    if (turn.suspendTimer) {
+      clearTimeout(turn.suspendTimer);
+      turn.suspendTimer = null;
+    }
+    if (entry.ephemeral && !turn.aborting) {
+      void disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+    }
+  };
+
+  const settlePrompt = (
+    entry: PoolEntry,
+    key: string,
+    turn: ActiveTurn,
+    result: any
+  ): void => {
+    if (turn.promptSettled) return;
+    const raw = extractRawUsage(result);
+    if (raw) {
+      turn.latestUsage = raw;
+      turn.hasUsage = true;
+    }
+    turn.promptResult = result;
+    turn.promptSettled = true;
+    if (turn.suspendTimer) {
+      clearTimeout(turn.suspendTimer);
+      turn.suspendTimer = null;
+    }
+    turn.resolveSettle();
+    const seg = turn.segment;
+    if (entry.activeTurn === turn) {
+      if (seg) seg.finalize({ promptSettled: true });
+      else cleanupDetachedTurn(entry, key, turn);
+      entry.activeTurn = null;
+    } else if (seg) {
+      seg.finalize({ promptSettled: true });
+    }
+    for (const id of turn.emittedCallIds) {
+      pendingToolCallToSession.delete(id);
+    }
+    if (turn.awaitingCallIds.size > 0) {
+      try {
+        entry.bridge.rejectAllPendingToolCalls('ACP turn ended');
+      } catch {
+        // Bridge already closed.
+      }
+      if (entry.ephemeral && !seg && !turn.aborting) {
+        void disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+      }
+    }
+  };
+
+  const rejectPrompt = (
+    entry: PoolEntry,
+    key: string,
+    turn: ActiveTurn,
+    error: unknown
+  ): void => {
+    if (turn.promptSettled) return;
+    if (turn.abortController.signal.aborted) {
+      turn.cancelled = true;
+    } else {
+      turn.promptError = error instanceof Error ? error : new Error(String(error));
+    }
+    turn.promptSettled = true;
+    if (turn.suspendTimer) {
+      clearTimeout(turn.suspendTimer);
+      turn.suspendTimer = null;
+    }
+    turn.resolveSettle();
+    const seg = turn.segment;
+    if (entry.activeTurn === turn) {
+      if (seg) seg.finalize({ promptSettled: true });
+      else cleanupDetachedTurn(entry, key, turn);
+      entry.activeTurn = null;
+    } else if (seg) {
+      seg.finalize({ promptSettled: true });
+    }
+    for (const id of turn.emittedCallIds) {
+      pendingToolCallToSession.delete(id);
+    }
+    if (turn.awaitingCallIds.size > 0) {
+      try {
+        entry.bridge.rejectAllPendingToolCalls('ACP turn ended');
+      } catch {
+        // Bridge already closed.
+      }
+      if (entry.ephemeral && !seg && !turn.aborting) {
+        void disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+      }
+    }
+  };
+
+  const launchTurnPrompt = (
+    entry: PoolEntry,
+    key: string,
+    turn: ActiveTurn,
+    promptText: string,
+    tools: OpenAIToolDef[] | undefined
+  ): void => {
+    entry.activeTurn = turn;
+    entry.turnHandler = (params: any) => handleSessionUpdate(entry, turn, params);
+    entry.bridge.beginTurn(
+      (tc) => handleBridgeToolCall(entry, key, turn, tc),
+      { suspend: Boolean(tools && tools.length > 0) }
+    );
     const promptPromise = entry.client.request(
       'session/prompt',
       {
         ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-        prompt: [{ type: 'text', text: args.promptText }]
+        prompt: [{ type: 'text', text: promptText }]
       },
-      { signal: args.signal, timeoutMs: 0 }
+      { signal: turn.abortController.signal, timeoutMs: 30 * 60 * 1000 }
     );
-    promptPromise.then(
-      (result: any) => {
-        const u = usageFromPromptResult(result);
-        if (u) outcome.usage = u;
-        finish();
-      },
-      (error: unknown) => {
-        if (args.signal.aborted) outcome.cancelled = true;
-        else if (!sawToolCall) {
-          outcome.error = error instanceof Error ? error : new Error(String(error));
+    turn.promptPromise = promptPromise;
+    promptPromise
+      .then(
+        (result: any) => {
+          settlePrompt(entry, key, turn, result);
+        },
+        (error: unknown) => {
+          rejectPrompt(entry, key, turn, error);
         }
-        finish();
-      }
-    );
-    const onAbort = (): void => {
-      outcome.cancelled = true;
-      try {
-        entry.client.notify(
-          'session/cancel',
-          entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
-        );
-      } catch {
-        // Process died while aborting; nothing left to cancel.
-      }
-      finish();
-    };
-    args.signal.addEventListener('abort', onAbort, { once: true });
-
-    try {
-      await done;
-    } finally {
-      args.signal.removeEventListener('abort', onAbort);
-      if (entry.turnHandler) entry.turnHandler = null;
-      if (sawToolCall) {
-        // Let the cancelled prompt settle so its updates cannot leak into the
-        // next turn on this entry.
-        await Promise.race([
-          promptPromise.catch(() => undefined),
-          new Promise<void>((r) => {
-            const t = setTimeout(r, 3000);
-            t.unref();
-          })
-        ]);
-      }
-      // Drain any just-captured calls that raced the await above.
-      for (const tc of entry.bridge.takeCapturedToolCalls()) {
-        if (!outcome.toolCalls.some((existing) => existing.id === tc.id)) {
-          outcome.toolCalls.push(normalizeToolCall(tc));
-        }
-      }
-    }
-    return outcome;
+      )
+      .catch(() => {
+        // Handlers above never throw; guarantee no unhandled rejection.
+      });
   };
 
   const jsonError = (status: number, code: string, message: string): Response =>
@@ -811,22 +1682,58 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       return jsonError(400, 'E_ACP_INVALID_JSON', 'Request body is not valid JSON');
     }
     const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
-    const model = typeof body?.model === 'string' && body.model.length > 0 ? body.model : 'antigravity';
+    const model =
+      typeof body?.model === 'string' && body.model.length > 0 ? body.model : 'antigravity';
     const tools: OpenAIToolDef[] | undefined = Array.isArray(body?.tools) ? body.tools : undefined;
     const wantsStream = body?.stream !== false;
     const includeUsage = body?.stream_options?.include_usage === true;
     const isSharing = headerValue(req.headers, 'x-fatiao-sharing') === '1';
     const origin: 'local' | 'sharing' = isSharing ? 'sharing' : 'local';
-    const { key, ephemeral } = extractFatiaoSessionKey(req.headers, body);
+    const requestedEffort = extractRequestedReasoningEffort(body);
+    const extracted = extractFatiaoSessionKey(req.headers, body);
+    let key = extracted.key;
+    let ephemeral = extracted.ephemeral;
+    const trailingForLookup = extractTrailingToolResults(messages);
+
+    let routedEntry: PoolEntry | undefined;
+    if (trailingForLookup) {
+      for (const callId of trailingForLookup.ids) {
+        const targetKey = pendingToolCallToSession.get(callId);
+        if (!targetKey) continue;
+        const candidate = sessions.get(targetKey);
+        if (
+          candidate &&
+          candidate.origin === origin &&
+          !candidate.client.isClosed &&
+          candidate.activeTurn &&
+          !candidate.activeTurn.promptSettled &&
+          candidate.activeTurn.awaitingCallIds.size > 0
+        ) {
+          routedEntry = candidate;
+          key = targetKey;
+          ephemeral = candidate.ephemeral;
+          break;
+        }
+      }
+    }
 
     let entry: PoolEntry;
-    try {
-      entry = await getOrCreateSession(key, origin);
-    } catch (err) {
-      if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
-        return jsonError(503, 'E_ACP_POOL_EXHAUSTED', 'ACP session pool exhausted: all sessions are busy');
+    if (routedEntry) {
+      entry = routedEntry;
+    } else {
+      try {
+        entry = await getOrCreateSession(key, origin, ephemeral);
+      } catch (err) {
+        if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
+          return jsonError(
+            503,
+            'E_ACP_POOL_EXHAUSTED',
+            'ACP session pool exhausted: all sessions are busy'
+          );
+        }
+        throw err;
       }
-      throw err;
+      ephemeral = entry.ephemeral;
     }
 
     // Tail-chained per-session mutex: chain onto the previous turn, then mark
@@ -841,40 +1748,386 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const run = async (): Promise<Response> => {
       entry.busy = true;
       entry.lastUsed = Date.now();
-      const turnAbort = new AbortController();
-      const onCtxAbort = (): void => turnAbort.abort(ctx.signal.reason);
-      if (ctx.signal.aborted) turnAbort.abort(ctx.signal.reason);
-      ctx.signal.addEventListener('abort', onCtxAbort, { once: true });
-
-      // Idempotent cleanup: exactly one of the many exit paths (fast-path,
-      // non-streaming, live streaming completion, pre-first-chunk error,
-      // consumer cancel) actually releases the per-session mutex and disposes
-      // an ephemeral entry. Never run before the turn has actually unwound.
       let cleaned = false;
-      const cleanup = async (): Promise<void> => {
+      const onCtxAbort = (): void => {
+        if (!cleaned && entry.activeTurn && entry.activeTurn.segment) {
+          void abortActiveTurn(entry, 'Request aborted by client');
+        }
+      };
+      if (ctx.signal.aborted) onCtxAbort();
+      else ctx.signal.addEventListener('abort', onCtxAbort, { once: true });
+
+      // Idempotent cleanup: exactly one exit path releases the per-session
+      // mutex and disposes an ephemeral entry. Never run before the turn has
+      // actually unwound.
+      const cleanup = async (cleanupOpts?: { keepSuspended?: boolean }): Promise<void> => {
         if (cleaned) return;
         cleaned = true;
         ctx.signal.removeEventListener('abort', onCtxAbort);
         entry.busy = false;
         entry.lastUsed = Date.now();
         releaseTurn?.();
-        if (ephemeral) {
-          await disposeEntry(key, entry);
+        if (entry.ephemeral && !cleanupOpts?.keepSuspended) {
+          await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
         }
       };
 
       const completionId = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
 
-      // Streams a single turn in real time. Resolves as soon as the first
-      // text/reasoning delta is committed, or when the turn settles before any
-      // delta arrived (tool-call-only / empty / error). Pre-first-chunk errors
-      // surface as a real HTTP JSON error response so upstream failover still
-      // works; post-commit errors close the stream without faking `[DONE]`.
-      const streamTurn = (promptText: string, digests: string[]): Promise<Response> => {
+      const digests = messages.map(digestMessage);
+      const { systemText, restMessages } = splitLeadingSystemMessages(messages);
+      const systemDigest = sha256Hex(systemText);
+      const toolsDigest = digestTools(tools);
+      const systemChanged = entry.currentSystemDigest !== systemDigest;
+      const toolsChanged = entry.currentToolsDigest !== toolsDigest;
+      const modelChanged = entry.currentModel !== model;
+      const effortChanged = entry.currentEffort !== requestedEffort;
+      const prefixMatches = isPrefix(entry.sentMessageDigests, digests);
+
+      type DriverResult = {
+        outcome: TurnOutcome;
+        banner?: AcpBannerError | null;
+        emptyError?: boolean;
+        isResumedToolSegment: boolean;
+      };
+
+      const driver = async (handlers?: {
+        onReasoning?: (text: string) => void;
+        onContent?: (text: string) => void;
+      }): Promise<DriverResult> => {
+        const aggregate: TurnOutcome = {
+          reasoning: '',
+          content: '',
+          toolCalls: [],
+          usage: null,
+          usageRaw: null,
+          cancelled: false
+        };
+        let usageRawSum: AcpRawUsage | null = null;
+        let firstResumed = false;
+        let continuationAttempted = false;
+
+        const appendSegment = (seg: TurnSegment): void => {
+          aggregate.reasoning += seg.reasoning;
+          aggregate.content += seg.content;
+          for (const tc of seg.toolCalls) {
+            if (!aggregate.toolCalls.some((existing) => existing.id === tc.id)) {
+              aggregate.toolCalls.push(tc);
+            }
+          }
+          if (seg.error && !seg.cancelled) aggregate.error = seg.error;
+          if (seg.cancelled) aggregate.cancelled = true;
+          if (seg.usageRaw) {
+            usageRawSum = usageRawSum
+              ? addRawUsage(usageRawSum, seg.usageRaw)
+              : { ...seg.usageRaw };
+          }
+        };
+
+        const startFreshSegment = (promptText: string): TurnSegment => {
+          const turn = makeActiveTurn();
+          const seg = makeSegment(entry, key, turn, handlers);
+          attachSegment(turn, seg);
+          launchTurnPrompt(entry, key, turn, promptText, tools);
+          return seg;
+        };
+
+        let firstSegment: TurnSegment | null = null;
+        let forceReopen = false;
+
+        if (entry.activeTurn) {
+          const active = entry.activeTurn;
+          const trailingTools = trailingForLookup;
+          const canResume =
+            !active.promptSettled &&
+            !entry.client.isClosed &&
+            trailingTools !== null &&
+            active.awaitingCallIds.size > 0 &&
+            [...active.awaitingCallIds].every((id) => trailingTools.resultsById.has(id)) &&
+            prefixMatches &&
+            !toolsChanged &&
+            !modelChanged &&
+            !systemChanged &&
+            !effortChanged;
+          if (canResume && trailingTools) {
+            firstResumed = true;
+            if (active.suspendTimer) {
+              clearTimeout(active.suspendTimer);
+              active.suspendTimer = null;
+            }
+            const answeredIds: string[] = [];
+            for (const id of [...active.awaitingCallIds]) {
+              if (!trailingTools.resultsById.has(id)) continue;
+              answeredIds.push(id);
+              active.awaitingCallIds.delete(id);
+              pendingToolCallToSession.delete(id);
+            }
+            active.deniedBuiltIn = false;
+            const seg = makeSegment(entry, key, active, handlers);
+            attachSegment(active, seg);
+            for (const id of answeredIds) {
+              const res = trailingTools.resultsById.get(id)!;
+              entry.bridge.resolveToolCall(id, {
+                content: [{ type: 'text', text: res.content }],
+                ...(res.isError ? { isError: true } : {})
+              });
+            }
+            firstSegment = seg;
+          } else {
+            await abortActiveTurn(entry, 'Tool turn superseded by diverged client request');
+            forceReopen = true;
+          }
+        }
+
+        if (!firstSegment) {
+          const canWarm =
+            !forceReopen &&
+            !entry.activeTurn &&
+            Boolean(entry.acpSessionId) &&
+            prefixMatches &&
+            !toolsChanged &&
+            !modelChanged &&
+            !systemChanged &&
+            !effortChanged;
+          if (canWarm) {
+            entry.bridge.setTools(tools ?? []);
+            entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+            let newMessages = messages.slice(entry.sentMessageDigests.length);
+            if (
+              newMessages.length >= 2 &&
+              newMessages[0]?.role === 'assistant' &&
+              !(
+                Array.isArray(newMessages[0]?.tool_calls) &&
+                newMessages[0].tool_calls.length > 0
+              )
+            ) {
+              newMessages = newMessages.slice(1);
+            }
+            const promptText =
+              newMessages.length > 0 ? buildPromptText(newMessages) : '';
+            if (newMessages.length === 0 || promptText.trim().length === 0) {
+              return {
+                outcome: {
+                  reasoning: '',
+                  content: '',
+                  toolCalls: [],
+                  usage: null,
+                  usageRaw: null,
+                  cancelled: false
+                },
+                isResumedToolSegment: false
+              };
+            }
+            firstSegment = startFreshSegment(promptText);
+          } else {
+            entry.bridge.setTools(tools ?? []);
+            entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+            await openAcpSession(key, entry, {
+              model,
+              effort: requestedEffort,
+              tools,
+              systemText,
+              signal: ctx.signal
+            });
+            entry.currentToolsDigest = toolsDigest;
+            entry.currentSystemDigest = systemDigest;
+            const historyText =
+              entry.supportsSystemPromptAppend && systemText.length > 0
+                ? buildPromptText(restMessages)
+                : buildPromptText(messages);
+            const hasToolHistory = messages.some(
+              (m) =>
+                m?.role === 'tool' ||
+                (m?.role === 'assistant' &&
+                  Array.isArray(m?.tool_calls) &&
+                  m.tool_calls.length > 0)
+            );
+            const instructions: string[] = [];
+            if (tools && tools.length > 0 && !entry.supportsSystemPromptAppend) {
+              instructions.push(TOOL_USAGE_INSTRUCTION);
+            }
+            if (hasToolHistory) instructions.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
+            const promptText =
+              instructions.length > 0
+                ? `${instructions.join('\n\n')}\n\n${historyText}`
+                : historyText;
+            firstSegment = startFreshSegment(promptText);
+          }
+        }
+
+        let seg: TurnSegment = firstSegment;
+        while (true) {
+          seg = await seg.done;
+          appendSegment(seg);
+          if (aggregate.error) {
+            break;
+          }
+          if (seg.toolCalls.length > 0) {
+            // Suspended tool batch (or turn ended with tool calls).
+            break;
+          }
+          if (!seg.promptSettled) {
+            break;
+          }
+          const banner = detectAgyWarningBanner(aggregate.content);
+          if (banner) {
+            await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+            return {
+              outcome: aggregate,
+              banner,
+              isResumedToolSegment: firstResumed
+            };
+          }
+          const emptyCondition =
+            aggregate.content.trim().length === 0 &&
+            aggregate.toolCalls.length === 0 &&
+            !aggregate.cancelled &&
+            !aggregate.error &&
+            !entry.client.isClosed &&
+            Boolean(entry.acpSessionId);
+          if (emptyCondition) {
+            if (!continuationAttempted) {
+              continuationAttempted = true;
+              const continuationPrompt = seg.deniedBuiltIn
+                ? ACP_TOOL_OFF_PROMPT
+                : ACP_EMPTY_REPLY_PROMPT;
+              seg = startFreshSegment(continuationPrompt);
+              continue;
+            }
+            return {
+              outcome: aggregate,
+              emptyError: true,
+              isResumedToolSegment: firstResumed
+            };
+          }
+          break;
+        }
+
+        aggregate.usageRaw = usageRawSum;
+        aggregate.usage = usageRawSum ? formatRawUsage(usageRawSum) : null;
+        return {
+          outcome: aggregate,
+          isResumedToolSegment: firstResumed
+        };
+      };
+
+      const respond = (
+        outcome: TurnOutcome,
+        respModel: string,
+        stream: boolean,
+        withUsage: boolean
+      ): Response => {
+        if (stream) {
+          const encoder = new TextEncoder();
+          let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+          const send = (chunk: string): void => {
+            try {
+              streamController?.enqueue(encoder.encode(chunk));
+            } catch {
+              // Consumer gone; the turn outcome has already been collected.
+            }
+          };
+          const sseChunk = (delta: Record<string, unknown>, finishReason: string | null): void => {
+            send(
+              `data: ${JSON.stringify({
+                id: completionId,
+                object: 'chat.completion.chunk',
+                created,
+                model: respModel,
+                choices: [{ index: 0, delta, finish_reason: finishReason }]
+              })}\n\n`
+            );
+          };
+          const readable = new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+              if (outcome.reasoning) sseChunk({ reasoning_content: outcome.reasoning }, null);
+              if (outcome.content) sseChunk({ content: outcome.content }, null);
+              if (outcome.toolCalls.length > 0) {
+                sseChunk(
+                  {
+                    tool_calls: outcome.toolCalls.map((tc, index) => ({
+                      index,
+                      id: tc.id,
+                      type: 'function',
+                      function: { name: tc.name, arguments: tc.argumentsJson }
+                    }))
+                  },
+                  'tool_calls'
+                );
+              } else {
+                sseChunk({}, 'stop');
+              }
+              if (withUsage && outcome.usage) {
+                send(
+                  `data: ${JSON.stringify({
+                    id: completionId,
+                    object: 'chat.completion.chunk',
+                    created,
+                    model: respModel,
+                    choices: [],
+                    usage: outcome.usage
+                  })}\n\n`
+                );
+              }
+              send('data: [DONE]\n\n');
+              try {
+                controller.close();
+              } catch {
+                // Already closed by the consumer.
+              }
+            }
+          });
+          return new Response(readable, {
+            headers: {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache',
+              connection: 'keep-alive'
+            }
+          });
+        }
+
+        const message: Record<string, unknown> = {
+          role: 'assistant',
+          content: outcome.content
+        };
+        if (outcome.reasoning) message.reasoning_content = outcome.reasoning;
+        if (outcome.toolCalls.length > 0) {
+          message.tool_calls = outcome.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc.argumentsJson }
+          }));
+        }
+        return new Response(
+          JSON.stringify({
+            id: completionId,
+            object: 'chat.completion',
+            created,
+            model: respModel,
+            choices: [
+              {
+                index: 0,
+                message,
+                finish_reason: outcome.toolCalls.length > 0 ? 'tool_calls' : 'stop'
+              }
+            ],
+            usage: outcome.usage ?? {
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              total_tokens: 0
+            }
+          }),
+          { headers: { 'content-type': 'application/json' } }
+        );
+      };
+
+      const streamTurn = (): Promise<Response> => {
         const encoder = new TextEncoder();
         let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
         let resolved = false;
+        let streamFinished = false;
         let resolveResponse!: (response: Response) => void;
         const responsePromise = new Promise<Response>((resolve) => {
           resolveResponse = resolve;
@@ -884,12 +2137,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             streamController = controller;
           },
           cancel() {
-            // Consumer hung up: cancel the isolated ACP turn immediately so
-            // the mutex/ephemeral entry unwind via the normal completion path.
-            try {
-              turnAbort.abort(new Error('Stream cancelled by consumer'));
-            } catch {
-              // Already aborted; the turn is unwinding.
+            if (!streamFinished && entry.activeTurn && entry.activeTurn.segment) {
+              void abortActiveTurn(entry, 'Stream cancelled by consumer');
             }
           }
         });
@@ -924,6 +2173,26 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             })
           );
         };
+        const closeUnfinished = (): void => {
+          try {
+            streamController?.close();
+          } catch {
+            // Already closed/cancelled by the consumer.
+          }
+        };
+
+        let pendingContentPrefix = '';
+        let contentReleased = false;
+        const flushPendingContent = (): void => {
+          if (contentReleased) return;
+          contentReleased = true;
+          if (pendingContentPrefix) {
+            const text = pendingContentPrefix;
+            pendingContentPrefix = '';
+            sseChunk({ content: text }, null);
+            commit();
+          }
+        };
         const onReasoning = (text: string): void => {
           if (!text) return;
           sseChunk({ reasoning_content: text }, null);
@@ -931,31 +2200,76 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         };
         const onContent = (text: string): void => {
           if (!text) return;
-          sseChunk({ content: text }, null);
-          commit();
+          if (contentReleased) {
+            sseChunk({ content: text }, null);
+            commit();
+            return;
+          }
+          pendingContentPrefix += text;
+          if (mightBeLeadingWarningBanner(pendingContentPrefix)) return;
+          flushPendingContent();
         };
 
-        void runTurn(entry, { promptText, signal: turnAbort.signal, onReasoning, onContent })
-          .then(async (outcome) => {
+        void driver({ onReasoning, onContent })
+          .then(async (result) => {
+            const outcome = result.outcome;
             if (outcome.error) {
+              streamFinished = true;
               await cleanup();
               if (!resolved) {
                 resolved = true;
                 resolveResponse(promptErrorResponse(outcome.error));
                 return;
               }
-              // Mid-stream error: close without a fake finish_reason/[DONE] so
-              // the caller and relayProtocol detect an incomplete stream.
-              try {
-                streamController?.close();
-              } catch {
-                // Already closed/cancelled by the consumer.
-              }
+              closeUnfinished();
               return;
+            }
+            if (result.banner) {
+              streamFinished = true;
+              await cleanup();
+              if (!resolved) {
+                resolved = true;
+                resolveResponse(
+                  jsonError(
+                    result.banner.status,
+                    result.banner.code,
+                    result.banner.message
+                  )
+                );
+                return;
+              }
+              closeUnfinished();
+              return;
+            }
+            if (result.emptyError) {
+              streamFinished = true;
+              await cleanup();
+              if (!resolved) {
+                resolved = true;
+                resolveResponse(
+                  jsonError(
+                    502,
+                    'E_ACP_UPSTREAM_ERROR',
+                    'Empty response from Antigravity after continuation'
+                  )
+                );
+                return;
+              }
+              closeUnfinished();
+              return;
+            }
+            if (!contentReleased && pendingContentPrefix) {
+              flushPendingContent();
             }
             if (!outcome.cancelled) entry.sentMessageDigests = digests;
             if (isSharing) {
-              outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+              outcome.usage = normalizeSharingUsage({
+                messages,
+                tools,
+                body,
+                outcome,
+                isResumedToolSegment: result.isResumedToolSegment
+              });
             }
             if (outcome.toolCalls.length > 0) {
               sseChunk(
@@ -984,10 +2298,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 })}\n\n`
               );
             }
+            streamFinished = true;
             send('data: [DONE]\n\n');
-            // Cleanup BEFORE closing so an ephemeral entry is fully removed and
-            // disposed by the time the consumer reaches EOF.
-            await cleanup();
+            const keepSuspended = Boolean(
+              entry.ephemeral &&
+                outcome.toolCalls.length > 0 &&
+                entry.activeTurn &&
+                entry.activeTurn.awaitingCallIds.size > 0
+            );
+            await cleanup({ keepSuspended });
             try {
               streamController?.close();
             } catch {
@@ -996,6 +2315,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             commit();
           })
           .catch(async (err: unknown) => {
+            streamFinished = true;
             await cleanup().catch(() => {});
             if (!resolved) {
               resolved = true;
@@ -1004,196 +2324,63 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               );
               return;
             }
-            try {
-              streamController?.close();
-            } catch {
-              // Already closed/cancelled by the consumer.
-            }
+            closeUnfinished();
           });
 
         return responsePromise;
       };
 
-      const runPrompt = async (promptText: string, digests: string[]): Promise<Response> => {
-        if (!wantsStream) {
-          const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
+      const runNonStream = async (): Promise<Response> => {
+        try {
+          const result = await driver();
+          const outcome = result.outcome;
           if (outcome.error) {
             await cleanup();
             return promptErrorResponse(outcome.error);
           }
+          if (result.banner) {
+            await cleanup();
+            return jsonError(result.banner.status, result.banner.code, result.banner.message);
+          }
+          if (result.emptyError) {
+            await cleanup();
+            return jsonError(
+              502,
+              'E_ACP_UPSTREAM_ERROR',
+              'Empty response from Antigravity after continuation'
+            );
+          }
           if (!outcome.cancelled) entry.sentMessageDigests = digests;
           if (isSharing) {
-            outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+            outcome.usage = normalizeSharingUsage({
+              messages,
+              tools,
+              body,
+              outcome,
+              isResumedToolSegment: result.isResumedToolSegment
+            });
           }
           const response = respond(outcome, model, false, includeUsage);
-          await cleanup();
+          const keepSuspended = Boolean(
+            entry.ephemeral &&
+              outcome.toolCalls.length > 0 &&
+              entry.activeTurn &&
+              entry.activeTurn.awaitingCallIds.size > 0
+          );
+          await cleanup({ keepSuspended });
           return response;
+        } catch (err) {
+          await cleanup().catch(() => {});
+          return promptErrorResponse(err instanceof Error ? err : new Error(String(err)));
         }
-        return streamTurn(promptText, digests);
       };
 
       try {
-        const digests = messages.map(digestMessage);
-        const toolsDigest = digestTools(tools);
-        const toolsChanged = entry.currentToolsDigest !== toolsDigest;
-        const modelChanged = entry.currentModel !== model;
-        const prefixMatches = isPrefix(entry.sentMessageDigests, digests);
-
-        if (!prefixMatches || toolsChanged || modelChanged) {
-          // agy >= 1.6.1 queries MCP tools/list synchronously during
-          // session/new; tools must be registered on the bridge BEFORE the
-          // session is opened or the agent caches an empty tool list.
-          entry.bridge.setTools(tools ?? []);
-          await openAcpSession(entry, { model, tools, signal: turnAbort.signal });
-          entry.currentToolsDigest = toolsDigest;
-          const historyText = buildPromptText(messages);
-          const hasToolHistory = messages.some(
-            (m) =>
-              m?.role === 'tool' ||
-              (m?.role === 'assistant' && Array.isArray(m?.tool_calls) && m.tool_calls.length > 0)
-          );
-          const instructions: string[] = [];
-          if (tools && tools.length > 0) instructions.push(TOOL_USAGE_INSTRUCTION);
-          if (hasToolHistory) instructions.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
-          const promptText =
-            instructions.length > 0
-              ? `${instructions.join('\n\n')}\n\n${historyText}`
-              : historyText;
-          return await runPrompt(promptText, digests);
-        }
-
-        entry.bridge.setTools(tools ?? []);
-        const newMessages = messages.slice(entry.sentMessageDigests.length);
-        const promptText =
-          newMessages.length > 0 ? buildPromptText(newMessages) : '';
-        if (newMessages.length === 0 || promptText.trim().length === 0) {
-          const response = respond(
-            { reasoning: '', content: '', toolCalls: [], usage: null, cancelled: false },
-            model,
-            wantsStream,
-            includeUsage
-          );
-          await cleanup();
-          return response;
-        }
-        return await runPrompt(promptText, digests);
+        return wantsStream ? streamTurn() : await runNonStream();
       } catch (err) {
         await cleanup().catch(() => {});
-        throw err;
+        return promptErrorResponse(err instanceof Error ? err : new Error(String(err)));
       }
-    };
-
-    const respond = (
-      outcome: TurnOutcome,
-      respModel: string,
-      stream: boolean,
-      withUsage: boolean
-    ): Response => {
-      const completionId = `chatcmpl-${randomUUID()}`;
-      const created = Math.floor(Date.now() / 1000);
-      if (stream) {
-        const encoder = new TextEncoder();
-        let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
-        const send = (chunk: string): void => {
-          try {
-            streamController?.enqueue(encoder.encode(chunk));
-          } catch {
-            // Consumer gone; the turn outcome has already been collected.
-          }
-        };
-        const sseChunk = (delta: Record<string, unknown>, finishReason: string | null): void => {
-          send(
-            `data: ${JSON.stringify({
-              id: completionId,
-              object: 'chat.completion.chunk',
-              created,
-              model: respModel,
-              choices: [{ index: 0, delta, finish_reason: finishReason }]
-            })}\n\n`
-          );
-        };
-        const readable = new ReadableStream<Uint8Array>({
-          start(controller) {
-            streamController = controller;
-            if (outcome.reasoning) sseChunk({ reasoning_content: outcome.reasoning }, null);
-            if (outcome.content) sseChunk({ content: outcome.content }, null);
-            if (outcome.toolCalls.length > 0) {
-              sseChunk(
-                {
-                  tool_calls: outcome.toolCalls.map((tc, index) => ({
-                    index,
-                    id: tc.id,
-                    type: 'function',
-                    function: { name: tc.name, arguments: tc.argumentsJson }
-                  }))
-                },
-                'tool_calls'
-              );
-            } else {
-              sseChunk({}, 'stop');
-            }
-            if (withUsage && outcome.usage) {
-              send(
-                `data: ${JSON.stringify({
-                  id: completionId,
-                  object: 'chat.completion.chunk',
-                  created,
-                  model: respModel,
-                  choices: [],
-                  usage: outcome.usage
-                })}\n\n`
-              );
-            }
-            send('data: [DONE]\n\n');
-            try {
-              controller.close();
-            } catch {
-              // Already closed by the consumer.
-            }
-          }
-        });
-        return new Response(readable, {
-          headers: {
-            'content-type': 'text/event-stream; charset=utf-8',
-            'cache-control': 'no-cache',
-            connection: 'keep-alive'
-          }
-        });
-      }
-
-      const message: Record<string, unknown> = {
-        role: 'assistant',
-        content: outcome.content
-      };
-      if (outcome.reasoning) message.reasoning_content = outcome.reasoning;
-      if (outcome.toolCalls.length > 0) {
-        message.tool_calls = outcome.toolCalls.map((tc) => ({
-          id: tc.id,
-          type: 'function',
-          function: { name: tc.name, arguments: tc.argumentsJson }
-        }));
-      }
-      return new Response(
-        JSON.stringify({
-          id: completionId,
-          object: 'chat.completion',
-          created,
-          model: respModel,
-          choices: [
-            {
-              index: 0,
-              message,
-              finish_reason: outcome.toolCalls.length > 0 ? 'tool_calls' : 'stop'
-            }
-          ],
-          usage: outcome.usage ?? {
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0
-          }
-        }),
-        { headers: { 'content-type': 'application/json' } }
-      );
     };
 
     await previousTail;

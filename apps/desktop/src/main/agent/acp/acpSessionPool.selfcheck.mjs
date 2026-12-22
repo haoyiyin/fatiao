@@ -17,7 +17,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,11 +94,36 @@ async function httpPostJson(url, bearer, body) {
   });
 }
 
+function usageUpdate(fields) {
+  send({
+    jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId: currentSessionId || 'fake-session', update: { sessionUpdate: 'usage_update', ...fields } }
+  });
+}
+function toolTextFromResponse(res) {
+  const content = res && res.result && Array.isArray(res.result.content) ? res.result.content : [];
+  const text = content.map((c) => (c && typeof c.text === 'string' ? c.text : '')).join('');
+  const isError = Boolean(res && res.result && res.result.isError);
+  const error = res && res.error ? String(res.error.message || '') : '';
+  return { text, isError, error };
+}
+function mcpServerInfo() {
+  const server = mcpServers[0];
+  if (!server) return null;
+  const bearer = server.headers && server.headers.Authorization
+    ? server.headers.Authorization.replace(/^Bearer /, '')
+    : '';
+  return { url: server.url, bearer };
+}
+
 let mcpServers = [];
 let cancelled = false;
 let promptSeq = 0;
 let sessionSeq = 0;
 let currentSessionId = '';
+let configOptions = null;
+let pendingThinkingOnly = false;
+let doubleEmpty = false;
 const pendingPermissions = new Map();
 
 process.stdin.setEncoding('utf8');
@@ -159,19 +184,32 @@ function requireSessionId(id, method, params) {
 async function handleRpc(msg) {
   const { id, method, params } = msg;
   switch (method) {
+    case 'initialize':
+      if (process.env.AGY_SYSTEM_PROMPT_APPEND === '1') {
+        respond(id, {
+          protocolVersion: 1,
+          agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } }
+        });
+      } else {
+        rpcError(id, -32601, 'Method not found: initialize');
+      }
+      return;
     case 'session/close':
       if (!requireSessionId(id, method, params)) return;
       cancelled = false;
       promptSeq = 0;
       mcpServers = [];
       currentSessionId = '';
+      configOptions = null;
+      pendingThinkingOnly = false;
+      doubleEmpty = false;
       respond(id, {});
       return;
     case 'session/new': {
       mcpServers = Array.isArray(params && params.mcpServers) ? params.mcpServers : [];
       sessionSeq += 1;
       currentSessionId = 'acp-sess-' + sessionSeq;
-      log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId);
+      log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId + ' params=' + JSON.stringify(params));
       // Real agy >= 1.6.1 discovers client MCP tools by querying tools/list
       // during session/new, before the session/new response is sent.
       if (mcpServers.length > 0 && process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
@@ -184,7 +222,38 @@ async function handleRpc(msg) {
         });
         log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(discoveryRes));
       }
+      if (process.env.AGY_DEGRADED_CATALOG === '1') {
+        respond(id, { sessionId: currentSessionId, configOptions: [], models: { availableModels: [] } });
+        return;
+      }
+      if (process.env.AGY_CONFIG_OPTIONS === '1') {
+        configOptions = [
+          {
+            id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-pro',
+            options: [{ value: 'gemini-4-pro' }, { value: 'gemini-4-neon' }]
+          },
+          {
+            id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'medium',
+            options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }]
+          }
+        ];
+        respond(id, { sessionId: currentSessionId, configOptions });
+        return;
+      }
       respond(id, { sessionId: currentSessionId });
+      return;
+    }
+    case 'session/set_config_option': {
+      if (!requireSessionId(id, method, params)) return;
+      const configId = String(params && params.configId !== undefined ? params.configId : '');
+      const value = String(params && params.value !== undefined ? params.value : '');
+      const option = Array.isArray(configOptions)
+        ? configOptions.find((o) => o.id === configId || o.category === configId)
+        : null;
+      const category = option && option.category ? option.category : configId;
+      log('SET_CONFIG_OPTION configId=' + configId + ' category=' + category + ' value=' + value);
+      if (option) option.currentValue = value;
+      respond(id, { configOptions: Array.isArray(configOptions) ? configOptions : [] });
       return;
     }
     case 'session/set_model': {
@@ -196,6 +265,11 @@ async function handleRpc(msg) {
         return;
       }
       log('SET_MODEL sessionId=' + params.sessionId + ' modelId=' + modelId);
+      if (process.env.AGY_SET_MODEL_ERROR === '1') {
+        log('SET_MODEL_ERROR modelId=' + modelId);
+        rpcError(id, -32000, 'model backend exploded');
+        return;
+      }
       respond(id, {});
       return;
     }
@@ -226,6 +300,119 @@ async function respondTurn(id, promptText, seq) {
   const tag = tokenMatch ? tokenMatch[1] : 'X';
   const pidTag = 'pid' + process.pid;
   const replyFor = (n) => 'reply-' + tag + '-' + n + '-' + pidTag + '-seq' + seq;
+
+  if (promptText.includes('Your last reply was empty')) {
+    if (doubleEmpty) {
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    if (pendingThinkingOnly) {
+      pendingThinkingOnly = false;
+      update('agent_message_chunk', 'recovered-from-thinking-only');
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    update('agent_message_chunk', 'recovered-empty');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('THINKING_ONLY_MARK')) {
+    const builtinOutcome = await askPermission('builtin-thinking', {
+      title: 'run_command', name: 'run_command', kind: 'execute'
+    });
+    log('BUILTIN_OUTCOME marker=thinking ' + JSON.stringify(builtinOutcome));
+    pendingThinkingOnly = true;
+    update('agent_thought_chunk', 'thinking-only without content');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('DOUBLE_EMPTY_MARK')) {
+    doubleEmpty = true;
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('BANNER_EXECUTOR_MARK')) {
+    update('agent_message_chunk', '⚠ failed to construct executor: plan model not specified');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('BANNER_QUOTA_MARK')) {
+    update('agent_message_chunk', '⚠ Individual quota reached. Resets in 1h.');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('BANNER_QUOTE_MARK')) {
+    update('agent_message_chunk', '⚠ This is a quoted symbol, not a banner.\nHere is normal prose.');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('SEQ_MULTI_MARK')) {
+    const mcp = mcpServerInfo();
+    if (!mcp) { log('SEQ_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
+    usageUpdate({ inputTokens: 12285, cachedReadTokens: 0, outputTokens: 129 });
+    const alphaRes = await httpPostJson(mcp.url, mcp.bearer, {
+      jsonrpc: '2.0', id: 2101, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
+    });
+    const alphaOut = toolTextFromResponse(alphaRes);
+    log('SEQ_ALPHA_RESULT ' + JSON.stringify(alphaOut));
+    const betaRes = await httpPostJson(mcp.url, mcp.bearer, {
+      jsonrpc: '2.0', id: 2102, method: 'tools/call', params: { name: 'get_beta', arguments: { n: 2 } }
+    });
+    const betaOut = toolTextFromResponse(betaRes);
+    log('SEQ_BETA_RESULT ' + JSON.stringify(betaOut));
+    usageUpdate({ inputTokens: 14699, cachedReadTokens: 10065, outputTokens: 240 });
+    update('agent_message_chunk', 'sum=42');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('PARALLEL_TOOL_MARK')) {
+    const mcp = mcpServerInfo();
+    if (!mcp) { log('PARALLEL_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
+    const [alphaRes, betaRes] = await Promise.all([
+      httpPostJson(mcp.url, mcp.bearer, {
+        jsonrpc: '2.0', id: 2201, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
+      }),
+      httpPostJson(mcp.url, mcp.bearer, {
+        jsonrpc: '2.0', id: 2202, method: 'tools/call', params: { name: 'get_beta', arguments: { n: 2 } }
+      })
+    ]);
+    log('PARALLEL_ALPHA_RESULT ' + JSON.stringify(toolTextFromResponse(alphaRes)));
+    log('PARALLEL_BETA_RESULT ' + JSON.stringify(toolTextFromResponse(betaRes)));
+    update('agent_message_chunk', 'combined=42');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('DIVERGED_TOOL_MARK')) {
+    const mcp = mcpServerInfo();
+    if (mcp) {
+      const res = await httpPostJson(mcp.url, mcp.bearer, {
+        jsonrpc: '2.0', id: 2301, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
+      });
+      log('DIVERGED_TOOL_RESULT ' + JSON.stringify(toolTextFromResponse(res)));
+    }
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
+
+  if (promptText.includes('TIMEOUT_TOOL_MARK')) {
+    const mcp = mcpServerInfo();
+    if (mcp) {
+      const res = await httpPostJson(mcp.url, mcp.bearer, {
+        jsonrpc: '2.0', id: 2401, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
+      });
+      log('TIMEOUT_TOOL_RESULT ' + JSON.stringify(toolTextFromResponse(res)));
+    }
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
 
   if (promptText.includes('Reply HI')) {
     update('agent_thought_chunk', 'thinking ' + pidTag);
@@ -282,12 +469,12 @@ async function respondTurn(id, promptText, seq) {
     log('MCP_UNAUTH ' + JSON.stringify(unauth));
     const callRes = await httpPostJson(url, bearer, {
       jsonrpc: '2.0', id: 2, method: 'tools/call',
-      params: { name: 'fatiao_client_tools__get_weather', arguments: { city: 'Paris' } }
+      params: { name: 'get_weather', arguments: { city: 'Paris' } }
     });
     log('MCP_TOOLS_CALL ' + JSON.stringify(callRes));
-    // Wait briefly for the pool to fire session/cancel, then settle the prompt
-    // anyway (the pool already finished its turn on the captured call).
-    await sleep(120);
+    const toolOut = toolTextFromResponse(callRes);
+    log('MCP_TOOL_RESULT ' + JSON.stringify(toolOut));
+    update('agent_message_chunk', 'Weather result: ' + toolOut.text);
     respond(id, { stopReason: 'end_turn' });
     return;
   }
@@ -500,13 +687,39 @@ async function testEnvAndKey() {
   check('no header -> ephemeral mint', h4.ephemeral === true && h4.key.startsWith('ephemeral:'));
   const h5 = extractFatiaoSessionKey(
     { 'X-Fatiao-Sharing': '1', 'x-fatiao-session-id': 'sess-local' },
-    { prompt_cache_key: 'cache-local' }
+    {}
   );
   check(
-    'sharing header forces fresh ephemeral sharing key',
-    h5.ephemeral === true && h5.key.startsWith('sharing:') && h5.key !== 'sess-local' && h5.key !== 'cache-local',
+    'sharing header without prompt_cache_key forces fresh ephemeral sharing key',
+    h5.ephemeral === true && h5.key.startsWith('sharing:') && !h5.key.startsWith('sharing:cache:') && h5.key !== 'sess-local',
     JSON.stringify(h5)
   );
+  const sharingBody = {
+    prompt_cache_key: 'cache-local',
+    messages: [{ role: 'user', content: 'first user message A' }]
+  };
+  const h5b = extractFatiaoSessionKey(
+    { 'X-Fatiao-Sharing': '1', 'x-fatiao-session-id': 'sess-local' },
+    sharingBody
+  );
+  const h5bSame = extractFatiaoSessionKey(
+    { 'X-Fatiao-Sharing': '1', 'x-fatiao-session-id': 'sess-local' },
+    { prompt_cache_key: 'cache-local', messages: [{ role: 'user', content: 'first user message A' }] }
+  );
+  const h5bDiff = extractFatiaoSessionKey(
+    { 'X-Fatiao-Sharing': '1', 'x-fatiao-session-id': 'sess-local' },
+    { prompt_cache_key: 'cache-local', messages: [{ role: 'user', content: 'first user message B' }] }
+  );
+  check(
+    'sharing header with prompt_cache_key pools via sharing:cache key isolated from local/raw key',
+    h5b.ephemeral === false &&
+      h5b.key.startsWith('sharing:cache:') &&
+      h5b.key !== 'sess-local' &&
+      h5b.key !== 'cache-local',
+    JSON.stringify(h5b)
+  );
+  check('sharing cache key deterministic for same conversation', h5b.key === h5bSame.key, `${h5b.key} vs ${h5bSame.key}`);
+  check('sharing cache key distinct for different first user message', h5b.key !== h5bDiff.key, `${h5b.key} vs ${h5bDiff.key}`);
   const h6 = extractFatiaoSessionKey({ 'X-Fatiao-Sharing': '0', 'x-fatiao-session-id': 'sess-local' });
   check('non-1 sharing header stays local', h6.key === 'sess-local' && h6.ephemeral === false, JSON.stringify(h6));
 }
@@ -648,38 +861,71 @@ async function testToolCalling() {
         parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
       }
     }];
+    const firstMessages = [{ role: 'user', content: 'MCP_TOOL_MARK what is the weather in Paris?' }];
     const { text, chunks } = await streamText(env.pool, {
       sessionId: 'sess-tools',
-      messages: [{ role: 'user', content: 'MCP_TOOL_MARK what is the weather in Paris?' }],
+      messages: firstMessages,
       tools
     });
     const flat = JSON.stringify(chunks);
     check('SSE emits tool_calls delta', flat.includes('"tool_calls"'), text.slice(0, 1500));
     check('SSE delta carries get_weather', flat.includes('get_weather'), text.slice(0, 1500));
+    const tcChunk = chunks.find((c) => c.choices && c.choices[0] && c.choices[0].delta && c.choices[0].delta.tool_calls);
+    const firstCall = tcChunk?.choices?.[0]?.delta?.tool_calls?.[0];
     check('SSE delta function name stripped of MCP prefix (exactly get_weather)', (() => {
-      const tc = chunks.find((c) => c.choices && c.choices[0] && c.choices[0].delta && c.choices[0].delta.tool_calls);
-      const first = tc?.choices?.[0]?.delta?.tool_calls?.[0];
-      const name = first?.function?.name;
+      const name = firstCall?.function?.name;
       return (
-        first &&
-        first.type === 'function' &&
+        firstCall &&
+        firstCall.type === 'function' &&
         name === 'get_weather' &&
         !String(name).includes('fatiao_client_tools__')
       );
     })(), text.slice(0, 1500));
+    check('SSE tool arguments carry city Paris', String(firstCall?.function?.arguments ?? '').includes('Paris'), String(firstCall?.function?.arguments));
     const finishTool = chunks.filter((c) => c.choices && c.choices[0] && c.choices[0].finish_reason === 'tool_calls');
     check('finish_reason=tool_calls', finishTool.length === 1, text.slice(0, 1500));
     check('stream ends with [DONE]', chunks.some((c) => c.done === true));
+
+    const callId = firstCall?.id;
+    check('captured tool call has id', typeof callId === 'string' && callId.length > 0);
+    const secondMessages = [
+      ...firstMessages,
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{
+          id: callId,
+          type: 'function',
+          function: { name: 'get_weather', arguments: '{"city":"Paris"}' }
+        }]
+      },
+      { role: 'tool', tool_call_id: callId, name: 'get_weather', content: '{"temp":22}' }
+    ];
+    const second = await streamText(env.pool, {
+      sessionId: 'sess-tools',
+      messages: secondMessages,
+      tools
+    });
+    const finalText = sseText(second.chunks);
+    check('second request completes with final text containing real tool result', finalText.includes('{"temp":22}'), finalText.slice(0, 1000));
 
     const log = await readLog(env.logPath);
     check('fake-agy saw session/new with MCP server', log.includes('SESSION_NEW') && /mcpServers=1/.test(log), log.slice(0, 2000));
     check('built-in run_command DENIED by client', log.includes('PERMISSION_RESULT marker=builtin') && log.includes('"optionId":"reject_once"'), log.slice(0, 3000));
     check('client MCP tool ALLOWED by client', log.includes('PERMISSION_RESULT marker=mcp') && log.includes('"optionId":"allow_once"'), log.slice(0, 3000));
     check('no permission-gate failure logged', !log.includes('PERMISSION_GATE_FAILED'), log.slice(0, 3000));
-    check('tools/list answered with fatiao_client_tools__get_weather', log.includes('fatiao_client_tools__get_weather') && log.includes('MCP_TOOLS_LIST'), log.slice(0, 3000));
-    check('tools/call captured by bridge', log.includes('MCP_TOOLS_CALL') && log.includes('Tool call accepted'), log.slice(0, 3000));
-    check('unauthorized MCP request rejected/handled', log.includes('MCP_UNAUTH'), log.slice(0, 3000));
-    check('session/cancel fired after capture', log.includes('SESSION_CANCEL'), log.slice(0, 3000));
+    const listLine = log.split('\n').find((l) => l.startsWith('MCP_TOOLS_LIST ')) ?? '';
+    let listParsed = null;
+    try { listParsed = JSON.parse(listLine.slice('MCP_TOOLS_LIST '.length)); } catch { listParsed = null; }
+    const listedTools = Array.isArray(listParsed?.result?.tools) ? listParsed.result.tools : [];
+    check(
+      'tools/list answered with unprefixed get_weather + alwaysLoad meta',
+      listedTools.some((t) => t && t.name === 'get_weather' && t._meta?.['antigravity/alwaysLoad'] === true),
+      listLine || log.slice(0, 3000)
+    );
+    check('tools/call captured by bridge and real result reached fake-agy', log.includes('MCP_TOOLS_CALL') && log.includes('MCP_TOOL_RESULT') && log.includes('temp\\":22'), log.slice(0, 4000));
+    check('unauthorized MCP request rejected/handled', log.includes('MCP_UNAUTH') && log.includes('unauthorized'), log.slice(0, 3000));
+    check('session/cancel NOT fired for suspended tool-call turn', !log.includes('SESSION_CANCEL'), log.slice(0, 4000));
     check('pool still holds the tool session', env.pool.sessions.has('sess-tools'));
   } finally {
     await env.cleanup();
@@ -719,8 +965,8 @@ async function testToolsRegisteredBeforeSessionNew() {
     }
     const listed = Array.isArray(parsed?.result?.tools) ? parsed.result.tools : [];
     check(
-      'tools/list during session/new is non-empty and includes fatiao_client_tools__get_weather',
-      listed.length > 0 && listed.some((t) => t && t.name === 'fatiao_client_tools__get_weather'),
+      'tools/list during session/new includes unprefixed get_weather with alwaysLoad meta',
+      listed.length > 0 && listed.some((t) => t && t.name === 'get_weather' && t._meta?.['antigravity/alwaysLoad'] === true),
       line || log.slice(0, 3000)
     );
   } finally {
@@ -1258,6 +1504,20 @@ async function testSharingUsageNormalization() {
       JSON.stringify(usageChunk)
     );
 
+    const localRes = await callPool(env.pool, {
+      sessionId: 'local-usage-verbatim',
+      messages: [{ role: 'user', content: 'TOKEN:A local usage' }],
+      stream: false
+    });
+    check('local status 200', localRes.status === 200, String(localRes.status));
+    const localJson = await localRes.json();
+    const lu = localJson.usage ?? {};
+    check(
+      'local usage preserved verbatim (prompt 11, completion 7, total 18)',
+      lu.prompt_tokens === 11 && lu.completion_tokens === 7 && lu.total_tokens === 18,
+      JSON.stringify(lu)
+    );
+
     const tools = [{
       type: 'function',
       function: {
@@ -1272,28 +1532,15 @@ async function testSharingUsageNormalization() {
       tools,
       stream: false
     });
-    check('sharing cancelled tool-call status 200', cancelled.status === 200, String(cancelled.status));
+    check('sharing suspended tool-call status 200', cancelled.status === 200, String(cancelled.status));
     const cancelledJson = await cancelled.json();
     const cu = cancelledJson.usage ?? {};
     check(
-      'sharing cancelled tool-call reports valid non-zero usage',
+      'sharing suspended tool-call reports valid non-zero usage',
       cu.prompt_tokens > 0 && cu.completion_tokens > 0,
       JSON.stringify(cu)
     );
-
-    const localRes = await callPool(env.pool, {
-      sessionId: 'local-usage-verbatim',
-      messages: [{ role: 'user', content: 'TOKEN:A local usage' }],
-      stream: false
-    });
-    check('local status 200', localRes.status === 200, String(localRes.status));
-    const localJson = await localRes.json();
-    const lu = localJson.usage ?? {};
-    check(
-      'local usage preserved verbatim (prompt 11, completion 7, total 18)',
-      lu.prompt_tokens === 11 && lu.completion_tokens === 7 && lu.total_tokens === 18,
-      JSON.stringify(lu)
-    );
+    await env.cleanup();
   } finally {
     await env.cleanup();
   }
@@ -1485,6 +1732,525 @@ async function testConsumerStreamCancel() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 21. Sequential & parallel suspended tool continuation + cumulative delta
+// ---------------------------------------------------------------------------
+async function testSequentialAndParallelToolContinuation() {
+  section('21. Sequential & parallel suspended tool continuation + cumulative delta cached_tokens');
+  const tools = [
+    {
+      type: 'function',
+      function: {
+        name: 'get_alpha', description: 'Returns 17',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'get_beta', description: 'Returns 25',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    }
+  ];
+
+  const env = await makeEnv('seq-multi');
+  try {
+    const firstMessages = [{ role: 'user', content: 'SEQ_MULTI_MARK compute sum' }];
+    const r1 = await streamText(env.pool, {
+      sessionId: 'sess-seq', messages: firstMessages, tools
+    });
+    const tc1 = r1.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    check('21a request1 returns single get_alpha tool_call', Array.isArray(tc1) && tc1.length === 1 && tc1[0].function?.name === 'get_alpha', JSON.stringify(tc1));
+    const idAlpha = tc1?.[0]?.id;
+    const argsAlpha = tc1?.[0]?.function?.arguments ?? '{"n":1}';
+
+    const msg2 = [
+      ...firstMessages,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{ id: idAlpha, type: 'function', function: { name: 'get_alpha', arguments: argsAlpha } }]
+      },
+      { role: 'tool', tool_call_id: idAlpha, name: 'get_alpha', content: '17' }
+    ];
+    const r2 = await streamText(env.pool, { sessionId: 'sess-seq', messages: msg2, tools });
+    const tc2 = r2.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    check('21a request2 returns single get_beta tool_call', Array.isArray(tc2) && tc2.length === 1 && tc2[0].function?.name === 'get_beta', JSON.stringify(tc2));
+    const idBeta = tc2?.[0]?.id;
+    const argsBeta = tc2?.[0]?.function?.arguments ?? '{"n":2}';
+
+    const msg3 = [
+      ...msg2,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{ id: idBeta, type: 'function', function: { name: 'get_beta', arguments: argsBeta } }]
+      },
+      { role: 'tool', tool_call_id: idBeta, name: 'get_beta', content: '25' }
+    ];
+    const r3 = await streamText(env.pool, {
+      sessionId: 'sess-seq', messages: msg3, tools,
+      extra: { stream_options: { include_usage: true } }
+    });
+    const finalText = sseText(r3.chunks);
+    check('21a request3 receives final text sum=42', finalText.includes('sum=42'), finalText.slice(0, 800));
+    const usageChunk = r3.chunks.find((c) => c && c.usage);
+    const u3 = usageChunk?.usage ?? {};
+    check('21a request3 delta cached_tokens > 0', (u3.prompt_tokens_details?.cached_tokens ?? 0) > 0, JSON.stringify(u3));
+    check(
+      '21a request3 delta usage exact local values',
+      u3.prompt_tokens === 12479 &&
+        u3.completion_tokens === 111 &&
+        u3.prompt_tokens_details?.cached_tokens === 10065,
+      JSON.stringify(u3)
+    );
+    const log = await readLog(env.logPath);
+    const count = (re) => (log.match(re) ?? []).length;
+    check('21a SESSION_NEW === 1', count(/SESSION_NEW/g) === 1, log.slice(0, 3000));
+    check('21a PROMPT === 1', count(/^PROMPT /gm) === 1, log.slice(0, 3000));
+    check('21a SESSION_CANCEL === 0', count(/SESSION_CANCEL/g) === 0, log.slice(0, 3000));
+    check('21a fake-agy received alpha=17 and beta=25', log.includes('SEQ_ALPHA_RESULT') && log.includes('"text":"17"') && log.includes('SEQ_BETA_RESULT') && log.includes('"text":"25"'), log.slice(0, 4000));
+  } finally {
+    await env.cleanup();
+  }
+
+  const envP = await makeEnv('parallel-tools');
+  try {
+    const firstMessages = [{ role: 'user', content: 'PARALLEL_TOOL_MARK run both tools' }];
+    const r1 = await streamText(envP.pool, {
+      sessionId: 'sess-par', messages: firstMessages, tools
+    });
+    const tc = r1.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls ?? [];
+    check('21b parallel request1 returns tool_calls.length === 2', Array.isArray(tc) && tc.length === 2, JSON.stringify(tc));
+    const names = tc.map((c) => c.function?.name).sort();
+    check('21b parallel tool calls are get_alpha + get_beta', names.includes('get_alpha') && names.includes('get_beta'), JSON.stringify(names));
+    const byName = new Map(tc.map((c) => [c.function?.name, c]));
+    const alpha = byName.get('get_alpha');
+    const beta = byName.get('get_beta');
+    const secondMessages = [
+      ...firstMessages,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [
+          { id: alpha?.id, type: 'function', function: { name: 'get_alpha', arguments: alpha?.function?.arguments ?? '{"n":1}' } },
+          { id: beta?.id, type: 'function', function: { name: 'get_beta', arguments: beta?.function?.arguments ?? '{"n":2}' } }
+        ]
+      },
+      { role: 'tool', tool_call_id: alpha?.id, name: 'get_alpha', content: '17' },
+      { role: 'tool', tool_call_id: beta?.id, name: 'get_beta', content: '25' }
+    ];
+    const r2 = await streamText(envP.pool, { sessionId: 'sess-par', messages: secondMessages, tools });
+    const text2 = sseText(r2.chunks);
+    check('21b parallel request2 returns combined final text', text2.includes('combined=42'), text2.slice(0, 800));
+    const log = await readLog(envP.logPath);
+    const count = (re) => (log.match(re) ?? []).length;
+    check('21b both concurrent tool results reached fake-agy', log.includes('PARALLEL_ALPHA_RESULT') && log.includes('"text":"17"') && log.includes('PARALLEL_BETA_RESULT') && log.includes('"text":"25"'), log.slice(0, 4000));
+    check('21b SESSION_NEW === 1 and PROMPT === 1 and SESSION_CANCEL === 0', count(/SESSION_NEW/g) === 1 && count(/^PROMPT /gm) === 1 && count(/SESSION_CANCEL/g) === 0, log.slice(0, 3000));
+  } finally {
+    await envP.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 22. Diverged / abandoned suspended turn recovery + tool result timeout
+// ---------------------------------------------------------------------------
+async function testDivergedAndTimeoutRecovery() {
+  section('22. Diverged / abandoned suspended turn recovery + toolResultTimeoutMs');
+  const tools = [{
+    type: 'function',
+    function: {
+      name: 'get_alpha', description: 'Returns 17',
+      parameters: { type: 'object', properties: { n: { type: 'number' } } }
+    }
+  }];
+  const env = await makeEnv('diverged-tools');
+  try {
+    const r1 = await streamText(env.pool, {
+      sessionId: 'sess-div',
+      messages: [{ role: 'user', content: 'DIVERGED_TOOL_MARK hold this call' }],
+      tools
+    });
+    const tc = r1.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    check('22a request1 suspended on get_alpha', Array.isArray(tc) && tc.length === 1 && tc[0].function?.name === 'get_alpha', JSON.stringify(tc));
+
+    const r2 = await streamText(env.pool, {
+      sessionId: 'sess-div',
+      messages: [{ role: 'user', content: 'diverged follow-up without tool result' }],
+      tools
+    });
+    check('22a diverged request2 answered cleanly', r2.res.status === 200 && sseText(r2.chunks).includes('reply-'), sseText(r2.chunks).slice(0, 500));
+    const log = await readLog(env.logPath);
+    check('22a suspended turn aborted with SESSION_CANCEL', log.includes('SESSION_CANCEL'), log.slice(0, 4000));
+    check('22a pending HTTP MCP call rejected on abort', log.includes('DIVERGED_TOOL_RESULT') && log.includes('"isError":true'), log.slice(0, 4000));
+    const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+    check('22a reopened fresh ACP session after divergence (SESSION_NEW=2)', newCount === 2, `SESSION_NEW=${newCount}\n${log.slice(0, 3000)}`);
+    check('22a pool holds live entry after recovery', env.pool.sessions.has('sess-div') && env.pool.stats().busySessions === 0, JSON.stringify(env.pool.stats()));
+  } finally {
+    await env.cleanup();
+  }
+
+  const envT = await makeEnv('timeout-tool', undefined, { toolResultTimeoutMs: 150 });
+  try {
+    const res = await callPool(envT.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'TIMEOUT_TOOL_MARK wait forever' }],
+      tools
+    });
+    check('22b ephemeral sharing tool request status 200', res.status === 200, String(res.status));
+    const body = await res.text();
+    check('22b response emitted tool_calls before timeout', body.includes('get_alpha') && body.includes('tool_calls'), body.slice(0, 800));
+    const cleaned = await waitFor(() => envT.pool.stats().activeSessions === 0, 6000);
+    check('22b toolResultTimeoutMs aborts + disposes ephemeral session', cleaned && envT.pool.stats().busySessions === 0, JSON.stringify(envT.pool.stats()));
+    const wsRoot = join(envT.dataRoot, 'acp-workspaces');
+    let leftovers = [];
+    const scratchDeadline = Date.now() + 5000;
+    while (Date.now() < scratchDeadline) {
+      try { leftovers = await readdir(wsRoot); } catch { leftovers = []; }
+      if (leftovers.length === 0) break;
+      await sleep(40);
+    }
+    check('22b timeout cleanup removes scratch dir', leftovers.length === 0, leftovers.join(','));
+    const log = await readLog(envT.logPath);
+    check('22b timeout rejection logged + session cancelled', log.includes('TIMEOUT_TOOL_RESULT') && log.includes('"isError":true') && log.includes('SESSION_CANCEL'), log.slice(0, 4000));
+  } finally {
+    await envT.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 23. Sharing session pooling via prompt_cache_key + isolation + no-key tool resume
+// ---------------------------------------------------------------------------
+async function testSharingPoolingAndNoKeyToolResume() {
+  section('23. Sharing session pooling via prompt_cache_key + conversation isolation + no-key tool resume');
+  const env = await makeEnv('sharing-pool', 6, { maxSharingProcesses: 4 });
+  try {
+    const local = await streamText(env.pool, {
+      sessionId: 'local-bystander',
+      messages: [{ role: 'user', content: 'TOKEN:B local untouched' }]
+    });
+    check('23a local bystander warmed', sseText(local.chunks).includes('reply-B-'), sseText(local.chunks).slice(0, 300));
+    const localEntry = env.pool.sessions.get('local-bystander');
+    const localPid = localEntry?.client.pid;
+
+    const sharingHeaders = { 'x-fatiao-sharing': '1' };
+    const firstUser = { role: 'user', content: 'Reply HI sharing conversation A first' };
+    const r1 = await streamText(env.pool, {
+      headers: sharingHeaders,
+      messages: [firstUser],
+      extra: { prompt_cache_key: 'ft_abc' }
+    });
+    const reply1 = sseText(r1.chunks);
+    check('23a first sharing cached turn answered', reply1.includes('HI'), reply1.slice(0, 300));
+    const cacheEntries = [...env.pool.sessions.entries()].filter(([k]) => k.startsWith('sharing:cache:'));
+    check('23a first sharing turn pooled under sharing:cache key', cacheEntries.length === 1, [...env.pool.sessions.keys()].join(','));
+    const [cacheKey, sharingEntry] = cacheEntries[0] ?? [];
+    const sharingPid = sharingEntry?.client.pid;
+    check('23a sharing cache entry is non-ephemeral + sharing origin', sharingEntry?.ephemeral === false && sharingEntry?.origin === 'sharing', JSON.stringify({ ephemeral: sharingEntry?.ephemeral, origin: sharingEntry?.origin }));
+
+    const r2 = await streamText(env.pool, {
+      headers: sharingHeaders,
+      messages: [
+        firstUser,
+        { role: 'assistant', content: 'HI' },
+        { role: 'user', content: 'Reply HI sharing conversation A follow-up' }
+      ],
+      extra: { prompt_cache_key: 'ft_abc' }
+    });
+    check('23a second sharing cached turn answered', sseText(r2.chunks).includes('HI'), sseText(r2.chunks).slice(0, 300));
+    check(
+      '23a same conversation reuses same PID and ACP session',
+      env.pool.sessions.get(cacheKey) === sharingEntry &&
+        env.pool.sessions.get(cacheKey)?.client.pid === sharingPid,
+      `key=${cacheKey} pid=${sharingPid}`
+    );
+    let log = await readLog(env.logPath);
+    check('23a SESSION_NEW === 2 after local + reused sharing (pooled)', (log.match(/SESSION_NEW/g) ?? []).length === 2, log.slice(0, 4000));
+
+    const r3 = await streamText(env.pool, {
+      headers: sharingHeaders,
+      messages: [{ role: 'user', content: 'Reply HI completely different first message' }],
+      extra: { prompt_cache_key: 'ft_abc' }
+    });
+    check('23a different conversation same cache key answered', sseText(r3.chunks).includes('HI'), sseText(r3.chunks).slice(0, 300));
+    const cacheEntries2 = [...env.pool.sessions.entries()].filter(([k]) => k.startsWith('sharing:cache:'));
+    check('23a different conversation gets distinct sharing:cache key + PID', (() => {
+      const other = cacheEntries2.find(([k]) => k !== cacheKey);
+      return Boolean(other) && other[1].client.pid !== sharingPid && other[1].origin === 'sharing';
+    })(), [...env.pool.sessions.keys()].join(','));
+    log = await readLog(env.logPath);
+    check('23a SESSION_NEW === 3 after distinct conversation', (log.match(/SESSION_NEW/g) ?? []).length === 3, log.slice(0, 4000));
+    const localAfter = env.pool.sessions.get('local-bystander');
+    check(
+      '23a local session completely untouched',
+      localAfter === localEntry &&
+        localAfter?.client.pid === localPid &&
+        !localAfter?.client.isClosed &&
+        localAfter?.origin === 'local',
+      JSON.stringify({ same: localAfter === localEntry, pid: localAfter?.client.pid })
+    );
+  } finally {
+    await env.cleanup();
+  }
+
+  const envT = await makeEnv('sharing-tool-resume', 6, { maxSharingProcesses: 4 });
+  try {
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const firstMessages = [{ role: 'user', content: 'MCP_TOOL_MARK sharing tool resume' }];
+    const r1 = await streamText(envT.pool, { headers: { 'x-fatiao-sharing': '1' }, messages: firstMessages, tools });
+    const tc1 = r1.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    check('23b sharing no-key tool request suspends with get_weather', Array.isArray(tc1) && tc1.length === 1 && tc1[0].function?.name === 'get_weather', JSON.stringify(tc1));
+    const callId = tc1?.[0]?.id;
+    const sharingKeys = [...envT.pool.sessions.keys()].filter((k) => k.startsWith('sharing:'));
+    check('23b sharing entry uses ephemeral sharing key without prompt_cache_key', sharingKeys.length === 1 && !sharingKeys[0].startsWith('sharing:cache:'), sharingKeys.join(','));
+    const sharingKey = sharingKeys[0];
+    const sharingEntry = sharingKey ? envT.pool.sessions.get(sharingKey) : undefined;
+    check('23b sharing entry suspended awaiting tool result', Boolean(sharingEntry) && sharingEntry?.ephemeral === true && sharingEntry?.activeTurn?.awaitingCallIds?.has(callId), JSON.stringify({ awaiting: sharingEntry ? [...sharingEntry.activeTurn.awaitingCallIds] : [] }));
+
+    const crossMessages = [
+      { role: 'user', content: 'local cross-origin probe' },
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'get_weather', arguments: '{"city":"Paris"}' } }]
+      },
+      { role: 'tool', tool_call_id: callId, name: 'get_weather', content: '{"temp":22}' }
+    ];
+    const crossRes = await callPool(envT.pool, { sessionId: 'local-cross', messages: crossMessages, tools });
+    check('23b cross-origin local attempt gets normal 200 answer', crossRes.status === 200, String(crossRes.status));
+    const crossText = await crossRes.text();
+    check('23b cross-origin local attempt answered on its own entry', crossText.includes('reply-'), crossText.slice(0, 500));
+    const sharingAfterCross = envT.pool.sessions.get(sharingKey);
+    check(
+      '23b cross-origin local attempt does NOT touch sharing entry',
+      sharingAfterCross === sharingEntry &&
+        sharingAfterCross?.activeTurn?.awaitingCallIds?.has(callId) &&
+        !sharingAfterCross?.client.isClosed &&
+        envT.pool.sessions.get('local-cross')?.origin === 'local',
+      [...envT.pool.sessions.keys()].join(',')
+    );
+
+    const secondMessages = [
+      ...firstMessages,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'get_weather', arguments: '{"city":"Paris"}' } }]
+      },
+      { role: 'tool', tool_call_id: callId, name: 'get_weather', content: '{"temp":22}' }
+    ];
+    const r2 = await streamText(envT.pool, { headers: { 'x-fatiao-sharing': '1' }, messages: secondMessages, tools });
+    const finalText = sseText(r2.chunks);
+    check('23b sharing tool resume request2 returns final text with real result', finalText.includes('{"temp":22}'), finalText.slice(0, 800));
+    const disposed = await waitFor(() => !envT.pool.sessions.has(sharingKey), 5000);
+    check('23b ephemeral sharing entry disposed after final text turn', disposed, [...envT.pool.sessions.keys()].join(','));
+    const log = await readLog(envT.logPath);
+    check('23b sharing tool resume reached fake-agy real result without session cancel', log.includes('MCP_TOOL_RESULT') && log.includes('temp\\":22') && !log.includes('SESSION_CANCEL'), log.slice(0, 4000));
+  } finally {
+    await envT.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 24. Warning banners, degraded catalog, config options, set_model errors
+// ---------------------------------------------------------------------------
+async function testBannersCatalogConfigAndSetModelErrors() {
+  section('24. Warning banner interception, degraded catalog, set_config_option, set_model errors');
+  const env = await makeEnv('banners');
+  try {
+    const executor = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'BANNER_EXECUTOR_MARK' }]
+    });
+    const executorCt = executor.headers.get('content-type') ?? '';
+    const executorBody = await executor.json().catch(() => ({}));
+    check('24 executor warning returns HTTP 502 JSON (not 200 SSE)', executor.status === 502 && executorCt.includes('application/json'), `${executor.status} ${executorCt}`);
+    check('24 executor warning carries E_ACP_UPSTREAM_ERROR', JSON.stringify(executorBody).includes('E_ACP_UPSTREAM_ERROR'), JSON.stringify(executorBody));
+
+    const quota = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'BANNER_QUOTA_MARK' }]
+    });
+    const quotaCt = quota.headers.get('content-type') ?? '';
+    const quotaBody = await quota.json().catch(() => ({}));
+    check('24 quota warning returns HTTP 429 JSON', quota.status === 429 && quotaCt.includes('application/json'), `${quota.status} ${quotaCt}`);
+    check('24 quota warning carries E_ACP_RATE_LIMITED', JSON.stringify(quotaBody).includes('E_ACP_RATE_LIMITED'), JSON.stringify(quotaBody));
+
+    const quote = await callPool(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: [{ role: 'user', content: 'BANNER_QUOTE_MARK' }]
+    });
+    const quoteText = await quote.text();
+    check('24 quoted ⚠ followed by prose returns HTTP 200 normal text', quote.status === 200 && quoteText.includes('⚠') && quoteText.includes('normal prose'), `${quote.status} ${quoteText.slice(0, 600)}`);
+  } finally {
+    await env.cleanup();
+  }
+
+  process.env.AGY_DEGRADED_CATALOG = '1';
+  const envDeg = await makeEnv('degraded-catalog');
+  try {
+    const res = await callPool(envDeg.pool, {
+      sessionId: 'sess-degraded',
+      messages: [{ role: 'user', content: 'Reply HI' }]
+    });
+    const ct = res.headers.get('content-type') ?? '';
+    const body = await res.json().catch(() => ({}));
+    check('24 degraded empty catalog returns HTTP 502 JSON', res.status === 502 && ct.includes('application/json'), `${res.status} ${ct}`);
+    check('24 degraded catalog carries E_ACP_UPSTREAM_ERROR', JSON.stringify(body).includes('E_ACP_UPSTREAM_ERROR'), JSON.stringify(body));
+    const log = await readLog(envDeg.logPath);
+    check('24 degraded catalog sends zero PROMPT RPCs', !/^PROMPT /m.test(log), log.slice(0, 3000));
+  } finally {
+    await envDeg.cleanup();
+    delete process.env.AGY_DEGRADED_CATALOG;
+  }
+
+  process.env.AGY_CONFIG_OPTIONS = '1';
+  const envCfg = await makeEnv('config-options');
+  try {
+    const res = await callPool(envCfg.pool, {
+      sessionId: 'sess-cfg',
+      messages: [{ role: 'user', content: 'Reply HI' }],
+      stream: false,
+      extra: { model: 'gemini-4-neon-medium', reasoning_effort: 'xhigh' }
+    });
+    check('24 config option request status 200', res.status === 200, String(res.status));
+    const log = await readLog(envCfg.logPath);
+    const configLines = log.split('\n').filter((l) => l.startsWith('SET_CONFIG_OPTION '));
+    check(
+      '24 set_config_option applied model=gemini-4-neon',
+      configLines.some((l) => l.includes('category=model') && l.includes('value=gemini-4-neon')),
+      configLines.join('\n') || log.slice(0, 4000)
+    );
+    check(
+      '24 set_config_option applied thought_level=xhigh',
+      configLines.some((l) => l.includes('category=thought_level') && l.includes('value=xhigh')),
+      configLines.join('\n') || log.slice(0, 4000)
+    );
+  } finally {
+    await envCfg.cleanup();
+    delete process.env.AGY_CONFIG_OPTIONS;
+  }
+
+  process.env.AGY_SET_MODEL_ERROR = '1';
+  const envSm = await makeEnv('set-model-error');
+  try {
+    const res = await callPool(envSm.pool, {
+      sessionId: 'sess-sm',
+      messages: [{ role: 'user', content: 'Reply HI' }],
+      stream: false
+    });
+    const ct = res.headers.get('content-type') ?? '';
+    const body = await res.json().catch(() => ({}));
+    check('24 session/set_model RPC -32000 propagates HTTP 502 JSON', res.status === 502 && ct.includes('application/json'), `${res.status} ${ct}`);
+    check('24 set_model error body carries E_ACP_UPSTREAM_ERROR', JSON.stringify(body).includes('E_ACP_UPSTREAM_ERROR'), JSON.stringify(body));
+    const log = await readLog(envSm.logPath);
+    check('24 set_model error was invoked and not swallowed', log.includes('SET_MODEL_ERROR'), log.slice(0, 3000));
+  } finally {
+    await envSm.cleanup();
+    delete process.env.AGY_SET_MODEL_ERROR;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 25. Empty/thinking-only recovery + system prompt append + workspace files
+// ---------------------------------------------------------------------------
+async function testEmptyRecoverySystemAppendAndWorkspace() {
+  section('25. Empty / thinking-only continuation recovery + systemPrompt.append + workspace files');
+  const env = await makeEnv('thinking-only');
+  try {
+    const { text } = await streamText(env.pool, {
+      sessionId: 'sess-think',
+      messages: [{ role: 'user', content: 'THINKING_ONLY_MARK respond after denied builtin' }]
+    });
+    check('25 thinking-only turn recovered seamlessly', text.includes('recovered-from-thinking-only'), text.slice(0, 800));
+    const log = await readLog(env.logPath);
+    const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
+    check('25 pool sent continuation prompt once on same session (2 prompts)', promptLines.length === 2, log.slice(0, 4000));
+    check('25 continuation uses ACP_TOOL_OFF_PROMPT after built-in denial', promptLines[1]?.includes('built-in tool you called is turned off') ?? false, promptLines[1] ?? '');
+    const firstSid = promptLines[0]?.match(/sessionId=([^ ]+)/)?.[1];
+    const secondSid = promptLines[1]?.match(/sessionId=([^ ]+)/)?.[1];
+    const firstPid = promptLines[0]?.match(/pid=(\d+)/)?.[1];
+    const secondPid = promptLines[1]?.match(/pid=(\d+)/)?.[1];
+    check('25 continuation ran on same ACP session + PID without session/new', Boolean(firstSid) && firstSid === secondSid && firstPid === secondPid && (log.match(/SESSION_NEW/g) ?? []).length === 1, log.slice(0, 4000));
+  } finally {
+    await env.cleanup();
+  }
+
+  const envE = await makeEnv('double-empty');
+  try {
+    const res = await callPool(envE.pool, {
+      sessionId: 'sess-empty',
+      messages: [{ role: 'user', content: 'DOUBLE_EMPTY_MARK' }]
+    });
+    const ct = res.headers.get('content-type') ?? '';
+    const body = await res.json().catch(() => ({}));
+    check('25 double-empty turn returns HTTP 502 JSON', res.status === 502 && ct.includes('application/json'), `${res.status} ${ct}`);
+    check('25 double-empty carries E_ACP_UPSTREAM_ERROR', JSON.stringify(body).includes('E_ACP_UPSTREAM_ERROR'), JSON.stringify(body));
+    const log = await readLog(envE.logPath);
+    check('25 double-empty performed one continuation on same session', (log.match(/^PROMPT /gm) ?? []).length === 2 && (log.match(/SESSION_NEW/g) ?? []).length === 1, log.slice(0, 4000));
+  } finally {
+    await envE.cleanup();
+  }
+
+  process.env.AGY_SYSTEM_PROMPT_APPEND = '1';
+  const envS = await makeEnv('system-append');
+  try {
+    const systemText = 'SYSTEM_PROMPT_APPEND_SENTINEL';
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }
+    }];
+    const { res, text } = await streamText(envS.pool, {
+      sessionId: 'sess-sys',
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: 'Reply HI' }
+      ],
+      tools
+    });
+    check('25 systemPrompt.append request status 200 + answered', res.status === 200 && text.includes('HI'), text.slice(0, 500));
+    const log = await readLog(envS.logPath);
+    const newLine = log.split('\n').find((l) => l.startsWith('SESSION_NEW ')) ?? '';
+    const paramsIdx = newLine.indexOf(' params=');
+    let newParams = null;
+    try { newParams = JSON.parse(newLine.slice(paramsIdx + ' params='.length)); } catch { newParams = null; }
+    check(
+      '25 session/new receives _meta.antigravity.systemPrompt.append matching leading system message',
+      newParams?._meta?.antigravity?.systemPrompt?.append === systemText,
+      newLine.slice(0, 1500)
+    );
+    const promptLine = log.split('\n').find((l) => l.startsWith('PROMPT ')) ?? '';
+    const textIdx = promptLine.indexOf(' text=');
+    let promptText = '';
+    try { promptText = JSON.parse(promptLine.slice(textIdx + ' text='.length)); } catch { promptText = ''; }
+    check('25 PROMPT omits leading system text', promptText.length > 0 && !promptText.includes(systemText), promptText.slice(0, 1200));
+    check('25 PROMPT omits legacy TOOL_USAGE_INSTRUCTION when systemPrompt.append is supported', !promptText.includes('You may call tools exposed by the MCP server'), promptText.slice(0, 1200));
+
+    const entry = envS.pool.sessions.get('sess-sys');
+    let agentsMd = '';
+    let skillsJson = '';
+    try {
+      agentsMd = await readFile(join(entry.cwd, 'AGENTS.md'), 'utf8');
+      skillsJson = await readFile(join(entry.cwd, '.agents', 'skills.json'), 'utf8');
+    } catch {
+      agentsMd = '';
+      skillsJson = '';
+    }
+    check('25 workspace cwd contains AGENTS.md and .agents/skills.json', Boolean(entry) && agentsMd.includes('mcp_fatiao_client_tools_') && skillsJson.includes('"exclude"'), JSON.stringify({ agentsMd: agentsMd.slice(0, 120), skillsJson: skillsJson.slice(0, 120) }));
+  } finally {
+    await envS.cleanup();
+    delete process.env.AGY_SYSTEM_PROMPT_APPEND;
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -1506,6 +2272,11 @@ async function main() {
   await testRealtimeIncrementalStreaming();
   await testPreFirstChunkStreamError();
   await testConsumerStreamCancel();
+  await testSequentialAndParallelToolContinuation();
+  await testDivergedAndTimeoutRecovery();
+  await testSharingPoolingAndNoKeyToolResume();
+  await testBannersCatalogConfigAndSetModelErrors();
+  await testEmptyRecoverySystemAppendAndWorkspace();
 }
 
 main()
