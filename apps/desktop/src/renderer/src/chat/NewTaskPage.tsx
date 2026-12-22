@@ -106,7 +106,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const [submitting, setSubmitting] = useState(false)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
-    lastPermissionMode ?? { approvals: 'skip' },
+    lastPermissionMode ?? { approvals: 'auto' },
   )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),

@@ -91,7 +91,7 @@ const composerStash = new Map<string, ComposerStash>()
  */
 
 function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
-  if (pm == null) return { approvals: 'skip' }
+  if (pm == null) return { approvals: 'auto' }
   if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
   return pm.approvals === 'skip' ? { approvals: 'skip' } : { approvals: 'auto' }
 }
@@ -101,9 +101,9 @@ function toPermissionConfig(pm: SessionPermissionMode | undefined | null): Permi
  * meta line UNDER the card (`.ft-composer-outside-left`, shield icon + label + caret),
  * directly to the right of Select Project when that picker is shown, and leftmost on
  * the main chat where it is hidden.
- *   自动            — the auto-approval reviewer gates tool calls;
- *   跳过 (default) — the reviewer is bypassed entirely (explained inline + toast).
- * The mode an unset session starts in is skip (user decision 2026-10-03).
+ *   自动 (default) — the auto-approval reviewer gates tool calls;
+ *   跳过           — the reviewer is bypassed entirely (explained inline + toast).
+ * The mode an unset session starts in is auto (smart-gate auto approval).
  * No confirm dialog: each option carries its own one-line explanation, and
  * switching to skip fires a message.warning toast (a toast is not a popup).
  */

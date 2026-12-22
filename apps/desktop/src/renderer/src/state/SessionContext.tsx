@@ -489,7 +489,7 @@ export const makeSession = (id?: string, modelOverride?: ModelOverride | null, b
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
-  permissionMode: { approvals: 'skip' }, // default mode: 跳过 (user decision 2026-10-03)
+  permissionMode: { approvals: 'auto' }, // default mode: 自动 (smart-gate auto approval)
   mounts: {},
   draftAttachments: [],
   draftText: '',
@@ -509,7 +509,7 @@ const defaultState: SessionsStore = {
 
 /**
  * 主 chat 行（Fatiao）。除了标题是产品写死的（zh/en 都叫 `Fatiao`，见 §0.1），其余
- * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 skip 默认，正文/成果为空。
+ * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 auto 默认，正文/成果为空。
  * id 固定 ⇒ 它的上下文永久累积（Muse 式），是开机唯一会落上的会话。
  */
 const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => {
