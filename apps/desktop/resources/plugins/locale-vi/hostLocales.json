@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "Đồng thời và giới hạn tốc độ",
     "oauth.sharing.limitsConcurrencyLabel": "Đồng thời tối đa",
     "oauth.sharing.limitsRpmLabel": "Số yêu cầu tối đa mỗi phút (RPM)",
-    "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời 3, 20 RPM.",
+    "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời {concurrency}, {rpm} RPM.",
     "oauth.sharing.limitsSave": "Lưu",
     "oauth.sharing.limitsSaving": "Đang lưu…",
     "oauth.sharing.limitsErrorRange": "Đồng thời phải là số nguyên từ 1 đến 16 và số yêu cầu mỗi phút phải là số nguyên từ 1 đến 120.",

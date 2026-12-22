@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "Concurrencia y límites de tasa",
     "oauth.sharing.limitsConcurrencyLabel": "Concurrencia máxima",
     "oauth.sharing.limitsRpmLabel": "Máximo de solicitudes por minuto (RPM)",
-    "oauth.sharing.limitsRiskNote": "La concurrencia y las solicitudes por minuto son proporcionales tanto a la recompensa como al riesgo: valores más altos aumentan las ganancias potenciales de compartición, pero también el riesgo de límites del proveedor o degradación de la cuenta. Valores predeterminados: 3 de concurrencia, 20 RPM.",
+    "oauth.sharing.limitsRiskNote": "La concurrencia y las solicitudes por minuto son proporcionales tanto a la recompensa como al riesgo: valores más altos aumentan las ganancias potenciales de compartición, pero también el riesgo de límites del proveedor o degradación de la cuenta. Valores predeterminados: {concurrency} de concurrencia, {rpm} RPM.",
     "oauth.sharing.limitsSave": "Guardar",
     "oauth.sharing.limitsSaving": "Guardando…",
     "oauth.sharing.limitsErrorRange": "La concurrencia debe ser un entero de 1 a 16 y las solicitudes/minuto un entero de 1 a 120.",

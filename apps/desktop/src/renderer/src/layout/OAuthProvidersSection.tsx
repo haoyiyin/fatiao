@@ -1953,7 +1953,7 @@ export function OAuthProvidersSection(
                                 />
                               </label>
                               <div className="ft-sharing-limits-note" data-ft-sharing-limits-note="1">
-                                {t(locale, 'oauth.sharing.limitsRiskNote')}
+                                {t(locale, 'oauth.sharing.limitsRiskNote', { concurrency: defaults.maxConcurrency, rpm: defaults.maxRpm })}
                               </div>
                               {limitsOpen && limitsError && (
                                 <div className="ft-sharing-limits-error" data-ft-sharing-limits-error={row.id!} role="alert">

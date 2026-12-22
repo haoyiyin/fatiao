@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "並發與頻率限制",
     "oauth.sharing.limitsConcurrencyLabel": "最大並發數",
     "oauth.sharing.limitsRpmLabel": "每分鐘最大發出數 (RPM)",
-    "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：3 並發、20 次/分鐘。",
+    "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：{concurrency} 並發、{rpm} 次/分鐘。",
     "oauth.sharing.limitsSave": "儲存",
     "oauth.sharing.limitsSaving": "儲存中…",
     "oauth.sharing.limitsErrorRange": "並發數需為 1–16 的整數，每分鐘發出數需為 1–120 的整數。",
