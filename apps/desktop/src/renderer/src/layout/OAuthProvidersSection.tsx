@@ -197,6 +197,7 @@ export function OAuthProvidersSection(
   /** FatiaoAI model-sharing snapshot + earnings modal (Lane B2 renderer). */
   const [sharingStatus, setSharingStatus] = useState<FatiaoSharingStatusSnapshot | null>(null)
   const [sharingOpen, setSharingOpen] = useState(false)
+  const [sharingHelpOpen, setSharingHelpOpen] = useState(false)
   const [sharingBusy, setSharingBusy] = useState(false)
   const [sharingError, setSharingError] = useState<string | null>(null)
   const [busyProviderIds, setBusyProviderIds] = useState<Record<string, boolean>>({})
@@ -1297,6 +1298,45 @@ export function OAuthProvidersSection(
       {fatiaoRowVisible && fatiaoStatusInfo && (
         <div className="ft-sharing-bar" data-ft-sharing-master-bar="1">
           <span className="ft-sharing-bar-label">{t(locale, 'oauth.sharing.masterLabel')}</span>
+          <Popover
+            open={sharingHelpOpen}
+            onOpenChange={setSharingHelpOpen}
+            trigger={['hover', 'click']}
+            placement="bottomLeft"
+            content={(
+              <div className="ft-sharing-help-popover" data-ft-sharing-help-popover="1">
+                <div className="ft-sharing-help-title">{t(locale, 'oauth.sharing.helpTitle')}</div>
+                <div className="ft-sharing-help-desc">{t(locale, 'oauth.sharing.helpDesc')}</div>
+                <ul className="ft-sharing-help-list">
+                  <li>{t(locale, 'oauth.sharing.helpBulletKeys')}</li>
+                  <li>{t(locale, 'oauth.sharing.helpBulletControl')}</li>
+                  <li>{t(locale, 'oauth.sharing.helpBulletEarnings')}</li>
+                </ul>
+                <button
+                  type="button"
+                  className="ft-sharing-help-link"
+                  data-ft-sharing-help-link="1"
+                  onClick={() => {
+                    setSharingHelpOpen(false)
+                    void openExternal(buildFatiaoWebUrl('/share', locale))
+                  }}
+                >
+                  {t(locale, 'oauth.sharing.helpLearnMore')}
+                </button>
+              </div>
+            )}
+          >
+            <button
+              type="button"
+              className="ft-sharing-help-trigger"
+              data-ft-sharing-help-trigger="1"
+              aria-label={t(locale, 'oauth.sharing.helpAriaLabel')}
+              title={t(locale, 'oauth.sharing.helpAriaLabel')}
+              aria-expanded={sharingHelpOpen}
+            >
+              ?
+            </button>
+          </Popover>
           <button
             type="button"
             role="switch"

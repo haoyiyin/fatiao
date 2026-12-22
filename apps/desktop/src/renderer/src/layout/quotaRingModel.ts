@@ -232,7 +232,7 @@ export interface FatiaoWebUrlOptions {
  * key order) plus an optional `hash`.
  */
 export function buildFatiaoWebUrl(
-  path: '/price' | '/docs' | '/console',
+  path: '/price' | '/docs' | '/console' | '/share',
   locale: string,
   hashOrOptions?: string | FatiaoWebUrlOptions,
 ): string {

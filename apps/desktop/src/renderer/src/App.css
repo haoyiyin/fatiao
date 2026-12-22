@@ -7761,6 +7761,79 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-weight: 600;
   color: var(--ft-text-title);
 }
+.ft-sharing-help-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: transparent;
+  color: var(--ft-text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--ft-ease), background var(--ft-ease);
+}
+.ft-sharing-help-trigger:hover,
+.ft-sharing-help-trigger:focus-visible {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+  outline: none;
+}
+.ft-sharing-help-trigger:focus-visible {
+  border-color: var(--ft-accent);
+}
+.ft-sharing-help-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 300px;
+  color: var(--ft-text);
+}
+.ft-sharing-help-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+.ft-sharing-help-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-help-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 16px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-help-link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ft-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ft-sharing-help-link:hover,
+.ft-sharing-help-link:focus-visible {
+  color: var(--ft-text-title);
+  outline: none;
+}
 .ft-sharing-earnings {
   color: var(--ft-text-secondary);
 }
