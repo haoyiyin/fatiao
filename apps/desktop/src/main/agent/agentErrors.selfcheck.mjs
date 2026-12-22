@@ -424,6 +424,32 @@ check(
   'useAgentBridge ERR_KEYS whitelists E_MODEL_UNAVAILABLE',
 )
 
+// ── ChatGPT downgraded lockout error code ──
+const downgradedCopy = (src.match(/E_CHATGPT_DOWNGRADED:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
+check(/\|\s*'E_CHATGPT_DOWNGRADED'/.test(src), 'AgentErrorCode union declares E_CHATGPT_DOWNGRADED')
+check(fnBody.includes("code: 'E_CHATGPT_DOWNGRADED'"), 'classifyAgentError returns E_CHATGPT_DOWNGRADED')
+check(
+  fnBody.indexOf("code: 'E_CHATGPT_DOWNGRADED'") > fnBody.indexOf("code: 'E_MODEL_NOT_FOUND'") &&
+    fnBody.indexOf("code: 'E_CHATGPT_DOWNGRADED'") < fnBody.indexOf("code: 'E_MODEL_AUTH'"),
+  'downgraded rule sits after model-not-found and before auth',
+)
+{
+  const wrapped = classifyAgentError(
+    '403 {"error":{"code":"E_CHATGPT_DOWNGRADED","message":"E_CHATGPT_DOWNGRADED: ChatGPT account is currently downgraded"}}',
+  )
+  check(wrapped.code === 'E_CHATGPT_DOWNGRADED', `wrapped 403 downgraded envelope → E_CHATGPT_DOWNGRADED (got ${wrapped.code})`)
+  check(wrapped.code !== 'E_MODEL_AUTH', 'downgraded envelope is not E_MODEL_AUTH')
+  check(wrapped.code !== 'E_MODEL_ERROR', 'downgraded envelope is not E_MODEL_ERROR')
+  check(wrapped.message === downgradedCopy, 'wrapped downgraded envelope surfaces FRIENDLY_ZH copy')
+
+  const bare = classifyAgentError('E_CHATGPT_DOWNGRADED')
+  check(bare.code === 'E_CHATGPT_DOWNGRADED', 'bare E_CHATGPT_DOWNGRADED → E_CHATGPT_DOWNGRADED')
+  check(
+    bare.message === '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
+    'bare E_CHATGPT_DOWNGRADED surfaces exact FRIENDLY_ZH copy',
+  )
+}
+
 console.log(
   failures === 0
     ? '\nPASS: agentErrors wrapped rate-limit/402 classify before auth; true auth unchanged.'

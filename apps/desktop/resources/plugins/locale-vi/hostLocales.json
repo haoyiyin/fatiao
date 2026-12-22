@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "Đồng thời và giới hạn tốc độ",
     "oauth.sharing.limitsConcurrencyLabel": "Đồng thời tối đa",
     "oauth.sharing.limitsRpmLabel": "Số yêu cầu tối đa mỗi phút (RPM)",
-    "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời 3, 20 RPM.",
+    "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời {concurrency}, {rpm} RPM.",
     "oauth.sharing.limitsSave": "Lưu",
     "oauth.sharing.limitsSaving": "Đang lưu…",
     "oauth.sharing.limitsErrorRange": "Đồng thời phải là số nguyên từ 1 đến 16 và số yêu cầu mỗi phút phải là số nguyên từ 1 đến 120.",
@@ -988,8 +988,8 @@
     "oauth.sharing.giftCardDeleteFailed": "Không thể xóa thẻ quà tặng. Hãy thử lại.",
     "oauth.sharing.giftCardCreateSuccess": "Đã tạo thẻ quà tặng.",
     "oauth.sharing.giftCardLimitReached": "Đã đạt giới hạn tối đa {max} thẻ quà tặng đang hoạt động.",
-    "oauth.chatgpt.downgradeNotice": "Đã phát hiện ChatGPT bị hạ cấp (yêu cầu {requested} → thực tế {actual}). Chia sẻ đã tự động tạm dừng và không thể bật lại cho đến khi phục hồi.",
-    "oauth.chatgpt.downgradeNoticeActual": "Đã phát hiện ChatGPT bị hạ cấp (mô hình thực tế: {actual}). Chia sẻ đã tự động tạm dừng và không thể bật lại cho đến khi phục hồi.",
+    "oauth.chatgpt.downgradeNotice": "Đã phát hiện ChatGPT bị hạ cấp (yêu cầu {requested} → thực tế {actual}). Chia sẻ và sử dụng cục bộ đã tự động tạm dừng cho đến khi phục hồi.",
+    "oauth.chatgpt.downgradeNoticeActual": "Đã phát hiện ChatGPT bị hạ cấp (mô hình thực tế: {actual}). Chia sẻ và sử dụng cục bộ đã tự động tạm dừng cho đến khi phục hồi.",
     "oauth.chatgpt.recheck": "Kiểm tra lại",
     "oauth.chatgpt.rechecking": "Đang kiểm tra…",
     "oauth.chatgpt.recheckCooldown": "Kiểm tra lại ({time})",
@@ -1022,6 +1022,9 @@
     "settings.approval.scopeSession": "Phiên",
     "settings.approval.scopeProject": "Dự án",
     "settings.approval.revoke": "Thu hồi",
-    "settings.approval.clearAll": "Xóa tất cả"
+    "settings.approval.clearAll": "Xóa tất cả",
+    "oauth.chatgpt.downgradeNoticeProbe": "Đã phát hiện ChatGPT bị hạ cấp (kiểm tra chủ động thất bại trên {requested}). Chia sẻ và sử dụng cục bộ đã tự động tạm dừng cho đến khi phục hồi.",
+    "composer.model.badge.downgraded": "Bị hạ cấp",
+    "chat.err.E_CHATGPT_DOWNGRADED": "Tài khoản ChatGPT của bạn hiện đang bị hạ cấp. Chia sẻ và sử dụng cục bộ đã tạm dừng. Hãy chuyển sang mô hình khác hoặc kiểm tra lại trong Cài đặt → Mô hình."
   }
 }

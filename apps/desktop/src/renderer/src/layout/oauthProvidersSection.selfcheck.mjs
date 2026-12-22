@@ -2392,8 +2392,26 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   check('not-downgraded chatgpt-api still exposes enabled manual re-check button',
     !!healthyRecheck && healthyRecheck.props?.disabled !== true, JSON.stringify(healthyRecheck?.props))
 
+  // 4b. Candy-probe downgrade (no actualModel) uses the probe-specific notice.
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: [],
+      downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', reason: 'probe_candy_wrong_answer' },
+    }],
+  })
+  tree = await mountSharing()
+  const probeNotice = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1')
+  const probeNoticeText = probeNotice.length > 0 ? texts(walk(probeNotice[0])).join('') : ''
+  check('candy-probe downgrade renders oauth.chatgpt.downgradeNoticeProbe with requested model',
+    probeNotice.length === 1 && probeNoticeText.includes('gpt-6.3-astra')
+      && probeNoticeText === t('en', 'oauth.chatgpt.downgradeNoticeProbe', { requested: 'gpt-6.3-astra' })
+      && probeNoticeText.includes('Sharing and local use'),
+    JSON.stringify(probeNoticeText))
+
   // 5. Per-provider concurrency/RPM limits popover.
   providersList = [
+    { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, status: 'connected' },
     { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
     { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
     { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
@@ -2437,7 +2455,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
       && !!rpmInput && rpmInput.props?.value === 20 && limitsNote.length === 1 && !!limitsSave,
     JSON.stringify({ popover: limitsPopover.length, concurrency: concurrencyInput?.props?.value, rpm: rpmInput?.props?.value, note: limitsNote.length, save: !!limitsSave }))
   check('limits popover note explains risk/reward tradeoff',
-    limitsNote.length === 1 && texts(walk(limitsNote[0])).join('') === t('en', 'oauth.sharing.limitsRiskNote'))
+    limitsNote.length === 1 && texts(walk(limitsNote[0])).join('') === t('en', 'oauth.sharing.limitsRiskNote', { concurrency: 3, rpm: 20 }))
 
   if (concurrencyInput) concurrencyInput.props.onChange({ target: { value: '7' } })
   tree = render()
@@ -2460,12 +2478,29 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     !!updatedTrigger && texts(walk(updatedTrigger)).join('') === t('en', 'oauth.sharing.limitsSummary', { concurrency: '7', rpm: '55' }),
     JSON.stringify(updatedTrigger ? texts(walk(updatedTrigger)).join('') : null))
 
+  // Provider-specific defaults: google-antigravity-acp defaults to 5/30, so the
+  // limits popover must interpolate those values rather than hardcoding 3/20.
+  const googleTrigger = byProp(rowTree('google-antigravity-acp'), 'data-ft-sharing-limits-trigger', 'google-antigravity-acp')[0]
+  if (googleTrigger) {
+    googleTrigger.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    tree = render()
+  }
+  const googlePopover = byProp(tree, 'data-ft-sharing-limits-popover', 'google-antigravity-acp')
+  const googleNote = byProp(tree, 'data-ft-sharing-limits-note', '1')
+  const googleNoteText = googleNote.length === 1 ? texts(walk(googleNote[0])).join('') : ''
+  check('google-antigravity-acp limits popover note interpolates default 5 concurrency and 30 RPM',
+    googlePopover.length === 1 && googleNote.length === 1
+      && googleNoteText === t('en', 'oauth.sharing.limitsRiskNote', { concurrency: 5, rpm: 30 })
+      && googleNoteText.includes('5') && googleNoteText.includes('30'),
+    JSON.stringify(googleNoteText))
+
   // 6. Explicit i18n parity for all new keys + zero emoji on both UI sources.
   const newOauthKeys = [
     'oauth.sharing.limitsSummary', 'oauth.sharing.limitsTriggerAria', 'oauth.sharing.limitsTitle',
     'oauth.sharing.limitsConcurrencyLabel', 'oauth.sharing.limitsRpmLabel', 'oauth.sharing.limitsRiskNote',
     'oauth.sharing.limitsSave', 'oauth.sharing.limitsSaving', 'oauth.sharing.limitsErrorRange',
     'oauth.sharing.limitsSaveFailed', 'oauth.chatgpt.downgradeNotice', 'oauth.chatgpt.downgradeNoticeActual',
+    'oauth.chatgpt.downgradeNoticeProbe',
     'oauth.chatgpt.recheck', 'oauth.chatgpt.rechecking', 'oauth.chatgpt.recheckCooldown', 'oauth.chatgpt.recheckError',
   ]
   for (const loc of ['en', 'zh']) {

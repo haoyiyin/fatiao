@@ -163,6 +163,7 @@ export type OAuthGatewayOptions = {
   port?: number
   bearer?: string
   onPassiveQuota?: (snap: QuotaSnapshot) => void
+  isProviderBlocked?: (providerId: string) => { code: string; message: string } | null
 }
 
 export type OAuthGateway = {

@@ -1946,6 +1946,168 @@ try {
     }
   }
 
+  // Step 9f (Lane 2A host wiring): gateway downgrade lockout, unconditional
+  // 72h auto-probe scheduler, downgrade transition notifications, and the
+  // exported lockout descriptor.
+  {
+    const indexModHost = await import('./index.ts')
+    const registryModHost = await import('./registry.ts')
+    const settingsStoreHost = await import('../../settings/store.ts')
+    settingsStoreHost.setSettingsDataRoot(dataRoot)
+
+    await disposeOAuthHost()
+    const events = []
+    const sendEvent = (payload) => { events.push(payload) }
+    const downgradeMessage = 'E_CHATGPT_DOWNGRADED: ChatGPT account is currently downgraded; sharing and local use are paused until recovered.'
+
+    try {
+      // 9f-1: gateway lockout when downgraded + health stays reachable + clearing restores forwarding.
+      let chatgptForwardCalls = 0
+      const gatewayChatgptAdapter = {
+        id: 'chatgpt-api',
+        displayName: 'Mock GPT Gateway',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'openai-responses',
+        async login() {},
+        async status() { return { signedIn: true, status: 'connected' } },
+        async listModels() { return [{ id: 'gpt-6.3-astra', name: 'GPT Astra', api: 'openai-responses' }] },
+        async forwardRequest() {
+          chatgptForwardCalls++
+          return Response.json({ ok: true })
+        },
+      }
+      registryModHost.registerOAuthAdapter(gatewayChatgptAdapter)
+      await store.modify('chatgpt-api', async () => ({
+        type: 'oauth',
+        access: 'CHATGPT_HOST_WIRING_TOK',
+        refresh: 'CHATGPT_HOST_WIRING_REF',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'wiring-chatgpt@example.com',
+      }))
+      settingsStoreHost.setSharingSettings({
+        enabled: false,
+        pausedProviders: {},
+        providerLimits: {},
+        chatgptDowngrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', reason: 'probe_candy_wrong_answer' },
+      })
+      configureOAuthHost(dataRoot, { sendEvent, credentialStore: store })
+      await initOAuthHost()
+
+      const gwInfo = getOAuthGatewayInfo()
+      assert.ok(gwInfo, 'gateway must be initialized for downgrade lockout check')
+      const lockedRes = await fetch(`${gwInfo.baseUrl}/chatgpt-api/responses`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${gwInfo.bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-6.3-astra' }),
+      })
+      assert.equal(lockedRes.status, 403, `downgraded chatgpt-api forward must return 403, got ${lockedRes.status}`)
+      const lockedJson = await lockedRes.json()
+      assert.equal(lockedJson?.error?.code, 'E_CHATGPT_DOWNGRADED', '403 body must carry error.code E_CHATGPT_DOWNGRADED')
+      assert.equal(chatgptForwardCalls, 0, 'downgraded gateway request must not invoke adapter.forwardRequest')
+
+      const healthRes = await fetch(`${gwInfo.baseUrl}/chatgpt-api/_fatiao-ai/health`, {
+        headers: { Authorization: `Bearer ${gwInfo.bearer}` },
+      })
+      assert.equal(healthRes.status, 200, `health check must remain 200 while downgraded, got ${healthRes.status}`)
+      await healthRes.text()
+
+      settingsStoreHost.setSharingSettings({ chatgptDowngrade: undefined })
+      const allowedRes = await fetch(`${gwInfo.baseUrl}/chatgpt-api/responses`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${gwInfo.bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-6.3-astra' }),
+      })
+      assert.equal(allowedRes.status, 200, `clearing chatgptDowngrade must allow forwarding, got ${allowedRes.status}`)
+      await allowedRes.text()
+      assert.equal(chatgptForwardCalls, 1, 'healthy gateway request must invoke adapter.forwardRequest once')
+      pass('gateway blocks downgraded chatgpt-api with 403 E_CHATGPT_DOWNGRADED while health stays 200 and clearing restores forwarding')
+
+      // 9f-2: initOAuthHost always arms the 72h auto-probe scheduler with sharing disabled.
+      await disposeOAuthHost()
+      settingsStoreHost.setSharingSettings({
+        enabled: false,
+        pausedProviders: {},
+        providerLimits: {},
+        chatgptDowngrade: undefined,
+      })
+      configureOAuthHost(dataRoot, { sendEvent, credentialStore: store })
+      await initOAuthHost()
+      const schedulerMgr = indexModHost.getSharingManager()
+      assert.ok(schedulerMgr, 'initOAuthHost() must initialize the sharing manager')
+      const nextDelayMs = schedulerMgr.getNextChatgptAutoProbeDelayMs()
+      assert.ok(typeof nextDelayMs === 'number' && nextDelayMs >= 0, `getNextChatgptAutoProbeDelayMs() must return a non-negative number, got ${nextDelayMs}`)
+      assert.ok(schedulerMgr.autoProbeTimer !== null, 'initOAuthHost() must arm the auto-probe timer even when sharing.enabled === false')
+      assert.equal(schedulerMgr.autoProbeSchedulerActive, true, 'auto-probe scheduler must be active after initOAuthHost()')
+      await disposeOAuthHost()
+      assert.equal(schedulerMgr.autoProbeTimer, null, 'disposeOAuthHost() must clear the auto-probe timer')
+      assert.equal(schedulerMgr.autoProbeSchedulerActive, false, 'disposeOAuthHost() must stop the auto-probe scheduler')
+      pass('initOAuthHost() arms the 72h auto-probe scheduler with sharing disabled and disposeOAuthHost() clears it')
+
+      // 9f-3: healthy -> downgraded -> healthy emits oauth_providers_changed through sendEvent.
+      settingsStoreHost.setSharingSettings({
+        enabled: false,
+        pausedProviders: {},
+        providerLimits: {},
+        chatgptDowngrade: undefined,
+      })
+      events.length = 0
+      configureOAuthHost(dataRoot, { sendEvent, credentialStore: store })
+      await initOAuthHost()
+      const notifyMgr = indexModHost.getSharingManager()
+      assert.ok(notifyMgr, 'sharing manager must exist for downgrade transition notifications')
+      const oauthChangedCount = () => events.filter((e) => e && typeof e === 'object' && e.type === 'oauth_providers_changed').length
+      await notifyMgr.handleChatgptObservation({
+        kind: 'healthy',
+        requestedModel: 'gpt-6.3-astra',
+        actualModel: 'gpt-6.3-astra',
+        source: 'passive',
+        observedAt: new Date().toISOString(),
+      })
+      assert.equal(oauthChangedCount(), 0, 'healthy observation on an already healthy state must not emit oauth_providers_changed')
+      await notifyMgr.handleChatgptObservation({
+        kind: 'downgraded',
+        requestedModel: 'gpt-6.3-astra',
+        actualModel: 'gpt-5.4-mini',
+        reason: 'probe_candy_wrong_answer',
+        source: 'probe',
+        observedAt: new Date().toISOString(),
+      })
+      assert.equal(oauthChangedCount(), 1, 'healthy -> downgraded must emit oauth_providers_changed')
+      await notifyMgr.handleChatgptObservation({
+        kind: 'healthy',
+        requestedModel: 'gpt-6.3-astra',
+        actualModel: 'gpt-6.3-astra',
+        source: 'probe',
+        observedAt: new Date().toISOString(),
+      })
+      assert.equal(oauthChangedCount(), 2, 'downgraded -> healthy must emit oauth_providers_changed')
+      pass('handleChatgptObservation healthy -> downgraded -> healthy emits oauth_providers_changed each transition')
+
+      // 9f-4: getChatgptDowngradeBlock() follows the sharing settings downgrade flag.
+      settingsStoreHost.setSharingSettings({
+        chatgptDowngrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', reason: 'probe_candy_wrong_answer' },
+      })
+      assert.deepEqual(
+        indexModHost.getChatgptDowngradeBlock(),
+        { code: 'E_CHATGPT_DOWNGRADED', message: downgradeMessage },
+        'getChatgptDowngradeBlock() must return the E_CHATGPT_DOWNGRADED descriptor while downgraded',
+      )
+      settingsStoreHost.setSharingSettings({ chatgptDowngrade: { downgraded: false } })
+      assert.equal(indexModHost.getChatgptDowngradeBlock(), null, 'getChatgptDowngradeBlock() must return null when healthy')
+      pass('getChatgptDowngradeBlock() returns the lockout descriptor when downgraded and null when healthy')
+    } finally {
+      await disposeOAuthHost()
+      await store.delete('chatgpt-api')
+      settingsStoreHost.setSharingSettings({
+        enabled: false,
+        pausedProviders: {},
+        providerLimits: {},
+        chatgptDowngrade: undefined,
+      })
+    }
+  }
+
   // Step 10: Dispose and close server
   disposeOAuthHost()
   passed++

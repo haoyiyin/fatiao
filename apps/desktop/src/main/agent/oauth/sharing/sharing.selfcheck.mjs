@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
-import { CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
+import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
@@ -432,7 +432,20 @@ try {
   eq(deleted.refundedUnits, '1000000')
   ok(deleted.status.giftCards?.[0]?.code == null, 'voided card does not expose plaintext code')
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
-  ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
+  for (const providerId of ELIGIBLE_PROVIDER_IDS) {
+    const limits = mgr.getProviderLimits(providerId)
+    if (providerId === 'google-antigravity-acp') {
+      eq(limits.maxConcurrency, 5, 'google-antigravity-acp default maxConcurrency is 5')
+      eq(limits.maxRpm, 30, 'google-antigravity-acp default maxRpm is 30')
+    } else {
+      eq(limits.maxConcurrency, DEFAULT_PROVIDER_MAX_CONCURRENCY, `${providerId} default maxConcurrency is 3`)
+      eq(limits.maxRpm, DEFAULT_PROVIDER_MAX_RPM, `${providerId} default maxRpm is 20`)
+    }
+  }
+  ok(st0.providers.every((p) => {
+    if (p.providerId === 'google-antigravity-acp') return p.maxConcurrency === 5 && p.maxRpm === 30
+    return p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM
+  }), 'status exposes per-provider default limits')
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
 
   const st1 = await mgr.setEnabled(true)
@@ -452,7 +465,7 @@ try {
   eq(sonnetModel.maxConcurrency, 3) // default per-provider maxConcurrency
   const m1Model = syncBody.models.find((m) => m.modelId === 'model-m1')
   ok(m1Model, 'deduped model-m1 included')
-  eq(m1Model.maxConcurrency, 6) // two distinct unpaused adapters * default 3
+  eq(m1Model.maxConcurrency, 8) // chatgpt-api default 3 + google-antigravity-acp default 5
   eq(mgr.getProviderLimits('deepseek-oauth').maxConcurrency, 3)
   eq(mgr.getProviderLimits('deepseek-oauth').maxRpm, 20)
   const stLimits = await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 4, maxRpm: 10 })
@@ -473,6 +486,18 @@ try {
     ok(rejected, 'ineligible provider limits rejected')
   }
   await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 3, maxRpm: 20 })
+  // explicit per-provider limit overrides the 5/30 Antigravity default cleanly
+  const stAntiLimits = await mgr.setProviderLimits('google-antigravity-acp', { maxConcurrency: 7, maxRpm: 45 })
+  eq(stAntiLimits.providers.find((p) => p.providerId === 'google-antigravity-acp').maxConcurrency, 7)
+  eq(stAntiLimits.providers.find((p) => p.providerId === 'google-antigravity-acp').maxRpm, 45)
+  eq(mgr.getProviderLimits('google-antigravity-acp').maxConcurrency, 7)
+  eq(mgr.getProviderLimits('google-antigravity-acp').maxRpm, 45)
+  eq(settings.providerLimits['google-antigravity-acp'].maxConcurrency, 7)
+  eq(settings.providerLimits['google-antigravity-acp'].maxRpm, 45)
+  await mgr.setProviderLimits('google-antigravity-acp', { maxConcurrency: 5, maxRpm: 30 })
+  delete settings.providerLimits['google-antigravity-acp']
+  eq(mgr.getProviderLimits('google-antigravity-acp').maxConcurrency, 5, 'Antigravity default restored')
+  eq(mgr.getProviderLimits('google-antigravity-acp').maxRpm, 30, 'Antigravity default restored')
   // status top-level shareBps + payout history fetch
   eq(st1.earnings.shareBps, 8000)
   eq(st1.payouts.length, 1); eq(st1.payouts[0].id, 'po-hist-1')
@@ -808,6 +833,49 @@ try {
       eq(sanitized.chatgptDowngrade, undefined)
     } finally {
       rmSync(tmpBad, { recursive: true, force: true })
+    }
+  }
+
+  // ── lastAutoProbeAt round-trip persistence and sanitization ──
+  {
+    const { setSettingsDataRoot, getSharingSettings, setSharingSettings } = await import('../../../settings/store.ts')
+    setSettingsDataRoot(tmp)
+    setSharingSettings({
+      chatgptDowngrade: { downgraded: false, lastAutoProbeAt: '2026-01-02T03:04:05.000Z' },
+    })
+    eq(getSharingSettings().chatgptDowngrade?.lastAutoProbeAt, '2026-01-02T03:04:05.000Z', 'lastAutoProbeAt round-trips through settings store')
+    const tmpProbeSettings = mkdtempSync(join(tmpdir(), 'fatiao-sharing-probe-settings-'))
+    try {
+      writeFileSync(join(tmpProbeSettings, 'settings.json'), JSON.stringify({
+        version: 2,
+        agentSandbox: false,
+        sharing: {
+          enabled: true,
+          pausedProviders: {},
+          maxConcurrencyPerProvider: 3,
+          providerLimits: {},
+          chatgptDowngrade: { downgraded: true, lastProbeAt: '2026-01-01T00:00:00.000Z', lastAutoProbeAt: '  2026-02-03T04:05:06.000Z  ' },
+        },
+      }))
+      setSettingsDataRoot(tmpProbeSettings)
+      const trimmed = getSharingSettings()
+      eq(trimmed.chatgptDowngrade?.lastAutoProbeAt, '2026-02-03T04:05:06.000Z', 'lastAutoProbeAt trimmed on load')
+      eq(trimmed.chatgptDowngrade?.lastProbeAt, '2026-01-01T00:00:00.000Z', 'lastProbeAt preserved alongside lastAutoProbeAt')
+      writeFileSync(join(tmpProbeSettings, 'settings.json'), JSON.stringify({
+        version: 2,
+        sharing: {
+          enabled: false,
+          pausedProviders: {},
+          maxConcurrencyPerProvider: 3,
+          providerLimits: {},
+          chatgptDowngrade: { downgraded: false, lastAutoProbeAt: 'a'.repeat(100) },
+        },
+      }))
+      setSettingsDataRoot(tmpProbeSettings)
+      eq(getSharingSettings().chatgptDowngrade?.lastAutoProbeAt, 'a'.repeat(64), 'lastAutoProbeAt bounded to 64 chars')
+    } finally {
+      rmSync(tmpProbeSettings, { recursive: true, force: true })
+      setSettingsDataRoot(tmp)
     }
   }
 
@@ -2209,6 +2277,256 @@ try {
     }
   } finally {
     rmSync(stabilityTmp, { recursive: true, force: true })
+  }
+}
+
+// ── per-provider limits + 72h automatic ChatGPT downgrade probe scheduler ──
+{
+  function makeProbeFixture(opts = {}) {
+    let settings = opts.initialSettings ?? {
+      enabled: opts.enabled === true,
+      pausedProviders: { ...(opts.pausedProviders ?? {}) },
+      maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+      providerLimits: {},
+      ...(opts.chatgptDowngrade ? { chatgptDowngrade: { ...opts.chatgptDowngrade } } : {}),
+    }
+    let nowMs = opts.nowMs ?? Date.parse('2026-03-01T00:00:00.000Z')
+    let providers = opts.providers ?? [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' }]
+    let probeCalls = 0
+    let probeResult = { downgraded: false, requestedModel: 'gpt-5.5', actualModel: 'gpt-5.5', ...(opts.probeResult ?? {}) }
+    let probeError = null
+    const notifications = []
+    const creds = new Map()
+    let fetchCalls = 0
+    const mgr = new SharingManager({
+      dataRoot: tmpdir(),
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin: 'https://fatiaoai.example',
+      getAccessToken: async () => ({ accessToken: '', origin: 'https://fatiaoai.example' }),
+      listProviders: async () => providers,
+      listAdapterModels: async () => [],
+      getCredential: async () => ({}),
+      callAdapter: async () => new Response('{}', { status: 404 }),
+      fetchFn: async () => {
+        fetchCalls += 1
+        return new Response(JSON.stringify({ error: { code: 'E_TEST', message: 'network disabled' } }), { status: 503, headers: { 'content-type': 'application/json' } })
+      },
+      getSettings: () => settings,
+      setSettings: (p) => { settings = { ...settings, ...p, pausedProviders: { ...settings.pausedProviders, ...(p.pausedProviders ?? {}) } }; return settings },
+      nowFn: () => nowMs,
+      runChatgptProbe: async () => {
+        probeCalls += 1
+        if (probeError) throw probeError
+        return { ...probeResult }
+      },
+      autoProbeIntervalMs: opts.autoProbeIntervalMs,
+      autoProbeInitialDelayMs: opts.autoProbeInitialDelayMs,
+      autoProbeRetryDelayMs: opts.autoProbeRetryDelayMs,
+      onChatgptDowngradeChanged: (d) => { notifications.push(d) },
+    })
+    return {
+      mgr,
+      get settings() { return settings },
+      get now() { return nowMs },
+      setNow: (v) => { nowMs = v },
+      advanceNow: (d) => { nowMs += d },
+      get probeCalls() { return probeCalls },
+      setProbeResult: (v) => { probeResult = v },
+      setProbeError: (e) => { probeError = e },
+      setProviders: (p) => { providers = p },
+      notifications,
+      get fetchCalls() { return fetchCalls },
+    }
+  }
+
+  // 2) Automatic probe runs with sharing disabled (headless) and does not touch manual cooldown
+  {
+    const fx = makeProbeFixture({
+      enabled: false,
+      nowMs: Date.parse('2026-03-01T00:00:00.000Z'),
+      autoProbeIntervalMs: 60_000,
+      autoProbeInitialDelayMs: 5,
+    })
+    try {
+      fx.mgr.startChatgptAutoProbeScheduler()
+      await waitFor(() => fx.probeCalls === 1 && typeof fx.settings.chatgptDowngrade?.lastAutoProbeAt === 'string')
+      eq(fx.probeCalls, 1, 'automatic probe ran once')
+      eq(fx.settings.enabled, false, 'automatic probe keeps sharing disabled')
+      eq(fx.settings.chatgptDowngrade?.lastAutoProbeAt, new Date(fx.now).toISOString(), 'automatic probe persists lastAutoProbeAt')
+      eq(fx.settings.chatgptDowngrade?.probeCooldownUntil, undefined, 'automatic probe does not set manual cooldown')
+      eq(fx.settings.chatgptDowngrade?.lastProbeAt, undefined, 'automatic probe does not stamp lastProbeAt')
+      eq(fx.fetchCalls, 0, 'automatic probe with disabled sharing makes no relay network calls')
+      ok(fx.mgr.autoProbeTimer !== null, 'scheduler re-arms after automatic probe')
+      const manual = await fx.mgr.recheckChatgptDowngrade()
+      eq(fx.probeCalls, 2, 'manual recheck is not blocked by automatic probe')
+      eq(manual.downgraded, false)
+    } finally {
+      await fx.mgr.dispose()
+    }
+  }
+
+  // 3) Automatic probe skips cleanly when chatgpt-api is signed out
+  {
+    const fx = makeProbeFixture({
+      providers: [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, defaultApi: 'openai-responses' }],
+      autoProbeIntervalMs: 60_000,
+      autoProbeInitialDelayMs: 5,
+    })
+    try {
+      const res = await fx.mgr.runScheduledChatgptProbeIfDue()
+      eq(res.ran, false, 'signed-out automatic probe does not run')
+      eq(res.skippedReason, 'signed_out')
+      eq(fx.probeCalls, 0, 'signed-out automatic probe does not call probe')
+      eq(fx.settings.chatgptDowngrade, undefined, 'signed-out automatic probe does not stamp downgrade state')
+    } finally {
+      await fx.mgr.dispose()
+    }
+  }
+
+  // 4) Restart persistence: <72h elapsed does not re-probe; >=72h runs once
+  {
+    const base = Date.parse('2026-04-01T00:00:00.000Z')
+    const fx1 = makeProbeFixture({ nowMs: base, autoProbeInitialDelayMs: 5 })
+    let fx2 = null
+    try {
+      fx1.mgr.startChatgptAutoProbeScheduler()
+      await waitFor(() => fx1.probeCalls === 1 && typeof fx1.settings.chatgptDowngrade?.lastAutoProbeAt === 'string')
+      const firstAuto = new Date(base).toISOString()
+      eq(fx1.settings.chatgptDowngrade?.lastAutoProbeAt, firstAuto, 'first automatic probe stamps base time')
+      fx2 = makeProbeFixture({
+        initialSettings: fx1.settings,
+        nowMs: base + 71 * 60 * 60 * 1000,
+      })
+      const early = await fx2.mgr.runScheduledChatgptProbeIfDue()
+      eq(early.ran, false, 'restart before 72h does not probe')
+      eq(early.skippedReason, 'not_due')
+      eq(fx2.probeCalls, 0, 'restart before 72h does not call probe')
+      fx2.setNow(base + CHATGPT_AUTO_PROBE_INTERVAL_MS)
+      const due = await fx2.mgr.runScheduledChatgptProbeIfDue()
+      eq(due.ran, true, 'restart at 72h probes once')
+      eq(fx2.probeCalls, 1)
+      eq(fx2.settings.chatgptDowngrade?.lastAutoProbeAt, new Date(fx2.now).toISOString(), 'due probe updates lastAutoProbeAt')
+    } finally {
+      if (fx2) await fx2.mgr.dispose()
+      await fx1.mgr.dispose()
+    }
+  }
+
+  // 5) Recovery while downgraded: clears downgraded, notifies false, keeps paused provider
+  {
+    const oldAuto = '2026-01-01T00:00:00.000Z'
+    const base = Date.parse(oldAuto) + CHATGPT_AUTO_PROBE_INTERVAL_MS
+    const fx = makeProbeFixture({
+      enabled: false,
+      nowMs: base,
+      pausedProviders: { 'chatgpt-api': true },
+      chatgptDowngrade: {
+        downgraded: true,
+        requestedModel: 'gpt-5.5',
+        actualModel: 'gpt-4.1',
+        reason: 'probe_downgraded',
+        source: 'probe',
+        lastAutoProbeAt: oldAuto,
+      },
+      probeResult: { downgraded: false, requestedModel: 'gpt-5.5', actualModel: 'gpt-5.5' },
+    })
+    try {
+      const res = await fx.mgr.runScheduledChatgptProbeIfDue()
+      eq(res.ran, true)
+      eq(fx.probeCalls, 1)
+      eq(fx.settings.chatgptDowngrade?.downgraded, false, 'automatic recovery clears downgraded flag')
+      eq(fx.settings.chatgptDowngrade?.lastAutoProbeAt, new Date(base).toISOString(), 'automatic recovery stamps new lastAutoProbeAt')
+      deep(fx.notifications, [false], 'automatic recovery notifies downgrade changed false')
+      eq(fx.settings.pausedProviders['chatgpt-api'], true, 'automatic recovery does not auto-unpause chatgpt-api')
+    } finally {
+      await fx.mgr.dispose()
+    }
+  }
+
+  // 6) Failed automatic probe leaves lastAutoProbeAt and downgraded unchanged, retries later
+  {
+    const oldAuto = '2026-01-01T00:00:00.000Z'
+    const base = Date.parse(oldAuto) + CHATGPT_AUTO_PROBE_INTERVAL_MS
+    const fx = makeProbeFixture({
+      enabled: false,
+      nowMs: base,
+      pausedProviders: { 'chatgpt-api': true },
+      chatgptDowngrade: {
+        downgraded: true,
+        lastAutoProbeAt: oldAuto,
+        lastProbeAt: oldAuto,
+        probeCooldownUntil: '2026-01-01T00:10:00.000Z',
+      },
+      autoProbeIntervalMs: 60_000,
+      autoProbeInitialDelayMs: 60_000,
+      autoProbeRetryDelayMs: 10,
+    })
+    fx.setProbeError(new Error('probe exploded'))
+    try {
+      fx.mgr.startChatgptAutoProbeScheduler()
+      const beforeTimer = fx.mgr.autoProbeTimer
+      ok(beforeTimer !== null, 'scheduler timer armed before failed probe')
+      const res = await fx.mgr.runScheduledChatgptProbeIfDue()
+      eq(res.ran, false, 'failed automatic probe does not report ran')
+      eq(res.skippedReason, 'probe_error')
+      eq(fx.probeCalls, 1)
+      eq(fx.settings.chatgptDowngrade?.lastAutoProbeAt, oldAuto, 'failed probe keeps lastAutoProbeAt')
+      eq(fx.settings.chatgptDowngrade?.downgraded, true, 'failed probe keeps downgraded state')
+      eq(fx.settings.chatgptDowngrade?.lastProbeAt, oldAuto, 'failed probe keeps lastProbeAt')
+      eq(fx.settings.chatgptDowngrade?.probeCooldownUntil, '2026-01-01T00:10:00.000Z', 'failed probe keeps probeCooldownUntil')
+      deep(fx.notifications, [], 'failed probe emits no downgrade notification')
+      ok(fx.mgr.autoProbeTimer !== null && fx.mgr.autoProbeTimer !== beforeTimer, 'failed probe schedules retry timer')
+      await waitFor(() => fx.probeCalls >= 2)
+      eq(fx.settings.chatgptDowngrade?.lastAutoProbeAt, oldAuto, 'failed retry still keeps lastAutoProbeAt')
+      eq(fx.settings.chatgptDowngrade?.downgraded, true, 'failed retry still keeps downgraded state')
+    } finally {
+      await fx.mgr.dispose()
+    }
+  }
+
+  // 7) Manual recheck enforces 10-minute cooldown and preserves lastAutoProbeAt
+  {
+    const oldAuto = '2026-01-02T03:04:05.000Z'
+    const base = Date.parse('2026-03-01T00:00:00.000Z')
+    const fx = makeProbeFixture({
+      nowMs: base,
+      chatgptDowngrade: { downgraded: false, lastAutoProbeAt: oldAuto },
+    })
+    try {
+      const r1 = await fx.mgr.recheckChatgptDowngrade()
+      eq(fx.probeCalls, 1)
+      eq(r1.downgraded, false)
+      eq(fx.settings.chatgptDowngrade?.lastAutoProbeAt, oldAuto, 'manual recheck preserves lastAutoProbeAt')
+      eq(fx.settings.chatgptDowngrade?.lastProbeAt, new Date(base).toISOString(), 'manual recheck stamps lastProbeAt')
+      eq(fx.settings.chatgptDowngrade?.probeCooldownUntil, new Date(base + CHATGPT_PROBE_COOLDOWN_MS).toISOString(), 'manual recheck stamps cooldown')
+      let cooldownErr = ''
+      try { await fx.mgr.recheckChatgptDowngrade() } catch (e) { cooldownErr = String(e?.message ?? e) }
+      ok(/cooldown/i.test(cooldownErr), 'manual recheck still enforces 10-minute cooldown: ' + cooldownErr)
+      eq(fx.probeCalls, 1, 'manual cooldown does not call probe')
+    } finally {
+      await fx.mgr.dispose()
+    }
+  }
+
+  // 8) dispose() cancels the scheduled timer and prevents late probe execution
+  {
+    const fx = makeProbeFixture({
+      nowMs: Date.parse('2026-05-01T00:00:00.000Z'),
+      autoProbeInitialDelayMs: 25,
+      autoProbeIntervalMs: 60_000,
+    })
+    fx.mgr.startChatgptAutoProbeScheduler()
+    ok(fx.mgr.autoProbeTimer !== null, 'timer armed before dispose')
+    eq(fx.mgr.autoProbeSchedulerActive, true)
+    await fx.mgr.dispose()
+    eq(fx.mgr.autoProbeTimer, null, 'dispose clears auto-probe timer')
+    eq(fx.mgr.autoProbeSchedulerActive, false, 'dispose deactivates auto-probe scheduler')
+    await new Promise((r) => setTimeout(r, 60))
+    eq(fx.probeCalls, 0, 'disposed manager does not fire cancelled timer')
   }
 }
 

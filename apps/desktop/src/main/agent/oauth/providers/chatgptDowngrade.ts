@@ -393,16 +393,53 @@ export function createCodexResponseInspectorStream(opts: {
   })
 }
 
-const PROBE_PUZZLE = [
-  'Solve this carefully. Compute (37 * 43) - (19 * 28).',
-  'Think step by step internally, then reply with ONLY the final integer and nothing else.',
-].join(' ')
+export const CHATGPT_AUTO_PROBE_INTERVAL_MS = 72 * 60 * 60 * 1000
 
-function parseFinalInteger(text: string): number | undefined {
-  const matches = text.match(/-?\d+/g)
-  if (!matches || matches.length === 0) return undefined
-  const n = Number(matches[matches.length - 1])
-  return Number.isFinite(n) ? n : undefined
+export const CHATGPT_PROBE_MAX_ATTEMPTS = 3
+
+export const CHATGPT_PROBE_FLAGSHIP_MODELS = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-5.4', 'gpt-5.3-codex'] as const
+
+export const CHATGPT_CANDY_PROBE_PROMPT = [
+  '不使用任何外部工具回答以下问题：',
+  '',
+  '在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）',
+  '',
+  '        苹果味  桃子味  西瓜味',
+  '圆形       7      9      8',
+  '五角星形   7      6      4',
+].join('\n')
+
+export function hasStandalone21(text: string): boolean {
+  return /(?:^|[^0-9])21(?:$|[^0-9])/.test(text)
+}
+
+function abortError(): Error {
+  const err = new Error('ChatGPT probe aborted')
+  err.name = 'AbortError'
+  return err
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal?.aborted) return Promise.reject(abortError())
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError())
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      reject(abortError())
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export async function runChatgptDowngradeProbe(opts: {
@@ -416,22 +453,25 @@ export async function runChatgptDowngradeProbe(opts: {
   requestedModel: string
   signal?: AbortSignal
   nowMs?: () => number
+  maxAttempts?: number
+  retryDelayMs?: number
 }): Promise<ChatgptProbeResult> {
   const now = opts.nowMs ?? (() => Date.now())
   const requestedModel = opts.requestedModel
-  const startMs = now()
+  const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? CHATGPT_PROBE_MAX_ATTEMPTS))
+  const retryDelayMs = opts.retryDelayMs ?? 1000
   const bodyObj = {
     model: requestedModel,
     stream: true,
     store: false,
-    reasoning: { effort: 'high' },
+    reasoning: { effort: 'low' },
     include: ['reasoning.encrypted_content'],
     input: [{
       role: 'user',
-      content: [{ type: 'input_text', text: PROBE_PUZZLE }],
+      content: [{ type: 'input_text', text: CHATGPT_CANDY_PROBE_PROMPT }],
     }],
   }
-  const res = await opts.forwardRequest({
+  const request = {
     method: 'POST',
     path: '/responses',
     search: '',
@@ -441,53 +481,100 @@ export async function runChatgptDowngradeProbe(opts: {
       'x-fatiao-internal-probe': '1',
     },
     body: new TextEncoder().encode(JSON.stringify(bodyObj)),
-  })
-
-  const headerHit = inspectCodexHeadersForDowngrade(requestedModel, res.headers)
-  let ttftMs: number | undefined
-  let reasoningTokens: number | undefined
-  let responseModel: string | undefined
-  let answerText = ''
-  let fullText = ''
-
-  const processJson = (json: unknown): void => {
-    const model = extractResponseModelFromJson(json)
-    if (model) responseModel = model
-    const rt = extractReasoningTokensFromJson(json)
-    if (rt !== undefined) reasoningTokens = rt
-    const root = json as Record<string, unknown>
-    if (root && typeof root === 'object') {
-      const type = typeof root.type === 'string' ? root.type : ''
-      if (type === 'response.output_text.delta' && typeof root.delta === 'string') {
-        answerText += root.delta
-      }
-      if (type === 'response.completed' || type === 'response.done') {
-        const fromCompleted = extractAnswerFromCompleted(root)
-        if (fromCompleted) answerText = fromCompleted
-      }
-      if (!type) {
-        const fromCompleted = extractAnswerFromCompleted(root)
-        if (fromCompleted) answerText = fromCompleted
-      }
-    }
   }
 
-  if (res.body) {
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let lineBuf = ''
+  if (opts.signal?.aborted) throw abortError()
+
+  let lastRetryableError: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (opts.signal?.aborted) throw abortError()
+    const startMs = now()
+
+    const retryOrThrow = async (err: unknown): Promise<void> => {
+      lastRetryableError = err
+      if (opts.signal?.aborted) throw abortError()
+      if (attempt >= maxAttempts) throw err instanceof Error ? err : new Error(String(err))
+      await sleepWithSignal(retryDelayMs, opts.signal)
+    }
+
+    let res: Response
     try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value || value.byteLength === 0) continue
-        if (ttftMs === undefined) {
-          const textProbe = decoder.decode(value, { stream: true })
-          if (textProbe.trim().length > 0) {
-            ttftMs = Math.max(0, now() - startMs)
+      res = await opts.forwardRequest(request)
+    } catch (err) {
+      if (opts.signal?.aborted) throw abortError()
+      await retryOrThrow(err)
+      continue
+    }
+
+    if (!res.ok) {
+      try { await res.body?.cancel() } catch { /* ignore */ }
+      if (res.status === 408 || res.status === 429 || res.status >= 500) {
+        await retryOrThrow(new Error(`ChatGPT probe failed with HTTP ${res.status}`))
+        continue
+      }
+      throw new Error(`ChatGPT probe failed with HTTP ${res.status}`)
+    }
+
+    const headerHit = inspectCodexHeadersForDowngrade(requestedModel, res.headers)
+    let ttftMs: number | undefined
+    let reasoningTokens: number | undefined
+    let responseModel: string | undefined
+    let answerText = ''
+    let fullText = ''
+
+    const processJson = (json: unknown): void => {
+      const model = extractResponseModelFromJson(json)
+      if (model) responseModel = model
+      const rt = extractReasoningTokensFromJson(json)
+      if (rt !== undefined) reasoningTokens = rt
+      const root = json as Record<string, unknown>
+      if (root && typeof root === 'object') {
+        const type = typeof root.type === 'string' ? root.type : ''
+        if (type === 'response.output_text.delta' && typeof root.delta === 'string') {
+          answerText += root.delta
+        }
+        if (type === 'response.completed' || type === 'response.done') {
+          const fromCompleted = extractAnswerFromCompleted(root)
+          if (fromCompleted) answerText = fromCompleted
+        }
+        if (!type) {
+          const fromCompleted = extractAnswerFromCompleted(root)
+          if (fromCompleted) answerText = fromCompleted
+        }
+      }
+    }
+
+    let streamFailed = false
+    if (res.body) {
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let lineBuf = ''
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.byteLength === 0) continue
+          if (ttftMs === undefined) {
+            const textProbe = decoder.decode(value, { stream: true })
+            if (textProbe.trim().length > 0) {
+              ttftMs = Math.max(0, now() - startMs)
+            }
+            fullText += textProbe
+            lineBuf += textProbe
+            const lines = lineBuf.split(/\r?\n/)
+            lineBuf = lines.pop() ?? ''
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed) continue
+              const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed
+              if (!payload || payload === '[DONE]' || !payload.startsWith('{')) continue
+              try { processJson(JSON.parse(payload)) } catch { /* partial/ignore */ }
+            }
+            continue
           }
-          fullText += textProbe
-          lineBuf += textProbe
+          const text = decoder.decode(value, { stream: true })
+          fullText += text
+          lineBuf += text
           const lines = lineBuf.split(/\r?\n/)
           lineBuf = lines.pop() ?? ''
           for (const line of lines) {
@@ -495,123 +582,121 @@ export async function runChatgptDowngradeProbe(opts: {
             if (!trimmed) continue
             const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed
             if (!payload || payload === '[DONE]' || !payload.startsWith('{')) continue
-            try { processJson(JSON.parse(payload)) } catch { /* partial/ignore */ }
+            try { processJson(JSON.parse(payload)) } catch { /* ignore */ }
           }
-          continue
         }
-        const text = decoder.decode(value, { stream: true })
-        fullText += text
-        lineBuf += text
-        const lines = lineBuf.split(/\r?\n/)
-        lineBuf = lines.pop() ?? ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
+        const tail = decoder.decode()
+        if (tail) {
+          fullText += tail
+          lineBuf += tail
+        }
+        if (lineBuf.trim()) {
+          const trimmed = lineBuf.trim()
           const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed
-          if (!payload || payload === '[DONE]' || !payload.startsWith('{')) continue
-          try { processJson(JSON.parse(payload)) } catch { /* ignore */ }
+          if (payload && payload !== '[DONE]' && payload.startsWith('{')) {
+            try { processJson(JSON.parse(payload)) } catch { /* ignore */ }
+          }
         }
-      }
-      const tail = decoder.decode()
-      if (tail) {
-        fullText += tail
-        lineBuf += tail
-      }
-      if (lineBuf.trim()) {
-        const trimmed = lineBuf.trim()
-        const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed
-        if (payload && payload !== '[DONE]' && payload.startsWith('{')) {
-          try { processJson(JSON.parse(payload)) } catch { /* ignore */ }
+      } catch (err) {
+        if (opts.signal?.aborted) {
+          try { reader.releaseLock() } catch { /* ignore */ }
+          throw abortError()
         }
+        streamFailed = true
+        try { await res.body?.cancel() } catch { /* ignore */ }
+        await retryOrThrow(err)
+      } finally {
+        try { reader.releaseLock() } catch { /* ignore */ }
       }
-    } finally {
-      try { reader.releaseLock() } catch { /* ignore */ }
     }
-  }
+    if (streamFailed) continue
 
-  // Fallback parse for whole-body non-SSE JSON or partial SSE.
-  if (fullText && !answerText) {
-    try {
-      const whole = JSON.parse(fullText)
-      processJson(whole)
-    } catch { /* not plain JSON */ }
-  }
-  if (reasoningTokens === undefined && fullText) {
-    const re = /"reasoning_tokens"\s*:\s*(\d+)/g
-    let m: RegExpExecArray | null
-    while ((m = re.exec(fullText)) !== null) {
-      const n = Number(m[1])
-      if (Number.isFinite(n)) reasoningTokens = n
+    // Fallback parse for whole-body non-SSE JSON or partial SSE.
+    if (fullText && !answerText) {
+      try {
+        const whole = JSON.parse(fullText)
+        processJson(whole)
+      } catch { /* not plain JSON */ }
     }
-  }
-  if (!responseModel && fullText) {
-    const re = /"model"\s*:\s*"([^"]+)"/g
-    let m: RegExpExecArray | null
-    while ((m = re.exec(fullText)) !== null) {
-      if (m[1]) responseModel = m[1]
+    if (reasoningTokens === undefined && fullText) {
+      const re = /"reasoning_tokens"\s*:\s*(\d+)/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(fullText)) !== null) {
+        const n = Number(m[1])
+        if (Number.isFinite(n)) reasoningTokens = n
+      }
     }
-  }
+    if (!responseModel && fullText) {
+      const re = /"model"\s*:\s*"([^"]+)"/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(fullText)) !== null) {
+        if (m[1]) responseModel = m[1]
+      }
+    }
 
-  const engineIds = extractEngineIdsFromText(fullText)
-  const mappedEngineIds = engineIds.map((id) => mapEngineIdToModelName(id)).filter(Boolean)
-  const downgradedEngine = mappedEngineIds.find((m) => isModelDowngraded(requestedModel, m))
-  const detectedModel = mappedEngineIds[0] || responseModel || requestedModel
+    const engineIds = extractEngineIdsFromText(fullText)
+    const mappedEngineIds = engineIds.map((id) => mapEngineIdToModelName(id)).filter(Boolean)
+    const downgradedEngine = mappedEngineIds.find((m) => isModelDowngraded(requestedModel, m))
+    const detectedModel = mappedEngineIds[0] || responseModel || requestedModel
 
-  // 1. Hard signals.
-  if (headerHit?.downgraded) {
+    // 1. Hard signals — immediate downgraded verdict, never retried.
+    if (headerHit?.downgraded) {
+      return {
+        downgraded: true,
+        requestedModel,
+        actualModel: headerHit.actualModel,
+        reason: headerHit.reason,
+        ttftMs,
+        reasoningTokens,
+      }
+    }
+    if (downgradedEngine) {
+      return {
+        downgraded: true,
+        requestedModel,
+        actualModel: downgradedEngine,
+        reason: 'engine_ids_downgrade',
+        ttftMs,
+        reasoningTokens,
+      }
+    }
+    if (responseModel && isModelDowngraded(requestedModel, responseModel)) {
+      return {
+        downgraded: true,
+        requestedModel,
+        actualModel: responseModel,
+        reason: 'response_model_mismatch',
+        ttftMs,
+        reasoningTokens,
+      }
+    }
+
+    // 2. Unusable completion (no answer) — retryable.
+    if (answerText.trim().length === 0) {
+      await retryOrThrow(new Error('ChatGPT probe returned empty completion'))
+      continue
+    }
+
+    // 3. Answer grading via the candy puzzle — wrong answers are final.
+    if (hasStandalone21(answerText)) {
+      return {
+        downgraded: false,
+        requestedModel,
+        actualModel: detectedModel || requestedModel,
+        ttftMs,
+        reasoningTokens,
+      }
+    }
     return {
       downgraded: true,
       requestedModel,
-      actualModel: headerHit.actualModel,
-      reason: headerHit.reason,
+      reason: 'probe_candy_wrong_answer',
       ttftMs,
       reasoningTokens,
     }
   }
-  if (downgradedEngine) {
-    return {
-      downgraded: true,
-      requestedModel,
-      actualModel: downgradedEngine,
-      reason: 'engine_ids_downgrade',
-      ttftMs,
-      reasoningTokens,
-    }
-  }
-  if (responseModel && isModelDowngraded(requestedModel, responseModel)) {
-    return {
-      downgraded: true,
-      requestedModel,
-      actualModel: responseModel,
-      reason: 'response_model_mismatch',
-      ttftMs,
-      reasoningTokens,
-    }
-  }
 
-  // 2. Behavioral fallback.
-  const expected = 1059
-  const actualAnswer = parseFinalInteger(answerText)
-  const answerWrong = actualAnswer !== expected
-  const shallowReasoning = (reasoningTokens !== undefined && reasoningTokens < 80) ||
-    (ttftMs !== undefined && ttftMs < 2500)
-  if (answerWrong && shallowReasoning) {
-    return {
-      downgraded: true,
-      requestedModel,
-      actualModel: 'unknown (shallow reasoning)',
-      reason: 'probe_behavioral_degraded',
-      ttftMs,
-      reasoningTokens,
-    }
-  }
-
-  // 3. Healthy.
-  return {
-    downgraded: false,
-    requestedModel,
-    actualModel: detectedModel || requestedModel,
-    ttftMs,
-    reasoningTokens,
-  }
+  throw lastRetryableError instanceof Error
+    ? lastRetryableError
+    : new Error('ChatGPT probe failed')
 }

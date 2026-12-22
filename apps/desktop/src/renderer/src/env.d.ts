@@ -341,6 +341,7 @@ interface ChatgptDowngradeStatus {
   detectedAt?: string
   source?: 'passive' | 'probe'
   lastProbeAt?: string
+  lastAutoProbeAt?: string
   probeCooldownUntil?: string
 }
 

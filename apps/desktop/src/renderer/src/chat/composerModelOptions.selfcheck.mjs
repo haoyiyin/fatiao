@@ -10,7 +10,12 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-import { ADD_MODEL_OPTION_VALUE, withAddModelRow, isAddModelValue } from './composerModelOptions.ts'
+import {
+  ADD_MODEL_OPTION_VALUE,
+  formatDowngradedBadge,
+  isAddModelValue,
+  withAddModelRow,
+} from './composerModelOptions.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const composerSrc = readFileSync(join(here, 'ChatComposer.tsx'), 'utf8')
@@ -49,6 +54,17 @@ check('isAddModelValue(sentinel) true', isAddModelValue(ADD_MODEL_OPTION_VALUE) 
 check('isAddModelValue(undefined) false', isAddModelValue(undefined) === false)
 check('isAddModelValue(x::y) false', isAddModelValue('x::y') === false)
 check('isAddModelValue("") false', isAddModelValue('') === false)
+
+const zhDowngraded = formatDowngradedBadge('zh')
+check(
+  "formatDowngradedBadge('zh') returns localized downgraded badge",
+  zhDowngraded.text === '已降智' && zhDowngraded.tone === 'downgraded',
+)
+const enDowngraded = formatDowngradedBadge('en')
+check(
+  "formatDowngradedBadge('en') returns localized downgraded badge",
+  enDowngraded.text === 'Downgraded' && enDowngraded.tone === 'downgraded',
+)
 
 // ---- source guards ------------------------------------------------------
 function composerGuardFailures(src) {

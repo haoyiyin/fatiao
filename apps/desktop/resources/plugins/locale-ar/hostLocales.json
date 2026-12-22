@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "التزامن وحدود المعدل",
     "oauth.sharing.limitsConcurrencyLabel": "أقصى تزامن",
     "oauth.sharing.limitsRpmLabel": "أقصى عدد طلبات في الدقيقة (RPM)",
-    "oauth.sharing.limitsRiskNote": "يتناسب التزامن وعدد الطلبات في الدقيقة طرديًا مع المخاطرة والعائد: القيم الأعلى تزيد احتمال أرباح المشاركة، لكنها ترفع أيضًا خطر حدود المعدل من المزوّد أو تخفيض الحساب. القيم الافتراضية: تزامن 3، و20 طلبًا في الدقيقة.",
+    "oauth.sharing.limitsRiskNote": "يتناسب التزامن وعدد الطلبات في الدقيقة طرديًا مع المخاطرة والعائد: القيم الأعلى تزيد احتمال أرباح المشاركة، لكنها ترفع أيضًا خطر حدود المعدل من المزوّد أو تخفيض الحساب. القيم الافتراضية: تزامن {concurrency}، و{rpm} طلبًا في الدقيقة.",
     "oauth.sharing.limitsSave": "حفظ",
     "oauth.sharing.limitsSaving": "جارٍ الحفظ…",
     "oauth.sharing.limitsErrorRange": "يجب أن يكون التزامن عددًا صحيحًا بين 1 و16، وعدد الطلبات في الدقيقة عددًا صحيحًا بين 1 و120.",
@@ -988,8 +988,8 @@
     "oauth.sharing.giftCardDeleteFailed": "تعذر حذف بطاقة الهدية. حاول مرة أخرى.",
     "oauth.sharing.giftCardCreateSuccess": "تم إنشاء بطاقة الهدية.",
     "oauth.sharing.giftCardLimitReached": "لقد بلغت الحد الأقصى البالغ {max} بطاقات هدايا نشطة.",
-    "oauth.chatgpt.downgradeNotice": "تم اكتشاف تخفيض ChatGPT (المطلوب {requested} ← الفعلي {actual}). تم إيقاف المشاركة تلقائيًا ولا يمكن إعادة تفعيلها حتى التعافي.",
-    "oauth.chatgpt.downgradeNoticeActual": "تم اكتشاف تخفيض ChatGPT (النموذج الفعلي: {actual}). تم إيقاف المشاركة تلقائيًا ولا يمكن إعادة تفعيلها حتى التعافي.",
+    "oauth.chatgpt.downgradeNotice": "تم اكتشاف تخفيض ChatGPT (المطلوب {requested} ← الفعلي {actual}). تم إيقاف المشاركة والاستخدام المحلي تلقائيًا حتى التعافي.",
+    "oauth.chatgpt.downgradeNoticeActual": "تم اكتشاف تخفيض ChatGPT (النموذج الفعلي: {actual}). تم إيقاف المشاركة والاستخدام المحلي تلقائيًا حتى التعافي.",
     "oauth.chatgpt.recheck": "إعادة الفحص",
     "oauth.chatgpt.rechecking": "جارٍ الفحص…",
     "oauth.chatgpt.recheckCooldown": "إعادة الفحص ({time})",
@@ -1022,6 +1022,9 @@
     "settings.approval.scopeSession": "الجلسة",
     "settings.approval.scopeProject": "المشروع",
     "settings.approval.revoke": "إبطال",
-    "settings.approval.clearAll": "مسح الكل"
+    "settings.approval.clearAll": "مسح الكل",
+    "oauth.chatgpt.downgradeNoticeProbe": "تم اكتشاف تخفيض ChatGPT (فشل الفحص النشط على {requested}). تم إيقاف المشاركة والاستخدام المحلي تلقائيًا حتى التعافي.",
+    "composer.model.badge.downgraded": "مخفّض",
+    "chat.err.E_CHATGPT_DOWNGRADED": "حساب ChatGPT الخاص بك في حالة تخفيض حاليًا. تم إيقاف المشاركة والاستخدام المحلي مؤقتًا. بدّل إلى نموذج آخر أو أعد الفحص في الإعدادات ← النموذج."
   }
 }

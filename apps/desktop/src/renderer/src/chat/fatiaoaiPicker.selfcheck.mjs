@@ -76,6 +76,7 @@ const composerSrc = read('ChatComposer.tsx')
 const newTaskSrc = read('NewTaskPage.tsx')
 const pickerSrc = read('ModelPicker.tsx')
 const cssSrc = readFileSync(join(here, '..', 'App.css'), 'utf8')
+const bridgeSrc = readFileSync(join(here, '..', 'hooks', 'useAgentBridge.ts'), 'utf8')
 
 let passed = 0
 let failed = 0
@@ -547,6 +548,31 @@ function hookGuardFailures(src) {
   if (!src.includes("t === 'login_done' || t === 'oauth_providers_changed') void load(true)")) {
     failures.push('model-auth events no longer force a reload after login/logout')
   }
+  if (!src.includes('downgradedProviders?: string[]')) {
+    failures.push('statusRes type no longer declares downgradedProviders')
+  }
+  if (!src.includes('statusRes.value.downgradedProviders')) {
+    failures.push('hook no longer reads downgradedProviders from modelAuthStatus')
+  }
+  if (!src.includes('const downgradedProviders = new Set<string>(')) {
+    failures.push('hook no longer builds the downgraded provider set')
+  }
+  if (!src.includes('const isDowngraded = downgradedProviders.has(m.providerId)')) {
+    failures.push('runnable model rows no longer detect downgraded providers')
+  }
+  if (!src.includes('formatDowngradedBadge(resolvedLocale)')) {
+    failures.push('downgraded model rows are not tagged with formatDowngradedBadge')
+  }
+  if (!src.includes('...(isDowngraded ? { downgraded: true } : {})')) {
+    failures.push('downgraded model rows lost their downgraded flag')
+  }
+  if (src.includes('if (isDowngraded) continue')) {
+    failures.push('downgraded provider rows must stay in opts')
+  }
+  if (!src.includes('if (o.downgraded === true) {') ||
+      !src.includes('formatDowngradedBadge(locale ?? getCurrentLocale())')) {
+    failures.push('withLocalizedBadge no longer re-localizes downgraded badges')
+  }
   return failures
 }
 
@@ -596,7 +622,7 @@ function composerGuardFailures(src, mount) {
 
 function pickerGuardFailures(src) {
   const failures = []
-  if (!/badge\?: \{ text: string; tone: 'discount' \| 'free' \}/.test(src)) {
+  if (!/badge\?: \{ text: string; tone: 'discount' \| 'free' \| 'downgraded' \}/.test(src)) {
     failures.push('ModelPickerOption lost its badge shape')
   }
   const labelToken = '<span className="ft-composer-option-label">{option.label}</span>'
@@ -678,6 +704,21 @@ function cssGuardFailures(cssText) {
   if (free === null || !/color:\s*var\(--ft-ok\)/.test(free)) {
     failures.push('.ft-model-picker-badge-free must use var(--ft-ok)')
   }
+  const downgraded = cssRuleBody(cssText, '.ft-model-picker-badge-downgraded {')
+  if (downgraded === null || !/color:\s*var\(--ft-warn\)/.test(downgraded)) {
+    failures.push('.ft-model-picker-badge-downgraded must use var(--ft-warn)')
+  }
+  return failures
+}
+
+function bridgeErrorGuardFailures(src) {
+  const failures = []
+  const at = src.indexOf('const ERR_KEYS = new Set([')
+  const end = at === -1 ? -1 : src.indexOf('])', at)
+  const block = at !== -1 && end > at ? src.slice(at, end) : ''
+  if (!block.includes("'E_CHATGPT_DOWNGRADED'")) {
+    failures.push('ERR_KEYS must include E_CHATGPT_DOWNGRADED')
+  }
   return failures
 }
 
@@ -744,6 +785,8 @@ check('NewTaskPage onOpen wiring guard green', composerOpenGuardFailures(newTask
 for (const why of composerOpenGuardFailures(newTaskSrc)) console.log(`     ${why}`)
 check('App.css badge guards green', cssGuardFailures(cssSrc).length === 0)
 for (const why of cssGuardFailures(cssSrc)) console.log(`     ${why}`)
+check('useAgentBridge error whitelist guards green', bridgeErrorGuardFailures(bridgeSrc).length === 0)
+for (const why of bridgeErrorGuardFailures(bridgeSrc)) console.log(`     ${why}`)
 
 /* ── 4. negative controls ──────────────────────────────────────────────────── */
 
@@ -827,6 +870,29 @@ check(
   'red: hook stops listening for focus/visibility',
   hookLiveGuardFailures(
     mutate(mutate(hookSrc, "window.addEventListener('focus'", "window.addEventListener('blur'"), "document.addEventListener('visibilitychange'", "document.addEventListener('scroll'"),
+  ).length > 0,
+)
+
+check(
+  'red: hook stops marking downgraded provider rows',
+  hookGuardFailures(
+    mutate(hookSrc, '...(isDowngraded ? { downgraded: true } : {})', ''),
+  ).length > 0,
+)
+check(
+  'red: App.css downgraded colour swapped to danger',
+  cssGuardFailures(
+    mutate(
+      cssSrc,
+      '.ft-model-picker-badge-downgraded {\n  color: var(--ft-warn);\n}',
+      '.ft-model-picker-badge-downgraded {\n  color: var(--ft-danger);\n}',
+    ),
+  ).length > 0,
+)
+check(
+  'red: ERR_KEYS drops E_CHATGPT_DOWNGRADED',
+  bridgeErrorGuardFailures(
+    mutate(bridgeSrc, "  'E_CHATGPT_DOWNGRADED',\n", ''),
   ).length > 0,
 )
 

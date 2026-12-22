@@ -137,6 +137,18 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         return
       }
 
+      const blocked = opts.isProviderBlocked?.(providerId)
+      if (blocked) {
+        json(res, 403, {
+          error: {
+            code: blocked.code,
+            message: blocked.message,
+            type: 'provider_downgraded_error',
+          },
+        })
+        return
+      }
+
       let cred: Credential | undefined
       try {
         cred = await credentialStore.read(providerId)

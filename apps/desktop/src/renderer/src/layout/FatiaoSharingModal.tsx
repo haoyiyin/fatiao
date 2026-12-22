@@ -65,6 +65,12 @@ function snapshotRecord(rec: Record<string, unknown> | null): Record<string, unk
   return rec && typeof rec.enabled === 'boolean' ? rec : null
 }
 
+export function defaultSharingLimitsForProvider(providerId?: string): { maxConcurrency: number; maxRpm: number } {
+  return providerId === 'google-antigravity-acp'
+    ? { maxConcurrency: 5, maxRpm: 30 }
+    : { maxConcurrency: 3, maxRpm: 20 }
+}
+
 function readLimitNumber(value: unknown, fallback: number): number {
   const parsed =
     typeof value === 'number' && Number.isFinite(value)
@@ -90,6 +96,8 @@ export function normalizeChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus 
   if (rec.source === 'passive' || rec.source === 'probe') out.source = rec.source
   const lastProbeAt = readText(rec.lastProbeAt)
   if (lastProbeAt) out.lastProbeAt = lastProbeAt
+  const lastAutoProbeAt = readText(rec.lastAutoProbeAt)
+  if (lastAutoProbeAt) out.lastAutoProbeAt = lastAutoProbeAt
   const probeCooldownUntil = readText(rec.probeCooldownUntil)
   if (probeCooldownUntil) out.probeCooldownUntil = probeCooldownUntil
   return out
@@ -170,6 +178,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     const providerId = readText(rec.providerId ?? rec.id)
     if (!providerId) continue
     const paused = rec.paused === true
+    const defaults = defaultSharingLimitsForProvider(providerId)
     const matchedModels = Array.isArray(rec.matchedModels)
       ? rec.matchedModels.map((model) => readText(model)).filter((model): model is string => model !== null)
       : []
@@ -181,8 +190,8 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       paused,
       matchedModelCount: readNumber(rec.matchedModelCount ?? matchedModels.length),
       matchedModels,
-      maxConcurrency: readLimitNumber(rec.maxConcurrency, 3),
-      maxRpm: readLimitNumber(rec.maxRpm, 20),
+      maxConcurrency: readLimitNumber(rec.maxConcurrency, defaults.maxConcurrency),
+      maxRpm: readLimitNumber(rec.maxRpm, defaults.maxRpm),
     }
     const autoPauseReason = readText(rec.autoPauseReason)
     if (autoPauseReason) provider.autoPauseReason = autoPauseReason

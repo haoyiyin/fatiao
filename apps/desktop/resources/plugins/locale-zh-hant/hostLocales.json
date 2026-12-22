@@ -955,7 +955,7 @@
     "oauth.sharing.limitsTitle": "並發與頻率限制",
     "oauth.sharing.limitsConcurrencyLabel": "最大並發數",
     "oauth.sharing.limitsRpmLabel": "每分鐘最大發出數 (RPM)",
-    "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：3 並發、20 次/分鐘。",
+    "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：{concurrency} 並發、{rpm} 次/分鐘。",
     "oauth.sharing.limitsSave": "儲存",
     "oauth.sharing.limitsSaving": "儲存中…",
     "oauth.sharing.limitsErrorRange": "並發數需為 1–16 的整數，每分鐘發出數需為 1–120 的整數。",
@@ -988,8 +988,8 @@
     "oauth.sharing.giftCardDeleteFailed": "刪除禮品卡失敗，請稍後再試。",
     "oauth.sharing.giftCardCreateSuccess": "禮品卡建立成功。",
     "oauth.sharing.giftCardLimitReached": "生效中的禮品卡已達上限 {max} 張。",
-    "oauth.chatgpt.downgradeNotice": "已偵測到 ChatGPT 降智（請求 {requested} → 實際 {actual}），已自動停止共享，降智期間無法開啟共享。",
-    "oauth.chatgpt.downgradeNoticeActual": "已偵測到 ChatGPT 降智（實際模型：{actual}），已自動停止共享，降智期間無法開啟共享。",
+    "oauth.chatgpt.downgradeNotice": "已偵測到 ChatGPT 降智（請求 {requested} → 實際 {actual}），已自動暫停共享與本地使用，恢復前無法使用。",
+    "oauth.chatgpt.downgradeNoticeActual": "已偵測到 ChatGPT 降智（實際模型：{actual}），已自動暫停共享與本地使用，恢復前無法使用。",
     "oauth.chatgpt.recheck": "重新檢測",
     "oauth.chatgpt.rechecking": "檢測中…",
     "oauth.chatgpt.recheckCooldown": "重新檢測 ({time})",
@@ -1022,6 +1022,9 @@
     "settings.approval.scopeSession": "工作階段",
     "settings.approval.scopeProject": "專案",
     "settings.approval.revoke": "撤銷",
-    "settings.approval.clearAll": "全部清除"
+    "settings.approval.clearAll": "全部清除",
+    "oauth.chatgpt.downgradeNoticeProbe": "已偵測到 ChatGPT 降智（主動探測未通過：{requested}），已自動暫停共享與本地使用，恢復前無法使用。",
+    "composer.model.badge.downgraded": "已降智",
+    "chat.err.E_CHATGPT_DOWNGRADED": "目前 ChatGPT 帳號處於降智狀態，已暫停共享與本地使用。請切換其他模型，或前往「設定 → 模型」重新檢測。"
   }
 }
