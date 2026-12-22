@@ -64,7 +64,7 @@ export type ModelPickerOption = {
   /** The model's `providerId::modelId`, or the add-model sentinel. */
   value: string
   label: string
-  badge?: { text: string; tone: 'discount' | 'free' }
+  badge?: { text: string; tone: 'discount' | 'free' | 'downgraded' }
 }
 
 export type ModelPickerProps = {

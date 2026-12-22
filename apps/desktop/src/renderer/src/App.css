@@ -2139,6 +2139,9 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-model-picker-badge-free {
   color: var(--ft-ok);
 }
+.ft-model-picker-badge-downgraded {
+  color: var(--ft-warn);
+}
 /* The level slot is pushed to the row's RIGHT edge and never shrinks: the level
    word is 1–2 glyphs, the model label takes every remaining pixel and ellipsizes. */
 .ft-composer-level-slot {

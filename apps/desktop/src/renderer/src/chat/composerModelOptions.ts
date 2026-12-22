@@ -22,7 +22,7 @@ export function isAddModelValue(v: string | undefined): boolean {
   return v === ADD_MODEL_OPTION_VALUE
 }
 
-export type ModelPickerBadge = { text: string; tone: 'discount' | 'free' }
+export type ModelPickerBadge = { text: string; tone: 'discount' | 'free' | 'downgraded' }
 
 /**
  * Sentinel prefix for FatiaoAI catalogue rows shown while signed out. Clicking one
@@ -60,4 +60,9 @@ export function formatFatiaoAiDiscountBadge(
     if (pct >= 1) return { text: t(resolvedLocale, 'composer.model.badge.discount', { pct: String(pct) }), tone: 'discount' }
   }
   return undefined
+}
+
+export function formatDowngradedBadge(locale?: string): ModelPickerBadge {
+  const resolvedLocale = locale ?? getCurrentLocale()
+  return { text: t(resolvedLocale, 'composer.model.badge.downgraded'), tone: 'downgraded' }
 }
