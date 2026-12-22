@@ -617,6 +617,80 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     }
   }
 
+  // Test 16: explicit force refresh invalidates discovered-model cache; non-force keeps it
+  {
+    const indexMod = await import('./index.ts');
+    const ipcMod = await import('./ipc.ts');
+    const registryMod = await import('./registry.ts');
+    try {
+      ipcMod.registerOAuthIpc(() => mockWin);
+      let callsA = 0;
+      let callsB = 0;
+      const cacheAdapterA = {
+        id: 'test-cache-a',
+        displayName: 'Cache A',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'anthropic-messages',
+        async login(ctx) {},
+        logout() {},
+        async refreshQuota() { return { status: 'ok', windows: [] }; },
+        async listModels() { callsA++; return [{ id: 'fresh-a', api: 'anthropic-messages' }]; },
+      };
+      const cacheAdapterB = {
+        id: 'test-cache-b',
+        displayName: 'Cache B',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'openai-completions',
+        async login(ctx) {},
+        logout() {},
+        async refreshQuota() { return { status: 'ok', windows: [] }; },
+        async listModels() { callsB++; return [{ id: 'fresh-b', api: 'openai-completions' }]; },
+      };
+      registryMod.registerOAuthAdapter(cacheAdapterA);
+      registryMod.registerOAuthAdapter(cacheAdapterB);
+      const handler = globalThis.__oauthTestIpcMap.get('modelAuth:oauthRefreshQuota');
+      assert(typeof handler === 'function', 'oauthRefreshQuota handler should be registered');
+
+      const cred = { type: 'oauth', access: 'tok', refresh: 'ref', expires: Date.now() + 3600_000 };
+      const seedA = () => indexMod.syncDiscoveredOAuthModels('test-cache-a', [{ id: 'cached-a', api: 'anthropic-messages' }]);
+      const seedB = () => indexMod.syncDiscoveredOAuthModels('test-cache-b', [{ id: 'cached-b', api: 'openai-completions' }]);
+
+      // force:false keeps provider A's cached model list intact
+      seedA();
+      const resFalse = await handler(null, { providerId: 'test-cache-a', force: false });
+      assert(resFalse.ok === true, 'force:false refreshQuota should succeed');
+      const discoveredFalse = await indexMod.discoverProviderModels(cacheAdapterA, cred);
+      assert(discoveredFalse.models[0]?.id === 'cached-a', 'force:false keeps cached discovered models');
+      assert(callsA === 0, 'force:false does not call adapter.listModels');
+
+      // force:true with providerId clears provider A's cache
+      const resTrueOne = await handler(null, { providerId: 'test-cache-a', force: true });
+      assert(resTrueOne.ok === true, 'force:true provider refreshQuota should succeed');
+      const discoveredTrueOne = await indexMod.discoverProviderModels(cacheAdapterA, cred);
+      assert(discoveredTrueOne.models[0]?.id === 'fresh-a', 'force:true with providerId invalidates that provider cache');
+      assert(callsA === 1, 'force:true with providerId discovers fresh models for that provider');
+
+      // force:true without providerId clears all cached providers
+      seedA();
+      seedB();
+      const resTrueAll = await handler(null, { force: true });
+      assert(resTrueAll.ok === true, 'force:true global refreshQuota should succeed');
+      const discoveredAllA = await indexMod.discoverProviderModels(cacheAdapterA, cred);
+      const discoveredAllB = await indexMod.discoverProviderModels(cacheAdapterB, cred);
+      assert(discoveredAllA.models[0]?.id === 'fresh-a', 'force:true without providerId invalidates provider A cache');
+      assert(discoveredAllB.models[0]?.id === 'fresh-b', 'force:true without providerId invalidates provider B cache');
+      assert(callsA === 2 && callsB === 1, 'force:true without providerId rediscovers all cached providers');
+
+      pass();
+    } finally {
+      registryMod.unregisterOAuthAdapter('test-cache-a');
+      registryMod.unregisterOAuthAdapter('test-cache-b');
+      indexMod.invalidateOAuthModelsCache();
+    }
+  }
+
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(0);
 

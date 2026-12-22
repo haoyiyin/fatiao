@@ -2530,4 +2530,172 @@ try {
   }
 }
 
+// ── explicit refresh auto-syncs desktop capabilities when mapped models change ──
+{
+  const autoTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-auto-sync-'))
+  let autoSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
+  const autoCreds = new Map()
+  let autoSharable = ['model-a']
+  let autoAdapterModels = ['model-a']
+  let autoSyncAttempts = []
+  let autoFailNextSync = false
+  let autoGiftCardFetches = 0
+  const autoWsMessages = []
+  const autoSockets = new Set()
+
+  const autoServer = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString()
+      const json = (obj, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/v2/provider/desktop/status') {
+        return json({
+          sharableModels: autoSharable,
+          shareBps: 8000,
+          earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true },
+          payouts: [{ id: 'po-auto-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }],
+          transfers: [{ id: 'tr-auto-1', amountUnits: '250000000', amountUsd: '2.5', createdAt: '2026-01-01T00:00:00Z' }],
+          giftCards: [giftCardItem()],
+        })
+      }
+      if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') {
+        return json({ payouts: [{ id: 'po-auto-1', status: 'completed', asset: 'USDT', chain: 'BSC', destinationAddress: '0xabc', grossUsd: '5', netUsd: '4.9', createdAt: '2026-01-02T00:00:00Z' }] })
+      }
+      if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') {
+        autoGiftCardFetches += 1
+        return json({ giftCards: [giftCardItem()] })
+      }
+      if (url.pathname === '/v2/provider/desktop/sync') {
+        const parsed = JSON.parse(body || '{}')
+        autoSyncAttempts.push(parsed)
+        if (autoFailNextSync) {
+          autoFailNextSync = false
+          return json({ error: { code: 'E_SYNC_DOWN', message: 'transient sync failure' } }, 500)
+        }
+        // Omit earnings/payouts/transfers/giftCards like the real lean sync response.
+        return json({ sharableModels: autoSharable, nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_AUTOSYNC', nodeId: 'node-auto' })
+      }
+      res.writeHead(404); res.end('{}')
+    })
+  })
+  autoServer.on('upgrade', (req, socket) => {
+    autoSockets.add(socket)
+    const accept = wsAccept(req.headers['sec-websocket-key'])
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    const state = { buf: Buffer.alloc(0) }
+    socket.on('data', (chunk) => {
+      for (const f of decodeFrames(state, chunk)) {
+        if (f.op === 8) { socket.end(); return }
+        if (f.op !== 1) continue
+        const msg = JSON.parse(f.payload.toString())
+        autoWsMessages.push(msg)
+        if (msg.type === 'provider.hello') {
+          sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000 }))
+        }
+      }
+    })
+    socket.on('close', () => autoSockets.delete(socket))
+  })
+  await new Promise((r) => autoServer.listen(0, '127.0.0.1', r))
+  const autoOrigin = `http://127.0.0.1:${autoServer.address().port}`
+  const autoMgr = new SharingManager({
+    dataRoot: autoTmp,
+    credentialStore: {
+      read: async (id) => autoCreds.get(id),
+      modify: async (id, fn) => { const next = await fn(autoCreds.get(id)); if (next) autoCreds.set(id, next); return next },
+      delete: async (id) => { autoCreds.delete(id) },
+    },
+    origin: autoOrigin,
+    getAccessToken: async () => ({ accessToken: 'auto-access', origin: autoOrigin }),
+    listProviders: async () => [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' }],
+    listAdapterModels: async (id) => id === 'deepseek-oauth' ? autoAdapterModels.map((m) => ({ id: m, api: 'anthropic-messages' })) : [],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+    getSettings: () => autoSettings,
+    setSettings: (partial) => { autoSettings = { ...autoSettings, ...partial, pausedProviders: { ...autoSettings.pausedProviders, ...(partial.pausedProviders ?? {}) } }; return autoSettings },
+    backoffMs: [10, 20, 30],
+  })
+  try {
+    // Establish enabled sharing, initial sync, and an open WS session.
+    await autoMgr.setEnabled(true)
+    await waitFor(() => autoWsMessages.some((m) => m.type === 'provider.hello'))
+    await waitFor(() => autoWsMessages.some((m) => m.type === 'provider.heartbeat'))
+    const autoHelloCount = autoWsMessages.filter((m) => m.type === 'provider.hello').length
+    eq(autoHelloCount, 1, 'initial websocket sends exactly one provider.hello')
+
+    // 1) New sharable model -> refresh auto-syncs, heartbeats, never a second hello, preserves financial state.
+    autoAdapterModels = ['model-a', 'model-b']
+    autoSharable = ['model-a', 'model-b']
+    const hbBeforeAuto = autoWsMessages.filter((m) => m.type === 'provider.heartbeat').length
+    const attemptsBeforeAuto = autoSyncAttempts.length
+    const stAuto = await autoMgr.getStatus({ refresh: true })
+    eq(autoSyncAttempts.length, attemptsBeforeAuto + 1, 'refresh auto-syncs once when mapped models change')
+    const autoSyncBody = autoSyncAttempts[autoSyncAttempts.length - 1]
+    ok(autoSyncBody.models.some((m) => m.modelId === 'model-b'), 'auto-sync payload contains newly matched model')
+    await waitFor(() => autoWsMessages.filter((m) => m.type === 'provider.heartbeat').length > hbBeforeAuto)
+    eq(autoWsMessages.filter((m) => m.type === 'provider.hello').length, autoHelloCount, 'auto-sync never sends a second provider.hello')
+    ok(stAuto.giftCards?.[0]?.id === giftCardId, 'auto-sync preserves giftCards snapshot')
+    ok(stAuto.payouts?.[0]?.id === 'po-auto-1', 'auto-sync preserves payouts snapshot')
+    ok(stAuto.transfers?.[0]?.id === 'tr-auto-1', 'auto-sync preserves transfers snapshot')
+    eq(stAuto.earnings?.settledUsd, '20', 'auto-sync preserves earnings snapshot')
+
+    // 2) Same models -> refresh does not redundantly sync.
+    const attemptsBeforeIdem = autoSyncAttempts.length
+    await autoMgr.getStatus({ refresh: true })
+    eq(autoSyncAttempts.length, attemptsBeforeIdem, 'second refresh with unchanged models does not resync')
+
+    // 3) Plain getStatus (without refresh) never auto-syncs even if upstream changed.
+    autoAdapterModels = ['model-a', 'model-b', 'model-c']
+    autoSharable = ['model-a', 'model-b', 'model-c']
+    const attemptsBeforePlain = autoSyncAttempts.length
+    await autoMgr.getStatus()
+    eq(autoSyncAttempts.length, attemptsBeforePlain, 'getStatus without refresh does not auto-sync')
+
+    // 4) Sharing disabled -> refresh with new models does not auto-sync.
+    await autoMgr.setEnabled(false)
+    const attemptsBeforeDisabled = autoSyncAttempts.length
+    autoAdapterModels = ['model-a', 'model-b', 'model-c', 'model-d']
+    autoSharable = ['model-a', 'model-b', 'model-c', 'model-d']
+    const stDisabled = await autoMgr.getStatus({ refresh: true })
+    eq(stDisabled.enabled, false)
+    eq(autoSyncAttempts.length, attemptsBeforeDisabled, 'refresh while sharing disabled does not auto-sync')
+
+    // 5) Transient auto-sync failure: no throw, surfaced error, retried on next refresh.
+    await autoMgr.setEnabled(true)
+    await waitFor(() => autoMsgsOpen(autoWsMessages))
+    autoAdapterModels = ['model-a', 'model-b', 'model-c', 'model-d', 'model-e']
+    autoSharable = ['model-a', 'model-b', 'model-c', 'model-d', 'model-e']
+    autoFailNextSync = true
+    const attemptsBeforeFail = autoSyncAttempts.length
+    const stFailed = await autoMgr.getStatus({ refresh: true })
+    eq(autoSyncAttempts.length, attemptsBeforeFail + 1, 'failed auto-sync attempted once')
+    ok(typeof stFailed.error === 'string' && stFailed.error.includes('E_SYNC_DOWN'), 'failed auto-sync sets status.error')
+    const attemptsAfterFail = autoSyncAttempts.length
+    const stRetry = await autoMgr.getStatus({ refresh: true })
+    eq(autoSyncAttempts.length, attemptsAfterFail + 1, 'subsequent refresh retries auto-sync after failure')
+    ok(autoSyncAttempts[autoSyncAttempts.length - 1].models.some((m) => m.modelId === 'model-e'), 'retry sync contains new model')
+    eq(stRetry.error, undefined, 'successful retry clears error')
+
+    // 6) Removing a model from server sharableModels resyncs reduced list.
+    const attemptsBeforeRemove = autoSyncAttempts.length
+    autoSharable = ['model-a', 'model-b', 'model-c', 'model-d']
+    await autoMgr.getStatus({ refresh: true })
+    eq(autoSyncAttempts.length, attemptsBeforeRemove + 1, 'model removal triggers auto-sync')
+    const reducedSync = autoSyncAttempts[autoSyncAttempts.length - 1]
+    ok(!reducedSync.models.some((m) => m.modelId === 'model-e'), 'removal sync omits removed model')
+    ok(reducedSync.models.some((m) => m.modelId === 'model-a'), 'removal sync retains remaining models')
+  } finally {
+    await autoMgr.dispose().catch(() => {})
+    for (const s of autoSockets) { try { s.destroy() } catch {} }
+    await new Promise((r) => autoServer.close(r))
+    rmSync(autoTmp, { recursive: true, force: true })
+  }
+}
+
+function autoMsgsOpen(msgs) {
+  return msgs.some((m) => m.type === 'provider.hello')
+}
+
 console.log(`sharing.selfcheck: ${n} assertions passed`)
