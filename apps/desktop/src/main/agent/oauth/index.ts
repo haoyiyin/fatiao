@@ -206,7 +206,15 @@ export async function sharingSetProviderPaused(providerId: string, paused: boole
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.setProviderPaused(providerId, paused)
 }
-export async function sharingRequestPayout(params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) {
+export async function sharingSendPayoutAddressCode(params: { email?: string; destinationAddress?: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.sendPayoutAddressCode(params)
+}
+export async function sharingSetPayoutAddress(params: { destinationAddress: string; code: string; email?: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setPayoutAddress(params)
+}
+export async function sharingRequestPayout(params: { amountUsd: string; destinationAddress?: string; idempotencyKey?: string }) {
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.requestPayout(params)
 }

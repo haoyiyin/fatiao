@@ -85,6 +85,8 @@ registerHooks({
 
 // ── window.api stub ─────────────────────────────────────────────────────────
 const calls = []
+const BOUND_ADDR = '0x' + 'aB'.repeat(20)
+const NEW_ADDR = '0x' + 'cD'.repeat(20)
 function baseSnapshot(overrides = {}) {
   return {
     ok: true,
@@ -106,6 +108,10 @@ function baseSnapshot(overrides = {}) {
       bscPayoutsEnabled: true,
       shareBps: 7000,
     },
+    payoutAddress: BOUND_ADDR,
+    payoutAddressUpdatedAt: '2026-01-05T00:00:00.000Z',
+    boundEmail: 'owner@example.com',
+    emailBound: true,
     payouts: [
       { id: 'pay-1', status: 'pending', asset: 'USDT', chain: 'BSC', destinationAddress: '0x1111111111111111111111111111111111111111', grossUsd: '6.00000000', netUsd: '5.82000000', txHash: null, failureReason: null, createdAt: '2026-01-01', completedAt: null },
       { id: 'pay-2', status: 'failed', asset: 'USDT', chain: 'BSC', destinationAddress: '0x2222222222222222222222222222222222222222', grossUsd: '1.00000000', netUsd: '', txHash: null, failureReason: 'gas too low', createdAt: '2026-01-03', completedAt: null },
@@ -140,6 +146,36 @@ let deleteGiftCardHandler = async () => ({
   ok: true,
   value: { status: baseSnapshot() },
 })
+let setPayoutAddressHandler = async (params) => {
+  const boundEmail = params.email ?? currentSnapshot.boundEmail ?? 'owner@example.com'
+  const emailNewlyBound = !!params.email
+  return {
+    ok: true,
+    value: {
+      payoutAddress: params.destinationAddress,
+      payoutAddressUpdatedAt: '2026-01-06T00:00:00.000Z',
+      boundEmail,
+      emailBound: true,
+      emailNewlyBound,
+      status: baseSnapshot({
+        payoutAddress: params.destinationAddress,
+        payoutAddressUpdatedAt: '2026-01-06T00:00:00.000Z',
+        boundEmail,
+        emailBound: true,
+      }),
+    },
+  }
+}
+let sendPayoutCodeHandler = async (params) => ({
+  ok: true,
+  value: {
+    ok: true,
+    sent: true,
+    email: params.email ?? currentSnapshot.boundEmail ?? 'owner@example.com',
+    willBindEmail: !!params.email,
+    cooldownSeconds: 45,
+  },
+})
 const copiedTexts = []
 Object.defineProperty(globalThis, 'navigator', {
   value: { clipboard: { writeText: async (text) => { copiedTexts.push(text) } } },
@@ -151,6 +187,14 @@ globalThis.window = {
     modelAuthSharingGetStatus: async (opts) => {
       calls.push({ method: 'modelAuthSharingGetStatus', opts })
       return { ok: true, value: currentSnapshot }
+    },
+    modelAuthSharingSendPayoutAddressCode: async (params) => {
+      calls.push({ method: 'modelAuthSharingSendPayoutAddressCode', params })
+      return sendPayoutCodeHandler(params)
+    },
+    modelAuthSharingSetPayoutAddress: async (params) => {
+      calls.push({ method: 'modelAuthSharingSetPayoutAddress', params })
+      return setPayoutAddressHandler(params)
     },
     modelAuthSharingRequestPayout: async (params) => {
       calls.push({ method: 'modelAuthSharingRequestPayout', params })
@@ -242,7 +286,7 @@ async function mount(p = props()) {
   await tick()
   return render(p)
 }
-const VALID_ADDR = '0x' + 'aB'.repeat(20)
+const VALID_ADDR = BOUND_ADDR
 
 try {
   // ── source guards ────────────────────────────────────────────────────────
@@ -252,7 +296,8 @@ try {
   check('no document keydown listener (antd owns Escape)', !/document\.addEventListener\s*\(\s*['"]keydown/.test(modalSrc))
   check('BSC address regex is anchored 0x + 40 hex', /\/\^0x\[0-9a-fA-F\]\{40\}\$\//.test(modalSrc))
   check('transfer submit is gated on the confirmation checkbox', /transferConfirmed/.test(modalSrc) && /data-ft-sharing-transfer-confirm="1"/.test(modalSrc))
-  check('all modelAuthSharing* calls are typeof-guarded', (modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length >= 3, `count=${(modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length}`)
+  check('all modelAuthSharing* calls are typeof-guarded', (modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length >= 4, `count=${(modalSrc.match(/typeof window\.api\.modelAuthSharing/g) ?? []).length}`)
+  check('send payout address code call is typeof-guarded', /typeof window\.api\.modelAuthSharingSendPayoutAddressCode/.test(modalSrc))
 
   // ── pure helpers ─────────────────────────────────────────────────────────
   console.log('\n[2] pure helpers')
@@ -285,6 +330,22 @@ try {
     norm?.payouts[0]?.netUsd === '5.82000000' && norm?.payouts[0]?.grossUsd === '6.00000000' && norm?.payouts[0]?.txHash === null && norm?.payouts[0]?.failureReason === null && norm?.payouts[0]?.completedAt === null &&
     norm?.payouts[1]?.failureReason === 'gas too low' && norm?.payouts[1]?.netUsd === '')
   check('normalize reads transfer canonical fields', norm?.transfers[0]?.amountUnits === '200000000' && norm?.transfers[0]?.amountUsd === '2.00000000')
+  check('normalize preserves payoutAddress and payoutAddressUpdatedAt (including snake_case and null)',
+    norm?.payoutAddress === BOUND_ADDR &&
+      norm?.payoutAddressUpdatedAt === '2026-01-05T00:00:00.000Z' &&
+      normalizeSharingSnapshot({ ...baseSnapshot(), payoutAddress: undefined, payoutAddressUpdatedAt: undefined, payout_address: NEW_ADDR, payout_address_updated_at: '2026-01-07T00:00:00.000Z' })?.payoutAddress === NEW_ADDR &&
+      normalizeSharingSnapshot({ ...baseSnapshot(), payoutAddress: undefined, payoutAddressUpdatedAt: undefined, payout_address: NEW_ADDR, payout_address_updated_at: '2026-01-07T00:00:00.000Z' })?.payoutAddressUpdatedAt === '2026-01-07T00:00:00.000Z' &&
+      normalizeSharingSnapshot(baseSnapshot({ payoutAddress: null, payoutAddressUpdatedAt: null }))?.payoutAddress === null,
+    JSON.stringify({ a: norm?.payoutAddress, b: norm?.payoutAddressUpdatedAt }))
+  check('normalize preserves boundEmail and emailBound (snake_case and derived)',
+    norm?.boundEmail === 'owner@example.com' &&
+      norm?.emailBound === true &&
+      normalizeSharingSnapshot({ ...baseSnapshot(), boundEmail: undefined, emailBound: undefined, bound_email: 'snake@example.com', email_bound: false })?.boundEmail === 'snake@example.com' &&
+      normalizeSharingSnapshot({ ...baseSnapshot(), boundEmail: undefined, emailBound: undefined, bound_email: 'snake@example.com', email_bound: false })?.emailBound === true &&
+      normalizeSharingSnapshot({ ...baseSnapshot(), boundEmail: 'derived@example.com', emailBound: undefined })?.emailBound === true &&
+      normalizeSharingSnapshot(baseSnapshot({ boundEmail: null, emailBound: false }))?.boundEmail === null &&
+      normalizeSharingSnapshot(baseSnapshot({ boundEmail: null, emailBound: false }))?.emailBound === false,
+    JSON.stringify({ boundEmail: norm?.boundEmail, emailBound: norm?.emailBound }))
   check('normalize preserves earnings: null', normalizeSharingSnapshot(baseSnapshot({ earnings: null }))?.earnings === null)
   check('normalize unwraps nested action response {value:{status,snapshot}} BEFORE direct value',
     normalizeSharingSnapshot({ ok: true, value: { transfer: { id: 't1' }, status: baseSnapshot({ enabled: false, state: 'paused' }) } })?.state === 'paused' &&
@@ -355,13 +416,28 @@ try {
       basePayoutText.includes(t('en', 'oauth.sharing.payoutFailureNotice')) &&
       !basePayoutText.includes('gas too low'),
     basePayoutText)
-  // invalid address
-  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '0xzz' } })
+  // bound state: address input is absent, bound card shown with copy + Change
+  check('bound state hides address input and renders bound-address card',
+    byProp(tree, 'data-ft-sharing-payout-address', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-bind-address-card', '1').length === 0,
+    JSON.stringify({ inputs: byProp(tree, 'data-ft-sharing-payout-address', '1').length }))
+  const boundValue = byProp(tree, 'data-ft-sharing-bound-address-value', '1')[0]
+  check('bound address is truncated inline with full address title',
+    textOf(boundValue) === truncateHexId(BOUND_ADDR) && boundValue?.props?.title === BOUND_ADDR,
+    JSON.stringify({ text: textOf(boundValue), title: boundValue?.props?.title }))
+  check('bound locked state shows NO email/OTP/send-code inputs',
+    byProp(tree, 'data-ft-sharing-payout-email', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-code', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1').length === 0)
+  check('bound state shows copy and Change buttons', byProp(tree, 'data-ft-sharing-bound-address-copy', '1').length === 1 && byProp(tree, 'data-ft-sharing-edit-address', '1').length === 1)
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-bound-address-copy', '1')[0].props.onClick()
+  await tick()
   tree = render()
-  check('invalid address shows address error', byProp(tree, 'data-ft-sharing-address-error', '1').length === 1 && texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressInvalid')))
-  check('invalid address keeps submit disabled', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
-  // valid address + amount above available
-  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: VALID_ADDR } })
+  check('bound copy button copies full address', copiedTexts.includes(BOUND_ADDR), JSON.stringify(copiedTexts))
+  // amount above available
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '999.00' } })
   tree = render()
   check('amount above available blocks submit', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true && texts(tree).join(' ').includes('$12.3456'))
@@ -373,7 +449,7 @@ try {
   byProp(tree, 'data-ft-sharing-payout-max', '1')[0].props.onClick()
   tree = render()
   check('max button fills exact available amount', byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.value === '12.3456', String(byProp(tree, 'data-ft-sharing-payout-amount', '1')[0]?.props.value))
-  check('valid address+amount enables submit', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
+  check('bound address + valid amount enables submit', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
   payoutHandler = async () => ({
     ok: true,
     value: {
@@ -387,16 +463,263 @@ try {
   await tick()
   tree = render()
   const payoutCall = calls.filter((c) => c.method === 'modelAuthSharingRequestPayout').at(-1)
-  check('submit calls RequestPayout with amount+address+idempotencyKey', payoutCall?.params?.destinationAddress === VALID_ADDR && payoutCall?.params?.amountUsd === '12.3456' && typeof payoutCall?.params?.idempotencyKey === 'string' && payoutCall.params.idempotencyKey.length > 0, JSON.stringify(payoutCall?.params))
+  check('submit calls RequestPayout with bound address + amount + idempotencyKey without typing any address', payoutCall?.params?.destinationAddress === BOUND_ADDR && payoutCall?.params?.amountUsd === '12.3456' && typeof payoutCall?.params?.idempotencyKey === 'string' && payoutCall.params.idempotencyKey.length > 0, JSON.stringify(payoutCall?.params))
   check('withdraw success banner shows', texts(tree).join(' ').includes(t('en', 'oauth.sharing.withdrawSuccess')))
   check('withdraw success updates parent status from nested value.status', statusUpdates.length >= 1 && statusUpdates.at(-1)?.earnings?.availableUsd === '0.00000000' && statusUpdates.at(-1)?.enabled === true, JSON.stringify(statusUpdates.at(-1)))
+
+  // ── bind-first flow: unbound state (emailBound: false) ──────────────────
+  console.log('\n[4b] withdraw tab — unbound bind-first flow (emailBound: false)')
+  currentSnapshot = baseSnapshot({ payoutAddress: null, payoutAddressUpdatedAt: null, boundEmail: null, emailBound: false })
+  statusUpdates = []; calls.length = 0
+  tree = await mount(props({ status: currentSnapshot }))
+  check('unbound state renders bind guide card, not withdraw amount form',
+    byProp(tree, 'data-ft-sharing-bind-address-card', '1').length === 1 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.bindAddressHint')) &&
+      byProp(tree, 'data-ft-sharing-payout-address', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-amount', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-address-card', '1').length === 0,
+    JSON.stringify({ bind: byProp(tree, 'data-ft-sharing-bind-address-card', '1').length, amount: byProp(tree, 'data-ft-sharing-payout-amount', '1').length }))
+  check('unbound + emailBound=false shows email input and onboarding hint (no bound-email note)',
+    byProp(tree, 'data-ft-sharing-payout-email', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-email-bind-hint', '1').length === 1 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.emailBindHint')) &&
+      byProp(tree, 'data-ft-sharing-bound-email-note', '1').length === 0,
+    texts(tree).join(' '))
+  check('unbound + emailBound=false shows code input and send-code button',
+    byProp(tree, 'data-ft-sharing-payout-code', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1').length === 1)
+  check('bind submit disabled initially with empty inputs', byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '0xzz' } })
+  tree = render()
+  check('invalid bind address shows inline error and blocks submit',
+    byProp(tree, 'data-ft-sharing-address-error', '1').length === 1 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressInvalid')) &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true,
+    texts(tree).join(' '))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0].props.onClick()
+  await tick()
+  check('invalid bind does not call set payout address API', !calls.some((c) => c.method === 'modelAuthSharingSetPayoutAddress'))
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: NEW_ADDR } })
+  byProp(tree, 'data-ft-sharing-payout-email', '1')[0].props.onChange({ target: { value: 'not-an-email' } })
+  tree = render()
+  check('non-empty invalid email shows inline error and blocks code + submit',
+    byProp(tree, 'data-ft-sharing-email-error', '1').length === 1 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.emailInvalid')) &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === true &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true,
+    texts(tree).join(' '))
+  byProp(tree, 'data-ft-sharing-payout-email', '1')[0].props.onChange({ target: { value: '  new@example.com  ' } })
+  tree = render()
+  check('valid email clears inline error and enables send code while submit still needs OTP',
+    byProp(tree, 'data-ft-sharing-email-error', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === false &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-send-code', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const unboundCodeCall = calls.filter((c) => c.method === 'modelAuthSharingSendPayoutAddressCode').at(-1)
+  check('send code calls modelAuthSharingSendPayoutAddressCode with email + destinationAddress',
+    unboundCodeCall?.params?.email === 'new@example.com' &&
+      unboundCodeCall?.params?.destinationAddress === NEW_ADDR,
+    JSON.stringify(unboundCodeCall?.params))
+  check('send code success shows code-sent notice with email and starts cooldown',
+    texts(tree).join(' ').includes(t('en', 'oauth.sharing.codeSentNotice', { email: 'new@example.com' })) &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === true &&
+      textOf(byProp(tree, 'data-ft-sharing-send-code', '1')[0]) === t('en', 'oauth.sharing.resendCodeIn', { seconds: '45' }),
+    JSON.stringify({ label: textOf(byProp(tree, 'data-ft-sharing-send-code', '1')[0]) }))
+  byProp(tree, 'data-ft-sharing-payout-code', '1')[0].props.onChange({ target: { value: '123' } })
+  tree = render()
+  check('non-6-digit code keeps bind submit disabled', byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-code', '1')[0].props.onChange({ target: { value: '123456' } })
+  tree = render()
+  check('valid email + address + 6-digit code enables bind submit with combined label',
+    byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === false &&
+      textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]) === t('en', 'oauth.sharing.addressAndEmailBindSubmit'),
+    textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]))
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const bindCall = calls.filter((c) => c.method === 'modelAuthSharingSetPayoutAddress').at(-1)
+  check('bind submit calls modelAuthSharingSetPayoutAddress with address + code + email',
+    bindCall?.params?.destinationAddress === NEW_ADDR &&
+      bindCall?.params?.code === '123456' &&
+      bindCall?.params?.email === 'new@example.com',
+    JSON.stringify(bindCall?.params))
+  check('bind with newly bound email updates parent status and shows combined email+address success banner',
+    statusUpdates.at(-1)?.payoutAddress === NEW_ADDR &&
+      statusUpdates.at(-1)?.boundEmail === 'new@example.com' &&
+      statusUpdates.at(-1)?.emailBound === true &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressAndEmailBindSuccess')),
+    JSON.stringify({ status: statusUpdates.at(-1)?.payoutAddress, text: texts(tree).join(' ') }))
+  tree = render(props({ status: statusUpdates.at(-1) ?? currentSnapshot }))
+  check('after bind, modal transitions to bound locked state with no email/code inputs',
+    byProp(tree, 'data-ft-sharing-bind-address-card', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-address', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-email', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-code', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-amount', '1').length === 1,
+    texts(tree).join(' '))
+
+  // ── unbound state with bound email (emailBound: true) ───────────────────
+  console.log('\n[4c] withdraw tab — unbound bind-first flow (emailBound: true)')
+  currentSnapshot = baseSnapshot({ payoutAddress: null, payoutAddressUpdatedAt: null, boundEmail: 'owner@example.com', emailBound: true })
+  statusUpdates = []; calls.length = 0
+  tree = await mount(props({ status: currentSnapshot }))
+  check('unbound + emailBound=true hides email input, shows read-only bound email note',
+    byProp(tree, 'data-ft-sharing-bind-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-email', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-email-bind-hint', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-email-note', '1').length === 1 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-bound-email-note', '1')[0])).join('') === t('en', 'oauth.sharing.boundEmailNote', { email: 'owner@example.com' }),
+    texts(tree).join(' '))
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '0xzz' } })
+  tree = render()
+  check('invalid address blocks send code and submit in emailBound=true flow',
+    byProp(tree, 'data-ft-sharing-address-error', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === true &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '  ' + NEW_ADDR + '  ' } })
+  tree = render()
+  check('valid address enables send code; submit still requires OTP',
+    byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === false &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-send-code', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const boundEmailCodeCall = calls.filter((c) => c.method === 'modelAuthSharingSendPayoutAddressCode').at(-1)
+  check('send code calls modelAuthSharingSendPayoutAddressCode without email field',
+    boundEmailCodeCall?.params?.destinationAddress === NEW_ADDR &&
+      !Object.prototype.hasOwnProperty.call(boundEmailCodeCall?.params ?? {}, 'email'),
+    JSON.stringify(boundEmailCodeCall?.params))
+  check('send code success shows notice for bound email',
+    texts(tree).join(' ').includes(t('en', 'oauth.sharing.codeSentNotice', { email: 'owner@example.com' })))
+  byProp(tree, 'data-ft-sharing-payout-code', '1')[0].props.onChange({ target: { value: '123456' } })
+  tree = render()
+  check('bound-email unbound submit enables with verify & bind address label',
+    byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === false &&
+      textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]) === t('en', 'oauth.sharing.bindAddressSubmit'),
+    textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]))
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const bindCallBoundEmail = calls.filter((c) => c.method === 'modelAuthSharingSetPayoutAddress').at(-1)
+  check('bound-email bind submit calls modelAuthSharingSetPayoutAddress with address + code only',
+    bindCallBoundEmail?.params?.destinationAddress === NEW_ADDR &&
+      bindCallBoundEmail?.params?.code === '123456' &&
+      !Object.prototype.hasOwnProperty.call(bindCallBoundEmail?.params ?? {}, 'email'),
+    JSON.stringify(bindCallBoundEmail?.params))
+  check('bound-email bind success updates parent status and shows address-bind success banner',
+    statusUpdates.at(-1)?.payoutAddress === NEW_ADDR &&
+      statusUpdates.at(-1)?.boundEmail === 'owner@example.com' &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressBindSuccess')),
+    texts(tree).join(' '))
+
+  // ── edit bound address flow ──────────────────────────────────────────────
+  console.log('\n[4d] withdraw tab — edit bound address flow')
+  currentSnapshot = baseSnapshot()
+  statusUpdates = []; calls.length = 0
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-edit-address', '1')[0].props.onClick()
+  tree = render()
+  check('clicking Change opens edit card pre-filled with current address and hides withdraw form',
+    byProp(tree, 'data-ft-sharing-edit-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-address', '1')[0]?.props.value === BOUND_ADDR &&
+      byProp(tree, 'data-ft-sharing-payout-amount', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-submit', '1').length === 0 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.editAddressHint')),
+    JSON.stringify({ input: byProp(tree, 'data-ft-sharing-payout-address', '1')[0]?.props.value }))
+  check('edit card shows bound-email read-only note and no email input, plus OTP fields',
+    byProp(tree, 'data-ft-sharing-bound-email-note', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-email', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-code', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-send-code', '1').length === 1,
+    texts(tree).join(' '))
+  check('unchanged address keeps Save disabled', byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: BOUND_ADDR.toLowerCase() } })
+  tree = render()
+  check('case-only unchanged address still keeps Save disabled', byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-code', '1')[0].props.onChange({ target: { value: '123456' } })
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: '0xzz' } })
+  tree = render()
+  check('invalid edited address shows error and keeps Save disabled even with code entered',
+    byProp(tree, 'data-ft-sharing-address-error', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === true)
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: NEW_ADDR } })
+  tree = render()
+  check('new valid edited address + code enables Save with save label',
+    byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]?.props.disabled === false &&
+      textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]) === t('en', 'oauth.sharing.saveAddress'),
+    textOf(byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0]))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-send-code', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const editCodeCall = calls.filter((c) => c.method === 'modelAuthSharingSendPayoutAddressCode').at(-1)
+  check('editing bound address send code targets bound email (no email field) + destinationAddress',
+    editCodeCall?.params?.destinationAddress === NEW_ADDR &&
+      !Object.prototype.hasOwnProperty.call(editCodeCall?.params ?? {}, 'email') &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === true,
+    JSON.stringify(editCodeCall?.params))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-cancel-edit-address', '1')[0].props.onClick()
+  tree = render()
+  check('Cancel returns to locked bound state without calling API',
+    byProp(tree, 'data-ft-sharing-edit-address-card', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-address', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-amount', '1').length === 1 &&
+      !calls.some((c) => c.method === 'modelAuthSharingSetPayoutAddress'),
+    JSON.stringify(calls))
+  byProp(tree, 'data-ft-sharing-edit-address', '1')[0].props.onClick()
+  tree = render()
+  check('reopening edit after cancel resets OTP and cooldown cleanly',
+    byProp(tree, 'data-ft-sharing-payout-code', '1')[0]?.props.value === '' &&
+      byProp(tree, 'data-ft-sharing-send-code', '1')[0]?.props.disabled === false &&
+      textOf(byProp(tree, 'data-ft-sharing-send-code', '1')[0]) === t('en', 'oauth.sharing.sendCode'),
+    JSON.stringify({ code: byProp(tree, 'data-ft-sharing-payout-code', '1')[0]?.props.value, label: textOf(byProp(tree, 'data-ft-sharing-send-code', '1')[0]) }))
+  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: NEW_ADDR } })
+  tree = render()
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-send-code', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  byProp(tree, 'data-ft-sharing-payout-code', '1')[0].props.onChange({ target: { value: '654321' } })
+  tree = render()
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-bind-address-submit', '1')[0].props.onClick()
+  await tick()
+  const editCall = calls.filter((c) => c.method === 'modelAuthSharingSetPayoutAddress').at(-1)
+  check('Save calls modelAuthSharingSetPayoutAddress with new address + code only',
+    editCall?.params?.destinationAddress === NEW_ADDR &&
+      editCall?.params?.code === '654321' &&
+      !Object.prototype.hasOwnProperty.call(editCall?.params ?? {}, 'email'),
+    JSON.stringify(editCall?.params))
+  check('edit save success updates parent status with new bound address',
+    statusUpdates.at(-1)?.payoutAddress === NEW_ADDR, JSON.stringify(statusUpdates.at(-1)?.payoutAddress))
+  tree = render(props({ status: statusUpdates.at(-1) ?? currentSnapshot }))
+  check('after save, modal returns to locked state showing new bound address + update success banner',
+    byProp(tree, 'data-ft-sharing-edit-address-card', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-bound-address-card', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-payout-address', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-email', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-payout-code', '1').length === 0 &&
+      textOf(byProp(tree, 'data-ft-sharing-bound-address-value', '1')[0]) === truncateHexId(NEW_ADDR) &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.addressUpdateSuccess')),
+    texts(tree).join(' '))
 
   // bsc disabled
   console.log('\n[5] bsc disabled')
   currentSnapshot = baseSnapshot({ earnings: { ...baseSnapshot().earnings, bscPayoutsEnabled: false } })
   tree = await mount(props({ status: currentSnapshot }))
   check('bsc disabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.bscDisabledHint')))
-  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: VALID_ADDR } })
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '6.00' } })
   tree = render()
   check('bsc disabled keeps submit disabled even when otherwise valid', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
@@ -461,7 +784,6 @@ try {
   })
   statusUpdates = []; calls.length = 0
   tree = await mount()
-  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: VALID_ADDR } })
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '12.34000000' } })
   tree = render()
   check('16: "12.34000000" is valid and enables withdraw submit (no collapse to 0)', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === false)
@@ -493,7 +815,6 @@ try {
   tree = await mount()
   check('earnings: null renders modal without throwing and shows $0.00',
     byProp(tree, 'data-ft-sharing-payout-submit', '1').length === 1 && texts(tree).join(' ').includes('$0.00'))
-  byProp(tree, 'data-ft-sharing-payout-address', '1')[0].props.onChange({ target: { value: VALID_ADDR } })
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '1.00' } })
   tree = render()
   check('earnings: null keeps withdraw submit disabled', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)

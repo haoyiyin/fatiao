@@ -244,7 +244,11 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingSetEnabled', { enabled }),
   modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingSetProviderPaused', { providerId, paused }),
-  modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }): Promise<unknown> =>
+  modelAuthSharingSendPayoutAddressCode: (params: { email?: string; destinationAddress?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSendPayoutAddressCode', params),
+  modelAuthSharingSetPayoutAddress: (params: { destinationAddress: string; code: string; email?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSetPayoutAddress', params),
+  modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress?: string; idempotencyKey?: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingRequestPayout', params),
   modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingTransferToBalance', params),

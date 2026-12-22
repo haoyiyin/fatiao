@@ -272,6 +272,28 @@ export type MessageKey =
   | 'oauth.sharing.addressLabel'
   | 'oauth.sharing.addressPlaceholder'
   | 'oauth.sharing.addressInvalid'
+  | 'oauth.sharing.bindAddressHint'
+  | 'oauth.sharing.bindAddressSubmit'
+  | 'oauth.sharing.boundAddressLabel'
+  | 'oauth.sharing.editAddress'
+  | 'oauth.sharing.editAddressHint'
+  | 'oauth.sharing.saveAddress'
+  | 'oauth.sharing.cancelAddressEdit'
+  | 'oauth.sharing.addressBindSuccess'
+  | 'oauth.sharing.addressUpdateSuccess'
+  | 'oauth.sharing.boundEmailNote'
+  | 'oauth.sharing.emailBindHint'
+  | 'oauth.sharing.emailLabel'
+  | 'oauth.sharing.emailPlaceholder'
+  | 'oauth.sharing.emailInvalid'
+  | 'oauth.sharing.codeLabel'
+  | 'oauth.sharing.codePlaceholder'
+  | 'oauth.sharing.sendCode'
+  | 'oauth.sharing.sendingCode'
+  | 'oauth.sharing.resendCodeIn'
+  | 'oauth.sharing.codeSentNotice'
+  | 'oauth.sharing.addressAndEmailBindSubmit'
+  | 'oauth.sharing.addressAndEmailBindSuccess'
   | 'oauth.sharing.amountLabel'
   | 'oauth.sharing.amountPlaceholder'
   | 'oauth.sharing.maxAmount'
@@ -1359,6 +1381,28 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.addressLabel': 'BSC 钱包地址',
   'oauth.sharing.addressPlaceholder': '0x…',
   'oauth.sharing.addressInvalid': '请输入有效的 BSC 地址（0x 开头共 42 位）。',
+  'oauth.sharing.bindAddressHint': '首次提现请先绑定 BSC（BEP-20）收款地址，绑定后后续提现无需重复输入。',
+  'oauth.sharing.bindAddressSubmit': '验证并绑定地址',
+  'oauth.sharing.boundAddressLabel': '已绑定收款地址（BSC / BEP-20）',
+  'oauth.sharing.editAddress': '修改地址',
+  'oauth.sharing.editAddressHint': '修改后将立即用于后续所有提现。',
+  'oauth.sharing.saveAddress': '验证并保存新地址',
+  'oauth.sharing.cancelAddressEdit': '取消',
+  'oauth.sharing.addressBindSuccess': '收款地址绑定成功。',
+  'oauth.sharing.addressUpdateSuccess': '收款地址已更新。',
+  'oauth.sharing.boundEmailNote': '验证码将发送至已绑定邮箱：{email}',
+  'oauth.sharing.emailBindHint': '账号尚未绑定邮箱，请输入邮箱接收验证码，验证通过后将同时绑定邮箱账号与提现地址。',
+  'oauth.sharing.emailLabel': '邮箱',
+  'oauth.sharing.emailPlaceholder': 'you@example.com',
+  'oauth.sharing.emailInvalid': '请输入有效的邮箱地址。',
+  'oauth.sharing.codeLabel': '验证码',
+  'oauth.sharing.codePlaceholder': '6 位验证码',
+  'oauth.sharing.sendCode': '发送验证码',
+  'oauth.sharing.sendingCode': '发送中…',
+  'oauth.sharing.resendCodeIn': '重新发送（{seconds}s）',
+  'oauth.sharing.codeSentNotice': '验证码已发送至 {email}',
+  'oauth.sharing.addressAndEmailBindSubmit': '验证并绑定邮箱与地址',
+  'oauth.sharing.addressAndEmailBindSuccess': '已成功绑定邮箱与 BSC 收款地址，后续提现无需重复输入。',
   'oauth.sharing.amountLabel': '金额 (USD)',
   'oauth.sharing.amountPlaceholder': '0.00',
   'oauth.sharing.maxAmount': '最大值',
@@ -2458,6 +2502,28 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.addressLabel': 'BSC wallet address',
   'oauth.sharing.addressPlaceholder': '0x…',
   'oauth.sharing.addressInvalid': 'Enter a valid BSC address (0x followed by 40 hex characters).',
+  'oauth.sharing.bindAddressHint': 'Bind a BSC (BEP-20) payout address before your first withdrawal. Future withdrawals will use it automatically.',
+  'oauth.sharing.bindAddressSubmit': 'Verify & bind address',
+  'oauth.sharing.boundAddressLabel': 'Bound payout address (BSC / BEP-20)',
+  'oauth.sharing.editAddress': 'Change',
+  'oauth.sharing.editAddressHint': 'The updated address will be used for all future withdrawals.',
+  'oauth.sharing.saveAddress': 'Verify & save address',
+  'oauth.sharing.cancelAddressEdit': 'Cancel',
+  'oauth.sharing.addressBindSuccess': 'Payout address bound.',
+  'oauth.sharing.addressUpdateSuccess': 'Payout address updated.',
+  'oauth.sharing.boundEmailNote': 'Verification code will be sent to your bound email: {email}',
+  'oauth.sharing.emailBindHint': 'No email is bound to this account yet. Verify an email code to bind both your email account and payout address at once.',
+  'oauth.sharing.emailLabel': 'Email',
+  'oauth.sharing.emailPlaceholder': 'you@example.com',
+  'oauth.sharing.emailInvalid': 'Enter a valid email address.',
+  'oauth.sharing.codeLabel': 'Verification code',
+  'oauth.sharing.codePlaceholder': '6-digit code',
+  'oauth.sharing.sendCode': 'Send code',
+  'oauth.sharing.sendingCode': 'Sending…',
+  'oauth.sharing.resendCodeIn': 'Resend in {seconds}s',
+  'oauth.sharing.codeSentNotice': 'Verification code sent to {email}',
+  'oauth.sharing.addressAndEmailBindSubmit': 'Verify & bind email + address',
+  'oauth.sharing.addressAndEmailBindSuccess': 'Email and BSC payout address bound. Future withdrawals will use this address automatically.',
   'oauth.sharing.amountLabel': 'Amount (USD)',
   'oauth.sharing.amountPlaceholder': '0.00',
   'oauth.sharing.maxAmount': 'Max',

@@ -30,6 +30,8 @@ import {
   sharingGetStatus,
   sharingSetEnabled,
   sharingSetProviderPaused,
+  sharingSendPayoutAddressCode,
+  sharingSetPayoutAddress,
   sharingRequestPayout,
   sharingTransferToBalance,
   sharingSetProviderLimits,
@@ -392,10 +394,33 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       return success(await sharingSetProviderPaused(parsed.data.providerId, parsed.data.paused))
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
+  ipcMain.handle('modelAuth:sharingSendPayoutAddressCode', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        email: z.string().trim().max(190).optional(),
+        destinationAddress: z.string().trim().max(128).optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSendPayoutAddressCode(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetPayoutAddress', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        destinationAddress: z.string().trim().min(1),
+        code: z.string().trim().min(1).max(32),
+        email: z.string().trim().max(190).optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetPayoutAddress(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
   ipcMain.handle('modelAuth:sharingRequestPayout', async (e, params: unknown): Promise<Result<unknown>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
     try {
-      const parsed = z.object({ amountUsd: z.string().min(1), destinationAddress: z.string().min(1), idempotencyKey: z.string().min(1).max(128).optional() }).safeParse(params)
+      const parsed = z.object({ amountUsd: z.string().min(1), destinationAddress: z.string().min(1).optional(), idempotencyKey: z.string().min(1).max(128).optional() }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await sharingRequestPayout(parsed.data))
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
