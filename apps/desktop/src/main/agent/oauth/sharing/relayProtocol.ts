@@ -214,6 +214,8 @@ export function mapHttpStatusToCode(status: number): RelayErrorCode {
 }
 
 const PROVIDER_SIDE_400_RE = /model_not_supported|unsupported_model|model_not_found|unknown\s+copilot-integration-id|insufficient_quota|quota\s+exceeded|not\s+enabled\s+for\s+your/i
+const TRANSIENT_BODY_READ_400_RE =
+  /could\s+not\s+read\s+(?:the\s+)?request\s+body|failed\s+to\s+read\s+(?:the\s+)?request\s+body|error\s+reading\s+(?:the\s+)?request\s+body|request\s+body\s+(?:read\s+)?timed?\s*out/i
 
 /** Read at most `maxBytes` of a response body without ever throwing. */
 async function readPrefixBounded(res: Response, maxBytes: number): Promise<string> {
@@ -815,6 +817,13 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable', {
           upstreamStatus: 400,
           errorClass: 'provider_400',
+          retryable: true,
+        })
+      }
+      if (TRANSIENT_BODY_READ_400_RE.test(errText)) {
+        throw new RelayDispatchError('upstream_error', detail ? `upstream_error: ${detail}` : 'upstream_error', {
+          upstreamStatus: 400,
+          errorClass: 'upstream_body_read_400',
           retryable: true,
         })
       }

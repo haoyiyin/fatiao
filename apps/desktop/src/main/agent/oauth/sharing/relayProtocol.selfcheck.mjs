@@ -858,13 +858,17 @@ const mmEventFrames = (opts = {}) => [
     { status: 403, body: {}, code: 'provider_unavailable', errorClass: 'oauth_forbidden', retryable: false, message: 'provider_unavailable: upstream 403' },
     { status: 429, body: {}, code: 'busy', errorClass: 'upstream_rate_limited', retryable: true, message: 'busy: upstream 429' },
     { status: 400, body: { error: { message: 'model_not_supported' } }, code: 'provider_unavailable', errorClass: 'provider_400', retryable: true },
+    { status: 400, body: { error: { message: 'Could not read request body.', type: 'invalid_request' } }, code: 'upstream_error', errorClass: 'upstream_body_read_400', retryable: true, messageContains: 'Could not read request body.' },
+    { status: 400, body: { error: { message: 'failed to read the request body' } }, code: 'upstream_error', errorClass: 'upstream_body_read_400', retryable: true },
+    { status: 400, rawText: 'request body read timeout', code: 'upstream_error', errorClass: 'upstream_body_read_400', retryable: true },
     { status: 400, body: { error: { message: 'bad payload' } }, code: 'invalid_request', errorClass: 'client_400', retryable: false },
+    { status: 400, body: { error: { message: 'invalid JSON in request body' } }, code: 'invalid_request', errorClass: 'client_400', retryable: false },
     { status: 502, body: {}, code: 'upstream_error', errorClass: 'upstream_http_error', retryable: true },
   ]
   for (const c of statusCases) {
     let err
     try {
-      await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq, responder: () => jsonRes(c.body, c.status) })
+      await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq, responder: () => c.rawText !== undefined ? new Response(c.rawText, { status: c.status, headers: { 'content-type': 'text/plain' } }) : jsonRes(c.body, c.status) })
     } catch (e) { err = e }
     ok(err instanceof RelayDispatchError, `RelayDispatchError metadata ${c.status}/${c.errorClass}`)
     eq(err.code, c.code, `${c.status}/${c.errorClass} code`)
@@ -872,6 +876,7 @@ const mmEventFrames = (opts = {}) => [
     eq(err.upstreamStatus, c.status, `${c.status}/${c.errorClass} upstreamStatus`)
     eq(err.retryable, c.retryable, `${c.status}/${c.errorClass} retryable`)
     if (c.message) eq(err.message, c.message, `${c.status}/${c.errorClass} sanitized message`)
+    if (c.messageContains) ok(err.message.includes(c.messageContains), `${c.status}/${c.errorClass} message contains ${c.messageContains}`)
   }
 }
 // missing usage (non-stream and stream)
