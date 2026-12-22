@@ -270,6 +270,17 @@ export type MessageKey =
   | 'oauth.sharing.withdrawSuccess'
   | 'oauth.sharing.payoutHistory'
   | 'oauth.sharing.payoutHistoryEmpty'
+  | 'oauth.sharing.payoutStatusWithdrawing'
+  | 'oauth.sharing.payoutStatusCompleted'
+  | 'oauth.sharing.payoutStatusFailed'
+  | 'oauth.sharing.payoutCopy'
+  | 'oauth.sharing.payoutCopied'
+  | 'oauth.sharing.payoutViewExplorer'
+  | 'oauth.sharing.payoutFailureNotice'
+  | 'oauth.sharing.payoutFailureTxReverted'
+  | 'oauth.sharing.payoutFailureBroadcast'
+  | 'oauth.sharing.payoutFailureInvalidAddress'
+  | 'oauth.sharing.payoutFailureTimeout'
   | 'oauth.sharing.transferWarning'
   | 'oauth.sharing.transferConfirm'
   | 'oauth.sharing.transferSubmit'
@@ -1332,6 +1343,17 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.withdrawSuccess': '提现申请已提交。',
   'oauth.sharing.payoutHistory': '提现记录',
   'oauth.sharing.payoutHistoryEmpty': '暂无提现记录。',
+  'oauth.sharing.payoutStatusWithdrawing': '提现中',
+  'oauth.sharing.payoutStatusCompleted': '已到账',
+  'oauth.sharing.payoutStatusFailed': '提现失败',
+  'oauth.sharing.payoutCopy': '复制',
+  'oauth.sharing.payoutCopied': '已复制',
+  'oauth.sharing.payoutViewExplorer': '查看链上交易',
+  'oauth.sharing.payoutFailureNotice': '提现未成功，金额已退回可提现收益。',
+  'oauth.sharing.payoutFailureTxReverted': '链上交易未确认，金额已退回可提现收益。',
+  'oauth.sharing.payoutFailureBroadcast': '网络广播超时，金额已退回可提现收益。',
+  'oauth.sharing.payoutFailureInvalidAddress': '收款地址无效，金额已退回可提现收益。',
+  'oauth.sharing.payoutFailureTimeout': '提现处理超时，金额已退回可提现收益。',
   'oauth.sharing.transferWarning': '转入余额不可撤销：金额将立即转入 FatiaoAI 调用余额，无法退回共享收益。',
   'oauth.sharing.transferConfirm': '我确认此次转入不可撤销',
   'oauth.sharing.transferSubmit': '转入余额',
@@ -2406,6 +2428,17 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.withdrawSuccess': 'Payout request submitted.',
   'oauth.sharing.payoutHistory': 'Payout History',
   'oauth.sharing.payoutHistoryEmpty': 'No payouts yet.',
+  'oauth.sharing.payoutStatusWithdrawing': 'Withdrawing',
+  'oauth.sharing.payoutStatusCompleted': 'Completed',
+  'oauth.sharing.payoutStatusFailed': 'Failed',
+  'oauth.sharing.payoutCopy': 'Copy',
+  'oauth.sharing.payoutCopied': 'Copied',
+  'oauth.sharing.payoutViewExplorer': 'View on BscScan',
+  'oauth.sharing.payoutFailureNotice': 'Withdrawal failed — funds have been returned to withdrawable earnings.',
+  'oauth.sharing.payoutFailureTxReverted': 'On-chain transaction did not confirm — funds have been returned to withdrawable earnings.',
+  'oauth.sharing.payoutFailureBroadcast': 'Network broadcast failed — funds have been returned to withdrawable earnings.',
+  'oauth.sharing.payoutFailureInvalidAddress': 'Invalid destination address — funds have been returned to withdrawable earnings.',
+  'oauth.sharing.payoutFailureTimeout': 'Withdrawal timed out — funds have been returned to withdrawable earnings.',
   'oauth.sharing.transferWarning': 'Transfer to balance is irreversible: the amount is immediately credited to your FatiaoAI balance and cannot be returned to sharing earnings.',
   'oauth.sharing.transferConfirm': 'I confirm this transfer is irreversible',
   'oauth.sharing.transferSubmit': 'Transfer to Balance',

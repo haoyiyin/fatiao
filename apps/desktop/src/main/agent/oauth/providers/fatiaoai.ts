@@ -957,6 +957,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     authKinds: ['email_password'] as const,
     quotaSupport: 'active' as const,
     usageUrl: `${origin}/console`,
+    // FatiaoAI console top-up & account portal
+    subscribeUrl: `${origin}/console`,
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {

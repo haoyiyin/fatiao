@@ -7901,6 +7901,23 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-modal .ant-modal-header {
   flex: 0 0 auto;
+  background: transparent !important;
+  border: none !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+  padding: 0 28px 0 0;
+  margin-bottom: 12px;
+}
+.ft-sharing-modal .ant-modal-title {
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  color: var(--ft-text-title);
+}
+.ft-sharing-modal .ant-modal-close {
+  background: transparent;
+  border: none;
 }
 .ft-sharing-modal .ant-modal-body {
   flex: 1 1 auto;
@@ -8046,10 +8063,74 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-sharing-history-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-surface);
   color: var(--ft-text-secondary);
   font-size: 13px;
+}
+.ft-sharing-history-row-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.ft-sharing-history-amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-sharing-history-status {
+  padding: 1px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-elevated);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ft-sharing-history-status--withdrawing {
+  color: var(--ft-warn);
+  background: var(--ft-warn-bg);
+  border-color: var(--ft-warn);
+}
+.ft-sharing-history-status--completed {
+  color: var(--ft-ok);
+  background: var(--ft-ok-bg);
+  border-color: var(--ft-ok);
+}
+.ft-sharing-history-status--failed {
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
+  border-color: var(--ft-danger);
+}
+.ft-sharing-history-time {
+  margin-inline-start: auto;
+  color: var(--ft-text-muted);
+  font-size: 12px;
+}
+.ft-sharing-history-row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-sharing-history-id {
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  color: var(--ft-text);
+  overflow-wrap: anywhere;
+}
+.ft-sharing-history-failure {
+  color: var(--ft-danger-text);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .ft-sharing-pane {
   display: flex;

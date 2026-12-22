@@ -42,6 +42,16 @@ const ENDPOINTS = {
   token: '/api/oauth/token',
 } as const
 
+export const KIMI_OPENAI_COMPAT = Object.freeze({
+  supportsDeveloperRole: false,
+  supportsStore: false,
+  supportsReasoningEffort: false,
+  maxTokensField: 'max_tokens',
+  supportsStrictMode: false,
+  thinkingFormat: 'deepseek',
+  requiresReasoningContentOnAssistantMessages: true,
+})
+
 type DeviceAuthResponse = {
   device_code?: string
   user_code?: string
@@ -104,7 +114,9 @@ export function createKimiOAuthAdapter(opts?: {
     displayName: 'Kimi',
     authKinds: ['device_code'] as const,
     quotaSupport: 'active' as const,
+    subscribeUrl: 'https://www.kimi.com/membership/pricing',
     defaultApi: 'openai-completions',
+    defaultModelCompat: { ...KIMI_OPENAI_COMPAT },
 
     async login(ctx: OAuthLoginContext): Promise<void> {
       const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
@@ -322,8 +334,8 @@ export function createKimiOAuthAdapter(opts?: {
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
       const fallback = () => markFallbackModelList([
-        { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
-        { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
+        { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', reasoning: true, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
+        { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000, compat: { ...KIMI_OPENAI_COMPAT } },
       ])
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
@@ -363,6 +375,7 @@ export function createKimiOAuthAdapter(opts?: {
             input,
             contextWindow: m.context_window || m.context_length || m.max_input_tokens || 256000,
             maxTokens: m.max_output_tokens || 8192,
+            compat: { ...KIMI_OPENAI_COMPAT },
           })
         }
 

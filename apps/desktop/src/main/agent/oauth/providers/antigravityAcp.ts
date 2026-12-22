@@ -172,6 +172,7 @@ export function createAntigravityAcpAdapter(opts?: {
     displayName: 'Google AI (Antigravity ACP)',
     authKinds: ['cli_bridge'] as const,
     quotaSupport: 'active' as const,
+    subscribeUrl: 'https://antigravity.google/pricing',
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {

@@ -345,6 +345,7 @@ export function createChatgptSiwcAdapter(opts?: {
     authKinds: ['pkce'] as const,
     quotaSupport: 'hybrid' as const,
     usageUrl: 'https://chatgpt.com/settings/usage',
+    subscribeUrl: 'https://chatgpt.com/#pricing',
     defaultApi: 'openai-responses',
 
     async login(ctx: OAuthLoginContext): Promise<void> {

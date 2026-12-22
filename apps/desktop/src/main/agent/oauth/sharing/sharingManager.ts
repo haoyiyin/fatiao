@@ -22,10 +22,10 @@ import {
   CHATGPT_AUTO_PROBE_INTERVAL_MS,
   CHATGPT_PROBE_COOLDOWN_MS,
   defaultProviderSharingLimits,
-  MAX_PROVIDER_MAX_CONCURRENCY,
-  MAX_PROVIDER_MAX_RPM,
+  DEEPSEEK_MAX_PROVIDER_CONCURRENCY,
   MIN_PROVIDER_MAX_CONCURRENCY,
   MIN_PROVIDER_MAX_RPM,
+  providerLimitBounds,
   SHARING_NODE_CREDENTIAL_KEY,
   type ChatgptDowngradeStatus,
   type ChatgptObservation,
@@ -441,13 +441,14 @@ export class SharingManager {
     const mc = entry?.maxConcurrency
     const rpm = entry?.maxRpm
     const defaults = defaultProviderSharingLimits(providerId)
+    const bounds = providerLimitBounds(providerId)
     return {
       maxConcurrency:
-        typeof mc === 'number' && Number.isInteger(mc) && mc >= MIN_PROVIDER_MAX_CONCURRENCY && mc <= MAX_PROVIDER_MAX_CONCURRENCY
+        typeof mc === 'number' && Number.isInteger(mc) && mc >= bounds.minConcurrency && mc <= bounds.maxConcurrency
           ? mc
           : defaults.maxConcurrency,
       maxRpm:
-        typeof rpm === 'number' && Number.isInteger(rpm) && rpm >= MIN_PROVIDER_MAX_RPM && rpm <= MAX_PROVIDER_MAX_RPM
+        typeof rpm === 'number' && Number.isInteger(rpm) && rpm >= bounds.minRpm && rpm <= bounds.maxRpm
           ? rpm
           : defaults.maxRpm,
     }
@@ -788,7 +789,7 @@ export class SharingManager {
         vendors: ['openai', 'anthropic'],
         supportsStreaming: true,
         supportsTools: true,
-        maxConcurrency: Math.min(32, Math.max(1, totalConcurrency)),
+        maxConcurrency: Math.min(DEEPSEEK_MAX_PROVIDER_CONCURRENCY, Math.max(1, totalConcurrency)),
       }
     })
   }
@@ -1210,9 +1211,9 @@ export class SharingManager {
         return
       }
       if (isStream) {
-        this.sendJson({ type: 'provider.done', request_id: requestId, usage: result.usage })
+        this.sendJson({ type: 'provider.done', request_id: requestId, usage: result.usage, adapter_id: mapping.adapterId })
       } else {
-        this.sendJson({ type: 'provider.response', request_id: requestId, body: result.body, usage: result.usage })
+        this.sendJson({ type: 'provider.response', request_id: requestId, body: result.body, usage: result.usage, adapter_id: mapping.adapterId })
       }
     } catch (err) {
       if (controller.signal.aborted) {
@@ -1350,6 +1351,7 @@ export class SharingManager {
         .map((m) => m.catalogModelId)
       const uniq = [...new Set(matched)]
       const limits = this.limitsFromSettings(settings, providerId)
+      const bounds = providerLimitBounds(providerId)
       const autoPauseReason = this.autoPauseReasonFor(providerId, now)
       return {
         providerId,
@@ -1361,6 +1363,8 @@ export class SharingManager {
         matchedModels: uniq,
         maxConcurrency: limits.maxConcurrency,
         maxRpm: limits.maxRpm,
+        maxConcurrencyLimit: bounds.maxConcurrency,
+        maxRpmLimit: bounds.maxRpm,
         ...(autoPauseReason ? { autoPauseReason } : {}),
         ...(providerId === 'chatgpt-api' && downgradeStatus ? { downgrade: { ...downgradeStatus } } : {}),
       }
@@ -1385,23 +1389,24 @@ export class SharingManager {
     if (!isEligibleProviderId(providerId)) {
       throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
     }
+    const bounds = providerLimitBounds(providerId)
     const maxConcurrency = limits?.maxConcurrency
     const maxRpm = limits?.maxRpm
     if (
       typeof maxConcurrency !== 'number' ||
       !Number.isInteger(maxConcurrency) ||
-      maxConcurrency < MIN_PROVIDER_MAX_CONCURRENCY ||
-      maxConcurrency > MAX_PROVIDER_MAX_CONCURRENCY
+      maxConcurrency < bounds.minConcurrency ||
+      maxConcurrency > bounds.maxConcurrency
     ) {
-      throw new Error(`maxConcurrency must be an integer between ${MIN_PROVIDER_MAX_CONCURRENCY} and ${MAX_PROVIDER_MAX_CONCURRENCY}`)
+      throw new Error(`maxConcurrency must be an integer between ${bounds.minConcurrency} and ${bounds.maxConcurrency}`)
     }
     if (
       typeof maxRpm !== 'number' ||
       !Number.isInteger(maxRpm) ||
-      maxRpm < MIN_PROVIDER_MAX_RPM ||
-      maxRpm > MAX_PROVIDER_MAX_RPM
+      maxRpm < bounds.minRpm ||
+      maxRpm > bounds.maxRpm
     ) {
-      throw new Error(`maxRpm must be an integer between ${MIN_PROVIDER_MAX_RPM} and ${MAX_PROVIDER_MAX_RPM}`)
+      throw new Error(`maxRpm must be an integer between ${bounds.minRpm} and ${bounds.maxRpm}`)
     }
     const current = this.getSettings()
     const providerLimits = {

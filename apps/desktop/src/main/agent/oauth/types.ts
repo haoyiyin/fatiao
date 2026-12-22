@@ -72,6 +72,7 @@ export type OAuthProviderStatus = {
   authKinds: readonly OAuthAuthKind[]
   quotaSupport: OAuthQuotaSupport
   usageUrl?: string
+  subscribeUrl?: string
   signedIn: boolean
   status: 'connected' | 'signed_out' | 'expired' | 'action_required'
   accountLabel?: string
@@ -188,7 +189,9 @@ export type OAuthSubscriptionAdapter = {
   readonly authKinds: readonly OAuthAuthKind[]
   readonly quotaSupport: OAuthQuotaSupport
   readonly usageUrl?: string
+  readonly subscribeUrl?: string
   readonly defaultApi: string
+  readonly defaultModelCompat?: Record<string, unknown>
   login(ctx: OAuthLoginContext): Promise<void>
   logout?(ctx: OAuthAdapterContext): Promise<void>
   refresh?(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential>

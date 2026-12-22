@@ -825,6 +825,8 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
     authKinds: ['pkce'] as const,
     quotaSupport: 'active' as const,
     usageUrl: 'https://platform.deepseek.com/usage',
+    // DeepSeek API/account balance top-up page
+    subscribeUrl: 'https://platform.deepseek.com/top_up',
     defaultApi: 'anthropic-messages',
 
     async login(ctx: OAuthLoginContext): Promise<void> {

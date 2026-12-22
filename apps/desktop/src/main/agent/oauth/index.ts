@@ -88,7 +88,7 @@ function createSharingManagerForHost(): SharingManager {
       const cred = _credStore ? await _credStore.read(providerId).catch(() => undefined) : undefined
       if (!adapter || !cred || cred.type !== 'oauth') return []
       const discovered = await discoverProviderModels(adapter, cred as unknown as OAuthStoredCredential).catch(() => ({ models: [] as OAuthModelDef[] }))
-      const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), toApiType(adapter.defaultApi))
+      const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), toApiType(adapter.defaultApi), adapter.defaultModelCompat)
       return merged.effectiveModels
     },
     getCredential: async (providerId) => _credStore?.read(providerId),
@@ -503,6 +503,7 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
       authKinds: adapter.authKinds,
       quotaSupport: adapter.quotaSupport,
       usageUrl: adapter.usageUrl,
+      subscribeUrl: adapter.subscribeUrl,
       signedIn,
       status,
       accountLabel,
@@ -616,6 +617,7 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
         discovered.models,
         getOAuthModelOverrides(adapter.id),
         toApiType(adapter.defaultApi),
+        adapter.defaultModelCompat,
       )
       // Nothing left to offer (all discovered models hidden, no custom model):
       // omit the provider instead of registering an empty model list.
@@ -824,7 +826,7 @@ export async function listOAuthManagedModels(
   const oauthCred = await requireSignedInCredential(adapter)
   const discovered = await discoverProviderModels(adapter, oauthCred, { forceRefresh: opts?.refresh === true })
   const defaultApi = toApiType(adapter.defaultApi)
-  const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), defaultApi)
+  const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), defaultApi, adapter.defaultModelCompat)
   return {
     providerId: adapter.id,
     displayName: adapter.displayName,
