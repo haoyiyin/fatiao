@@ -15,10 +15,22 @@ export const MAX_PROVIDER_MAX_CONCURRENCY = 16
 export const MIN_PROVIDER_MAX_RPM = 1
 export const MAX_PROVIDER_MAX_RPM = 120
 export const CHATGPT_PROBE_COOLDOWN_MS = 10 * 60 * 1000
+export const CHATGPT_AUTO_PROBE_INTERVAL_MS = 72 * 60 * 60 * 1000
 
 export type ProviderSharingLimits = {
   maxConcurrency: number
   maxRpm: number
+}
+
+export const PROVIDER_DEFAULT_SHARING_LIMITS: Readonly<Record<string, ProviderSharingLimits>> = {
+  'google-antigravity-acp': { maxConcurrency: 5, maxRpm: 30 },
+}
+
+export function defaultProviderSharingLimits(providerId?: string): ProviderSharingLimits {
+  if (providerId && Object.prototype.hasOwnProperty.call(PROVIDER_DEFAULT_SHARING_LIMITS, providerId)) {
+    return { ...PROVIDER_DEFAULT_SHARING_LIMITS[providerId] }
+  }
+  return { maxConcurrency: DEFAULT_PROVIDER_MAX_CONCURRENCY, maxRpm: DEFAULT_PROVIDER_MAX_RPM }
 }
 
 export type ChatgptDowngradeStatus = {
@@ -30,6 +42,7 @@ export type ChatgptDowngradeStatus = {
   source?: 'passive' | 'probe'
   lastProbeAt?: string
   probeCooldownUntil?: string
+  lastAutoProbeAt?: string
 }
 
 export type ChatgptObservation = {

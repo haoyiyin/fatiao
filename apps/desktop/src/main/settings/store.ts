@@ -225,6 +225,7 @@ function sanitizeSharingChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus |
   const detectedAt = sanitizeSharingString(o.detectedAt, 64)
   const lastProbeAt = sanitizeSharingString(o.lastProbeAt, 64)
   const probeCooldownUntil = sanitizeSharingString(o.probeCooldownUntil, 64)
+  const lastAutoProbeAt = sanitizeSharingString(o.lastAutoProbeAt, 64)
   if (requestedModel) out.requestedModel = requestedModel
   if (actualModel) out.actualModel = actualModel
   if (reason) out.reason = reason
@@ -232,6 +233,7 @@ function sanitizeSharingChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus |
   if (o.source === 'passive' || o.source === 'probe') out.source = o.source
   if (lastProbeAt) out.lastProbeAt = lastProbeAt
   if (probeCooldownUntil) out.probeCooldownUntil = probeCooldownUntil
+  if (lastAutoProbeAt) out.lastAutoProbeAt = lastAutoProbeAt
   return out
 }
 
