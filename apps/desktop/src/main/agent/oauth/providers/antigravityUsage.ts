@@ -9,16 +9,25 @@ import type { OAuthModelDef } from '../types.js'
 
 export const MIN_AGY_VERSION = '1.5.19' as const
 
+export const ANTIGRAVITY_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+} as const)
+
 export const ANTIGRAVITY_FALLBACK_MODELS: readonly OAuthModelDef[] = [
-  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
-  { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
-  { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
-  { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 131_072, maxTokens: 32_768 },
+  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 65_536 },
+  { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 131_072, maxTokens: 32_768 },
 ]
 
 export function compareSemver(a: string, b: string): number {
@@ -373,6 +382,7 @@ function modelFromJsonItem(item: unknown): OAuthModelDef | null {
     name,
     api: 'openai-completions',
     reasoning: true,
+    thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow,
     maxTokens,
@@ -393,6 +403,7 @@ function modelFromColumnarLine(line: string): OAuthModelDef | null {
     name,
     api: 'openai-completions',
     reasoning: true,
+    thinkingLevelMap: { ...ANTIGRAVITY_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow: limits.contextWindow,
     maxTokens: limits.maxTokens,

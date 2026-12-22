@@ -100,7 +100,7 @@ export type OAuthModelDef = {
     cacheRead: number
     cacheWrite: number
   }
-  thinkingLevelMap?: Record<string, string | null>
+  thinkingLevelMap?: Partial<Record<'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max', string | null>>
   compat?: Record<string, unknown>
 }
 

@@ -251,12 +251,26 @@ async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
   return asRecord(parsed)
 }
 
+/**
+ * MiniMax OAuth uses `anthropic-messages`; identity entries let all seven
+ * positive levels resolve while pi-ai's legacy budget path clamps xhigh/max to
+ * the high thinking budget (no unsupported effort value is sent upstream).
+ */
+export const MINIMAX_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+} as const)
+
 export const MINIMAX_FALLBACK_MODELS: readonly OAuthModelDef[] = [
-  { id: 'MiniMax-M4', name: 'MiniMax M4', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
-  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
-  { id: 'MiniMax-M3', name: 'MiniMax M3', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
-  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', api: 'anthropic-messages', reasoning: true, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
-  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', api: 'anthropic-messages', reasoning: true, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
+  { id: 'MiniMax-M4', name: 'MiniMax M4', api: 'anthropic-messages', reasoning: true, thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', api: 'anthropic-messages', reasoning: true, thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M3', name: 'MiniMax M3', api: 'anthropic-messages', reasoning: true, thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP }, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', api: 'anthropic-messages', reasoning: true, thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP }, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
+  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', api: 'anthropic-messages', reasoning: true, thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP }, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
 ]
 
 function positiveInt(...vals: unknown[]): number | undefined {
@@ -638,6 +652,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
             name,
             api: 'anthropic-messages',
             reasoning: true,
+            thinkingLevelMap: { ...MINIMAX_THINKING_LEVEL_MAP },
             input: /m4|m3|vl|vision/i.test(id) ? ['text', 'image'] : ['text'],
             contextWindow: positiveInt(m.context_window, m.context_length) ?? (/m2/i.test(id) ? 204_800 : 1_000_000),
             maxTokens: positiveInt(m.max_output_tokens, m.max_tokens) ?? 128_000,

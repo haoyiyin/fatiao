@@ -4,7 +4,7 @@ import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
-import { setSettingsDataRoot, getThinkingLevel } from '../../settings/store'
+import { setSettingsDataRoot, getGlobalThinkingLevel } from '../../settings/store'
 import { resolveThinkingRequest } from '../thinkingLevel'
 import { ensureCustomProvidersRegistered, getCredentialStore } from '../modelAuth'
 import { applyWorkerCredential } from '../credentials/workerCredential'
@@ -572,17 +572,22 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     process.exit(1)
   }
 
-  // #238 — worker mirror of the in-process seat: the level is decided ONCE per
-  // run from the preference saved for THIS `(provider, model)` pair (the worker
-  // reads it from the same `settings.json`, `setSettingsDataRoot` above).
-  // `getThinkingLevel` → product rung; `resolveThinkingRequest` → the pi
-  // vocabulary this model declares (`low` → its floor, `ultra` → its ceiling,
-  // middle rungs walk down); `null` = no positive rung, send no reasoning
-  // override (pre-#238 behaviour). No product label ever reaches pi.
-  const thinkingLevel = resolveThinkingRequest(
-    model,
-    getThinkingLevel(model.provider, model.id),
-  )?.reasoning
+  // #84 — worker mirror of the in-process seat: the single global level is read
+  // from the same `settings.json` (`setSettingsDataRoot` above invalidates the
+  // cache; `getMainSettings()` also re-reads on mtime change). `minimal..max`
+  // walk DOWN from the target, `ultra` takes the model's highest positive rung;
+  // `null` = no positive rung, send no reasoning override. No product label ever
+  // reaches pi.
+  const requestedThinking = getGlobalThinkingLevel()
+  const thinkingLevel = resolveThinkingRequest(model, requestedThinking)?.reasoning
+  workerAppendDiag({
+    phase: 'thinking.level',
+    sessionId,
+    runId,
+    ts: Date.now(),
+    ok: true,
+    message: `${model.provider}/${model.id} requested=${requestedThinking} → ${thinkingLevel ?? 'no override'}`,
+  })
 
   const shellRuntime = detectShellRuntime()
   // Slow/ARM machines: pi's 5-minute HTTP *idle* budget trips mid-stream and

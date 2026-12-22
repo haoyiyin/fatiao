@@ -7,7 +7,16 @@ import { singleFlightRefresh } from './shared.js'
 const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
 const CLIENT_ID = 'hermes-cli';
 const SCOPE = 'inference:invoke';
-const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
+const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
+
+const NOUS_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+} as const);
 
 import type { FatiaoCredentialStore } from '../types.js'
 
@@ -333,11 +342,13 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                     const id = typeof m.id === 'string' ? m.id.trim() : '';
                     if (!id || seen.has(id)) continue;
                     seen.add(id);
+                    const reasoning = typeof m.reasoning === 'boolean' ? m.reasoning : /thinking|reason|hermes-4/i.test(id);
                     mapped.push({
                       id,
                       name: (typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : (typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id)),
                       api: 'openai-completions',
-                      reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : /thinking|reason|hermes-4/i.test(id),
+                      reasoning,
+                      ...(reasoning ? { thinkingLevelMap: { ...NOUS_THINKING_LEVEL_MAP } } : {}),
                       input: Array.isArray(m.input_modalities) && m.input_modalities.includes('image') ? ['text', 'image'] : ['text'],
                       contextWindow: nousPositiveInt(m.context_window, m.context_length, m.max_input_tokens) ?? 131072,
                       maxTokens: nousPositiveInt(m.max_output_tokens, m.max_tokens) ?? 8192,

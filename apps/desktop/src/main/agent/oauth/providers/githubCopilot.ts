@@ -8,6 +8,29 @@ import { singleFlightRefresh } from './shared'
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 const COPILOT_LIST_MODELS_TIMEOUT_MS = 12_000
 
+/** Default reasoning levels for Copilot reasoning models when discovery omits the list. */
+export const COPILOT_DEFAULT_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+} as const)
+
+const COPILOT_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** Derive a pi thinkingLevelMap from Copilot's `supports.reasoning_effort` list. */
+function copilotThinkingLevelMap(supports: any, reasoning: boolean): Record<string, string> | undefined {
+  if (!reasoning) return undefined
+  const raw = Array.isArray(supports?.reasoning_effort) ? supports.reasoning_effort : []
+  const map: Record<string, string> = {}
+  for (const v of raw) {
+    if (typeof v === 'string' && (COPILOT_REASONING_LEVELS as readonly string[]).includes(v)) map[v] = v
+  }
+  if (Object.keys(map).length > 0) return map
+  return { ...COPILOT_DEFAULT_THINKING_LEVEL_MAP }
+}
+
 interface GitHubCopilotOptions {
     enterpriseDomain?: string;
     credentialStore?: any;
@@ -355,7 +378,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                 { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                 { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
-            ])
+            ].map((m) => m.reasoning ? { ...m, thinkingLevelMap: { ...COPILOT_DEFAULT_THINKING_LEVEL_MAP } } : m))
             const resolveProxyEp = (c: OAuthStoredCredential) => (typeof c.extra?.proxyEp === 'string' && c.extra.proxyEp) || deriveProxyEp({ token: c.access }) || 'https://api.individual.githubcopilot.com'
 
             const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${resolveProxyEp(c)}/models`, {
@@ -408,11 +431,14 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     else if (m.supported_endpoints.includes('/v1/messages')) api = 'anthropic-messages';
                     else if (m.supported_endpoints.includes('/responses')) api = 'openai-responses';
                   }
+                  const reasoning = Boolean(supports?.adaptive_thinking || (Array.isArray(supports?.reasoning_effort) && supports.reasoning_effort.length > 0) || isReasoningModelId(rawId));
+                  const thinkingLevelMap = copilotThinkingLevelMap(supports, reasoning);
                   const entry = {
                     id: rawId,
                     name: m.name || m.display_name || rawId || 'Unknown Model',
                     api,
-                    reasoning: Boolean(supports?.adaptive_thinking || (Array.isArray(supports?.reasoning_effort) && supports.reasoning_effort.length > 0) || isReasoningModelId(rawId)),
+                    reasoning,
+                    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
                     input: (supports?.vision === true || m.capabilities?.limits?.vision) ? ['text', 'image'] : ['text'],
                     contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? m.capabilities?.limits?.max_prompt_tokens ?? m.context_window ?? m.max_input_tokens ?? 200000,
                     maxTokens: m.capabilities?.limits?.max_output_tokens ?? m.max_output_tokens ?? 16384

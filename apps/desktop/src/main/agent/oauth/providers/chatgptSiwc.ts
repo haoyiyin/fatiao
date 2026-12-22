@@ -28,6 +28,35 @@ const LOGIN_HINT_KEY = 'login_hint'
 const PLAN_KEY = 'plan'
 const ACCOUNT_LABEL_KEY = 'accountLabel'
 
+/** Default ChatGPT reasoning levels (Codex backend; `max` only when advertised). */
+export const CHATGPT_DEFAULT_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+} as const)
+
+const CHATGPT_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** Map the backend's `supported_reasoning_levels` array into a pi thinkingLevelMap. */
+function chatgptThinkingLevelMap(raw: unknown): Record<string, string> | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const map: Record<string, string> = {}
+  for (const item of raw) {
+    const level =
+      typeof item === 'string'
+        ? item
+        : item && typeof item === 'object' && typeof (item as { effort?: unknown }).effort === 'string'
+          ? (item as { effort: string }).effort
+          : undefined
+    if (typeof level === 'string' && (CHATGPT_REASONING_LEVELS as readonly string[]).includes(level)) {
+      map[level] = level
+    }
+  }
+  return Object.keys(map).length > 0 ? map : undefined
+}
+
 let _codexProtocolVersion = '0.170.0'
 export function setCodexProtocolVersion(version: string): void {
   if (typeof version === 'string' && version.trim()) _codexProtocolVersion = version.trim()
@@ -523,7 +552,7 @@ export function createChatgptSiwcAdapter(opts?: {
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      const fallback = (): OAuthModelDef[] => markFallbackModelList([
+      const fallback = (): OAuthModelDef[] => markFallbackModelList(([
         { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-6-astra', name: 'GPT-6-Astra', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
@@ -534,7 +563,7 @@ export function createChatgptSiwcAdapter(opts?: {
         { id: 'gpt-5.3-codex-spark', name: 'GPT-5.3 Codex Spark', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 128000 },
         { id: 'gpt-5.5', name: 'GPT-5.5', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 }
-      ]);
+      ] as OAuthModelDef[]).map((m) => ({ ...m, thinkingLevelMap: { ...CHATGPT_DEFAULT_THINKING_LEVEL_MAP } })));
       const doFetch = async (accessToken: string, accountId: unknown) => {
         const timeoutCtrl = new AbortController();
         const timer = setTimeout(() => timeoutCtrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS);
@@ -587,15 +616,22 @@ export function createChatgptSiwcAdapter(opts?: {
               return a.idx - b.idx;
             });
           }
-          const mapped = items.map(({model}) => ({
-            id: typeof model.slug === 'string' && model.slug.trim() ? model.slug.trim() : model.id,
-            name: model.display_name || model.name,
-            api: 'openai-responses' as const,
-            reasoning: typeof model.reasoning === 'boolean' ? model.reasoning : (Array.isArray(model.supported_reasoning_levels) ? model.supported_reasoning_levels.length > 0 : true),
-            input: model.input_modalities || ['text', 'image'],
-            contextWindow: model.context_window || 272000,
-            maxTokens: model.max_output_tokens || 128000
-          }));
+          const mapped = items.map(({model}) => {
+            const reasoning = typeof model.reasoning === 'boolean' ? model.reasoning : (Array.isArray(model.supported_reasoning_levels) ? model.supported_reasoning_levels.length > 0 : true);
+            const thinkingLevelMap = reasoning
+              ? (chatgptThinkingLevelMap(model.supported_reasoning_levels) ?? { ...CHATGPT_DEFAULT_THINKING_LEVEL_MAP })
+              : undefined;
+            return {
+              id: typeof model.slug === 'string' && model.slug.trim() ? model.slug.trim() : model.id,
+              name: model.display_name || model.name,
+              api: 'openai-responses' as const,
+              reasoning,
+              ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+              input: model.input_modalities || ['text', 'image'],
+              contextWindow: model.context_window || 272000,
+              maxTokens: model.max_output_tokens || 128000
+            };
+          });
           if (mapped.length > 0) return mapped;
         }
       } catch {

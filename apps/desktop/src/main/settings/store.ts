@@ -66,30 +66,30 @@ const AzureEndpointField = z.unknown().transform((v): AzureEndpointSettings | un
   return parsed.success ? parsed.data : undefined
 })
 
-// ── #238 per-model thinking level ──
+// ── #84 global thinking level ──
 
 /**
- * The FOUR levels the model picker offers, softest first (index = ladder rank).
+ * The SEVEN levels the global selector offers, softest first (index = ladder rank).
+ * `off` is never a user choice and is never persisted/sent.
  *
- * This is the PRODUCT ladder, not a wire format: `low|medium|high|ultra` must never
- * be sent to a provider verbatim. Mapping a level onto a model's real thinking
- * contract (pi-ai `thinkingLevelMap`) is the core resolver's job
- * (`agent/thinkingLevel.ts`); this module only persists WHICH level the user picked
- * for a `(providerId, modelId)` pair and validates it on the way in and out.
+ * This is the PRODUCT ladder, not a wire format: mapping a level onto a model's
+ * real thinking contract (pi-ai `thinkingLevelMap`) is the core resolver's job
+ * (`agent/thinkingLevel.ts`); this module only persists the global user choice
+ * and validates it on the way in and out.
  */
-export const THINKING_LEVELS = ['low', 'medium', 'high', 'ultra'] as const
+export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
 
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
 
-/** Product default (#238) for a model with no stored preference: 中 / `medium`. */
+/** Product default (#84): 中 / `medium`. */
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium'
 
 /**
  * Coerce a persisted/foreign value to the ladder, or `null` when it is not a level.
  *
  * Lenient on SHAPE (trim + lower-case, because settings.json is hand-editable) and
- * strict on VALUE: anything off the four-rung ladder is rejected rather than
- * silently clamped, so a typo can never look like a user choice.
+ * strict on VALUE: anything off the seven-rung ladder (including `off`) is rejected
+ * rather than silently clamped, so a typo can never look like a user choice.
  */
 export function parseThinkingLevel(v: unknown): ThinkingLevel | null {
   const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
@@ -140,22 +140,15 @@ export function parseThinkingLevelKey(key: string): { providerId: string; modelI
 }
 
 /**
- * Persisted map, sanitized on every load. A malformed value costs only that entry:
- * the whole `thinkingLevels` field degrades to `{}` instead of failing
- * `MainSettingsSchema.parse` and resetting the user's entire profile (the failure
- * mode documented for `azureEndpoint` above).
+ * Single global thinking level, sanitized on every load. Missing/invalid values
+ * degrade to `DEFAULT_THINKING_LEVEL` (medium) without ever throwing or resetting
+ * the rest of `MainSettingsSchema`.
+ *
+ * The old per-model `thinkingLevels` map is deprecated: zod strips unknown keys on
+ * load, so an existing `thinkingLevels` field is ignored on read and is NOT
+ * migrated into `thinkingLevel`.
  */
-const ThinkingLevelsField = z.unknown().transform((v): Record<string, ThinkingLevel> => {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
-  const out: Record<string, ThinkingLevel> = {}
-  for (const [key, raw] of Object.entries(v as Record<string, unknown>)) {
-    // Only keys our own writer could have produced are reachable by a lookup.
-    if (!parseThinkingLevelKey(key)) continue
-    const level = parseThinkingLevel(raw)
-    if (level) out[key] = level
-  }
-  return out
-})
+const ThinkingLevelField = z.unknown().optional().transform((v): ThinkingLevel => parseThinkingLevel(v) ?? DEFAULT_THINKING_LEVEL)
 
 /**
  * Per-provider OAuth model overrides (custom models + hidden discovered ids).
@@ -383,13 +376,11 @@ const MainSettingsSchema = z.object({
    */
   proactiveGuidance: z.string().max(500).default(''),
   /**
-   * #238 — per-`(providerId, modelId)` thinking-level preference, keyed by
-   * `thinkingLevelKey()`. Deliberately a map and never a single global level: two
-   * models in the same session keep independent choices. A missing key means
-   * `DEFAULT_THINKING_LEVEL` (`medium`), so "unset" and "explicitly medium" behave
-   * the same to a reader but only the latter is written to disk.
+   * #84 — single global thinking-level preference (`minimal|low|medium|high|xhigh|max|ultra`).
+   * Invalid/missing values fold to `medium`. Legacy per-model `thinkingLevels` is
+   * intentionally ignored (unknown key stripped by zod) with no migration.
    */
-  thinkingLevels: ThinkingLevelsField.default({}),
+  thinkingLevel: ThinkingLevelField,
   /**
    * OAuth subscription providers' user overrides. Keyed by provider id
    * (`grok-oauth`, `deepseek-oauth`, …) and never contains secrets. An absent or
@@ -407,7 +398,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 /** #165 defaults, exported so the agent tool's gate can assert against them. */
 export const DEFAULT_PROACTIVE_ENABLED = true
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '', thinkingLevels: {}, oauthModelOverrides: {} })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '', thinkingLevel: DEFAULT_THINKING_LEVEL, oauthModelOverrides: {} })
 
 // ── Internal state ──
 
@@ -603,16 +594,12 @@ export function setMainSettings(partial: {
   azureEndpoint?: AzureEndpointSettings
   proactiveEnabled?: boolean
   proactiveGuidance?: string
+  /** #84 — single global thinking-level preference. */
+  thinkingLevel?: ThinkingLevel
   /**
-   * #238 — FULL map, not a patch: the caller reads `getMainSettings().thinkingLevels`
-   * and spreads its own entry in. Keeping it whole means a stale snapshot can only
-   * ever clobber the key it names, and the writer (modelAuthIpc) is the only one.
-   */
-  thinkingLevels?: Record<string, ThinkingLevel>
-  /**
-   * OAuth model overrides — FULL map, same rule as `thinkingLevels`: the caller
-   * reads `getMainSettings().oauthModelOverrides`, applies its change and passes
-   * the whole map back, so a stale snapshot can only clobber the provider it names.
+   * OAuth model overrides — FULL map: the caller reads
+   * `getMainSettings().oauthModelOverrides`, applies its change and passes the
+   * whole map back, so a stale snapshot can only clobber the provider it names.
    */
   oauthModelOverrides?: OAuthModelOverridesMap
   sharing?: SharingSettings
@@ -649,52 +636,38 @@ export function setMainSettings(partial: {
 }
 
 /**
- * #238 read side: the level to HONOUR for `(providerId, modelId)`.
+ * #84 read side: the single global thinking level.
  *
  * Absent / empty / malformed stored value → `DEFAULT_THINKING_LEVEL` (`medium`).
  * Never throws when the settings root is not initialised (headless import,
- * plain-node selfcheck) — it answers the default instead, because a missing
- * preference must not be able to break a run.
+ * plain-node selfcheck) — it answers the default instead.
  */
-export function getThinkingLevel(
-  providerId: string,
-  modelId: string,
-  stored?: Record<string, ThinkingLevel>,
-): ThinkingLevel {
-  let levels = stored
-  if (!levels) {
-    try {
-      levels = getMainSettings().thinkingLevels
-    } catch {
-      levels = undefined
-    }
+export function getGlobalThinkingLevel(): ThinkingLevel {
+  try {
+    return getMainSettings().thinkingLevel ?? DEFAULT_THINKING_LEVEL
+  } catch {
+    return DEFAULT_THINKING_LEVEL
   }
-  return levels?.[thinkingLevelKey(providerId, modelId)] ?? DEFAULT_THINKING_LEVEL
 }
 
 /**
- * #238 write side: persist ONE `(providerId, modelId)` choice.
- *
- * Throws on an invalid segment or level — the IPC layer turns that into the
- * `{ok:false,message}` envelope, so a rejected write never reaches disk and never
- * appears to have succeeded. Returns the key it wrote, so the caller can echo the
- * exact string it must look up later (no format duplication in the renderer).
+ * #84 write side: persist the single global thinking level. Validates via
+ * `parseThinkingLevel` and throws on invalid values so the IPC layer can return
+ * `{ok:false,message}` without touching disk.
  */
-export function setThinkingLevel(
-  providerId: unknown,
-  modelId: unknown,
-  level: unknown,
-): { key: string; level: ThinkingLevel } {
-  if (!isThinkingKeySegment(providerId)) throw new Error('providerId must be a non-empty id without "::"')
-  if (!isThinkingKeySegment(modelId)) throw new Error('modelId must be a non-empty id without "::"')
+export function setGlobalThinkingLevel(level: unknown): ThinkingLevel {
   const parsed = parseThinkingLevel(level)
   if (!parsed) throw new Error(`level must be one of ${THINKING_LEVELS.join('|')}`)
-  const key = thinkingLevelKey(providerId, modelId)
-  // Read the CURRENT map and spread: `setMainSettings` takes the whole map, so a
-  // read-modify-write is the only way to keep every other model's preference.
-  const current = getMainSettings().thinkingLevels ?? {}
-  setMainSettings({ thinkingLevels: { ...current, [key]: parsed } })
-  return { key, level: parsed }
+  setMainSettings({ thinkingLevel: parsed })
+  return parsed
+}
+
+/**
+ * Back-compat read alias: ignores the old `(providerId, modelId)` arguments and
+ * returns the global level so existing callers keep working seamlessly.
+ */
+export function getThinkingLevel(_providerId?: string, _modelId?: string): ThinkingLevel {
+  return getGlobalThinkingLevel()
 }
 
 /**

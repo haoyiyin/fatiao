@@ -63,12 +63,27 @@ export type FatiaoSteamTicketResult = {
   reason?: string
 }
 
+/**
+ * Reasoning-effort levels FatiaoAI's openai-completions gateway accepts. Without
+ * this explicit declaration pi-ai marks `xhigh`/`max` unsupported (they require
+ * explicit map entries), so `xhigh`/`max`/`ultra` silently collapsed to `high`.
+ */
+export const FATIAOAI_THINKING_LEVEL_MAP = Object.freeze({
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+} as const)
+
 export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
     id: 'claude-sonnet-5-5',
     name: 'Claude Sonnet 5.5',
     api: 'openai-completions',
     reasoning: true,
+    thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow: 1_000_000,
     maxTokens: 128_000,
@@ -78,6 +93,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     name: 'GPT-6.2 Sol',
     api: 'openai-completions',
     reasoning: true,
+    thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow: 1_050_000,
     maxTokens: 128_000,
@@ -87,6 +103,7 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     name: 'DeepSeek-V4.1-Flash',
     api: 'openai-completions',
     reasoning: true,
+    thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP },
     input: ['text', 'image'],
     contextWindow: 1_000_000,
     maxTokens: 393_216,
@@ -464,7 +481,7 @@ type ParsedFatiaoAiCatalogRow = OAuthModelDef & {
 }
 
 const REASONING_MODEL_ID_PATTERN =
-  /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|gemini-helium|grok-4|minimax-m|deepseek-v4|kimi-k3/i
+  /claude|opus|sonnet|fable|haiku|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|gemini-helium|grok-4|minimax-m|deepseek|kimi|glm-4\.5|glm-5|qwen3|qwq/i
 
 /** Shared `/api/catalog/models` row parser used by listModels and public catalog. */
 function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
@@ -481,16 +498,18 @@ function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
     const name = rawName.length > 0 ? rawName : id
     const modalities = Array.isArray(item.modalities) ? item.modalities : []
     const discount = extractFatiaoAiCatalogDiscount(item.pricing)
+    const reasoning =
+      typeof item.reasoning === 'boolean'
+        ? item.reasoning
+        : item.supportsReasoning === true ||
+          (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) ||
+          REASONING_MODEL_ID_PATTERN.test(id)
     models.push({
       id,
       name,
       api: 'openai-completions',
-      reasoning:
-        typeof item.reasoning === 'boolean'
-          ? item.reasoning
-          : item.supportsReasoning === true ||
-            (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) ||
-            REASONING_MODEL_ID_PATTERN.test(id),
+      reasoning,
+      ...(reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
       input: modalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image')
         ? ['text', 'image']
         : ['text'],
@@ -534,15 +553,19 @@ export const PUBLIC_CATALOG_CACHE_TTL_MS = 15_000
 
 /** Map public catalog items to runtime OAuth model definitions. */
 export function toFatiaoAiOAuthModels(items: readonly FatiaoAiPublicCatalogItem[]): OAuthModelDef[] {
-  return items.map((item) => ({
-    id: item.id,
-    name: item.name,
-    api: 'openai-completions',
-    reasoning: item.reasoning ?? false,
-    input: item.input ? [...item.input] : ['text'],
-    contextWindow: item.contextWindow ?? 128000,
-    maxTokens: item.maxTokens ?? 8192,
-  }))
+  return items.map((item) => {
+    const reasoning = item.reasoning ?? false
+    return {
+      id: item.id,
+      name: item.name,
+      api: 'openai-completions',
+      reasoning,
+      ...(reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
+      input: item.input ? [...item.input] : ['text'],
+      contextWindow: item.contextWindow ?? 128000,
+      maxTokens: item.maxTokens ?? 8192,
+    }
+  })
 }
 
 type PublicCatalogCacheEntry = {
@@ -1264,6 +1287,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           name: row.name,
           api: row.api,
           reasoning: row.reasoning,
+          ...(row.reasoning ? { thinkingLevelMap: { ...FATIAOAI_THINKING_LEVEL_MAP } } : {}),
           input: row.input,
           contextWindow: row.contextWindow,
           maxTokens: row.maxTokens,
