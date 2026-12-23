@@ -24,13 +24,13 @@
  *                                       ⇒ ⑧ 红（#157 的删除语义被吃掉）
  *   FATIAO_LIB_MUT=session-drops-row    会话被删 ⇒ 连行一起消失
  *                                       ⇒ ⑨ 红（§4.1「产物活得比会话久」被吃掉）
- *   FATIAO_LIB_MUT=drop-locale-pack     从 ar 包里删掉 `library.empty`
- *                                       ⇒ ⑩ 红（少一个包 / 少一个键必须当场被抓住）
+ *   FATIAO_LIB_MUT=drop-locale-pack     从内置 ar 字典里删掉 `library.empty`
+ *                                       ⇒ ⑩ 红（少一个内置字典 / 少一个键必须当场被抓住）
  *   FATIAO_LIB_MUT=page-per-row-listener 页面源码改回逐行 `window.api.onArtifactChanged`
  *                                       ⇒ ⑪ 红（#162 的监听器爆炸）
  *   FATIAO_LIB_MUT=rail-system-pill     把底部 `System files` pill 加回左栏源码
  *                                       ⇒ ②b 红（#211 删了那条入口）
- *   FATIAO_LIB_MUT=orphan-system-key    给 ar 包塞一条孤儿 `library.filter.system`
+ *   FATIAO_LIB_MUT=orphan-system-key    给内置 ar 字典塞一条孤儿 `library.filter.system`
  *                                       ⇒ ⑩ 红（反向 parity）
  *   FATIAO_LIB_MUT=preload-list-drops-params
  *                                       preload 的 `libraryList` 改回不转发参数
@@ -407,14 +407,14 @@ check('⑨ session:changed deleted:true 只摘掉 sessionTitle，行必须活着
 const PACKS = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 const placeholders = (s) => (String(s).match(/\{[a-zA-Z0-9_]+\}/g) || []).slice().sort().join(',')
 
-check('⑩ library.* 键覆盖：zh/en 两份 base 字典 + 7 个 locale 包全都有，占位符逐字一致', () => {
+check('⑩ library.* 键覆盖：zh/en 两份 base 字典 + 7 个内置语言字典全都有，占位符逐字一致', () => {
   const keys = rows.LIBRARY_MESSAGE_KEYS
   assert.ok(Array.isArray(keys) && keys.length >= 18, `键表短得不像话（${keys.length}）——spec 说 ~18`)
   const packs = {}
   for (const code of PACKS) {
-    const file = join(here, '../../../../resources/plugins', `locale-${code}`, 'hostLocales.json')
+    const file = join(here, '../i18n/locales', `${code}.json`)
     const json = JSON.parse(readFileSync(file, 'utf8'))
-    packs[code] = json[code] ?? {}
+    packs[code] = json
   }
   if (MUT === 'drop-locale-pack') delete packs.ar['library.empty']
   if (MUT === 'orphan-system-key') packs.ar['library.filter.system'] = 'ملفات النظام'

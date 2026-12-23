@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererSrc = join(here, "..")
-const pluginsDir = join(here, "..", "..", "..", "..", "resources", "plugins")
+const localesDir = join(rendererSrc, "i18n", "locales")
 
 // Read i18n source as text and parse the locale data
 const i18nSrc = readFileSync(join(rendererSrc, "i18n", "i18n.ts"), "utf8")
@@ -100,9 +100,9 @@ const expectedLocales = {
   ar: "المتصفح",
 }
 for (const [loc, expected] of Object.entries(expectedLocales)) {
-  check(`2. locale-${loc} backToBrowser === ${expected}`, () => {
-    const raw = JSON.parse(readFileSync(join(pluginsDir, `locale-${loc}`, "hostLocales.json"), "utf8"))
-    assert.equal(raw[loc]["desktopView.virtual.backToBrowser"], expected)
+  check(`2. built-in ${loc} backToBrowser === ${expected}`, () => {
+    const raw = JSON.parse(readFileSync(join(localesDir, `${loc}.json`), "utf8"))
+    assert.equal(raw["desktopView.virtual.backToBrowser"], expected)
   })
 }
 

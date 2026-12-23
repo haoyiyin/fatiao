@@ -300,25 +300,25 @@ for (const key of STEAM_KEYS) {
 }
 const LOCALE_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 for (const code of LOCALE_CODES) {
-  const packPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
+  const packPath = join(HERE, `../i18n/locales/${code}.json`)
   let pack
   try {
     pack = JSON.parse(readFileSync(packPath, 'utf-8'))
   } catch (err) {
-    check(`locale-${code}/hostLocales.json readable`, false, err.message)
+    check(`built-in ${code}.json readable`, false, err.message)
     continue
   }
-  check(`locale-${code} keeps exactly one top-level locale key`, JSON.stringify(Object.keys(pack)) === JSON.stringify([code]), JSON.stringify(Object.keys(pack)))
-  const dict = pack[code]
+  check(`built-in ${code} is a flat locale dictionary`, pack !== null && typeof pack === 'object' && !(code in pack), JSON.stringify(Object.keys(pack)))
+  const dict = pack
   for (const key of STEAM_KEYS) {
     const value = dict[key]
-    check(`locale-${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
+    check(`built-in ${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
     // Placeholder tokens must match the zh source verbatim — no invented/dropped args.
     const packTokens = JSON.stringify([...(typeof value === 'string' ? value : '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
     const zhTokens = JSON.stringify([...t('zh', key).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
-    check(`locale-${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
-    check(`locale-${code} ${key} is not the English fallback`, value !== t('en', key) || code === 'en', JSON.stringify(value))
-    check(`locale-${code} ${key} says "FatiaoAI"/no lowercase fatiao`, !/fatiao/.test(value), JSON.stringify(value))
+    check(`built-in ${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
+    check(`built-in ${code} ${key} is not the English fallback`, value !== t('en', key) || code === 'en', JSON.stringify(value))
+    check(`built-in ${code} ${key} says "FatiaoAI"/no lowercase fatiao`, !/fatiao/.test(value), JSON.stringify(value))
   }
 }
 
@@ -332,8 +332,8 @@ console.log('\n[9] #30 placement and balance copy (no trial credit)')
   check('SteamBonusBanner is PRESENT in Settings Model (OAuthProvidersSection)', oauthSrc.includes('SteamBonusBanner'), 'missing')
   check('zero 体验金 in i18n.ts', !i18nSrc2.includes('体验金'), 'found')
   check('zero 體驗金 equivalent in zh-hant pack / i18n (no 體驗金)', !i18nSrc2.includes('體驗金'))
-  const zhHant = JSON.parse(readFileSync(join(HERE, '../../../../resources/plugins/locale-zh-hant/hostLocales.json'), 'utf-8'))['zh-hant']
-  check('zero 體驗金 in locale-zh-hant/hostLocales.json', !JSON.stringify(zhHant).includes('體驗金'))
+  const zhHant = JSON.parse(readFileSync(join(HERE, '../i18n/locales/zh-hant.json'), 'utf-8'))
+  check('zero 體驗金 in built-in zh-hant.json', !JSON.stringify(zhHant).includes('體驗金'))
   const balKeys = ['steamBonus.banner.title','oauth.fatiao.bindHint','oauth.fatiao.bonus.claimable','oauth.fatiao.bonus.unlocked','oauth.fatiao.bonus.ineligible','oauth.fatiao.topup.stage1Hint']
   for (const k of balKeys) {
     check(`zh ${k} uses balance wording`, /余额/.test(t('zh', k)), t('zh', k))
@@ -342,18 +342,14 @@ console.log('\n[9] #30 placement and balance copy (no trial credit)')
     check(`en ${k} has no trial/free credit wording`, !/trial credit|free credit|bonus credit|free credit/i.test(t('en', k)) || /balance/i.test(t('en', k)), t('en', k))
   }
   for (const code of ['ar','es','ja','ko','ru','vi','zh-hant']) {
-    const pack = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))[code]
+    const pack = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
     for (const k of balKeys) {
       const v = pack[k] || ''
-      check(`locale-${code} ${k} present and not English fallback for zh/en-specific`, typeof v === 'string' && v.length > 0, JSON.stringify(v))
+      check(`built-in ${code} ${k} present and not English fallback for zh/en-specific`, typeof v === 'string' && v.length > 0, JSON.stringify(v))
     }
-    check(`locale-${code} has new FatiaoAI section keys`, !!pack['oauth.fatiao.sectionTitle'] && !!pack['oauth.fatiao.sectionSubtitle'] && !!pack['oauth.fatiao.signInButton'], JSON.stringify([pack['oauth.fatiao.sectionTitle'], pack['oauth.fatiao.signInButton']]))
-    check(`locale-${code} stage1Hint preserves {amount}`, (pack['oauth.fatiao.topup.stage1Hint'] || '').includes('{amount}'), pack['oauth.fatiao.topup.stage1Hint'])
-    const plugin = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/plugin.json`), 'utf-8'))
-    const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(plugin.version ?? ''))
-    const [major, minor, patch] = versionMatch ? versionMatch.slice(1).map(Number) : [0, 0, 0]
-    const versionOk = !!versionMatch && (major > 1 || (major === 1 && (minor > 0 || patch >= 16)))
-    check(`locale-${code} plugin version >= 1.0.16`, versionOk, plugin.version)
+    check(`built-in ${code} has new FatiaoAI section keys`, !!pack['oauth.fatiao.sectionTitle'] && !!pack['oauth.fatiao.sectionSubtitle'] && !!pack['oauth.fatiao.signInButton'], JSON.stringify([pack['oauth.fatiao.sectionTitle'], pack['oauth.fatiao.signInButton']]))
+    check(`built-in ${code} stage1Hint preserves {amount}`, (pack['oauth.fatiao.topup.stage1Hint'] || '').includes('{amount}'), pack['oauth.fatiao.topup.stage1Hint'])
+    check(`built-in ${code} dictionary is a non-empty flat JSON object`, pack !== null && typeof pack === 'object' && Object.keys(pack).length > 0)
   }
 }
 

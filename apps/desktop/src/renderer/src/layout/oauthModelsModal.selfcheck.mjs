@@ -280,28 +280,28 @@ check('zh invalidId names the 「::」 rule', t('zh', 'oauth.models.invalidId').
 check('the error banner copy IS the invalidId message', t('en', 'oauth.models.invalidId').includes('Invalid model ID'), JSON.stringify(t('en', 'oauth.models.invalidId')))
 
 for (const code of LOCALES) {
-  const packPath = join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json')
+  const packPath = join(HERE, '..', 'i18n', 'locales', `${code}.json`)
   let pack = null
   try {
     pack = JSON.parse(readFileSync(packPath, 'utf8'))
   } catch (err) {
-    check(`locale-${code}/hostLocales.json reads`, false, err.message)
+    check(`built-in ${code}.json reads`, false, err.message)
     continue
   }
-  check(`locale-${code} pack keeps its own top-level key only`, JSON.stringify(Object.keys(pack)) === JSON.stringify([code]), JSON.stringify(Object.keys(pack)))
-  const dict = pack[code] ?? {}
+  check(`built-in ${code} is a flat locale dictionary`, pack !== null && typeof pack === 'object' && !(code in pack), JSON.stringify(Object.keys(pack)))
+  const dict = pack
   const missing = NEW_KEYS.filter((k) => typeof dict[k] !== 'string' || dict[k].length === 0)
-  check(`locale-${code} translates all ${NEW_KEYS.length} new keys`, missing.length === 0, JSON.stringify(missing))
+  check(`built-in ${code} translates all ${NEW_KEYS.length} new keys`, missing.length === 0, JSON.stringify(missing))
   const missingExtra = EXTRA_KEYS.filter((k) => typeof dict[k] !== 'string' || dict[k].length === 0)
-  check(`locale-${code} translates oauth.models.invalidId`, missingExtra.length === 0, JSON.stringify(missingExtra))
+  check(`built-in ${code} translates oauth.models.invalidId`, missingExtra.length === 0, JSON.stringify(missingExtra))
   const phBad = NEW_KEYS.filter((k) => {
     const want = JSON.stringify([...EXPECTED[k][0].matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
     const got = JSON.stringify([...(typeof dict[k] === 'string' ? dict[k] : '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
     return want !== got
   })
-  check(`locale-${code} keeps {active}/{hidden} placeholders verbatim`, phBad.length === 0, JSON.stringify(phBad))
-  check(`locale-${code} names the brand as Fatiao (no lowercase)`, NEW_KEYS.every((k) => !/fatiao/.test(dict[k] ?? '')), 'lowercase brand in copy')
-  check(`locale-${code} summary is not the English one (real translation)`, dict['oauth.models.summary'] !== EXPECTED['oauth.models.summary'][1], JSON.stringify(dict['oauth.models.summary']))
+  check(`built-in ${code} keeps {active}/{hidden} placeholders verbatim`, phBad.length === 0, JSON.stringify(phBad))
+  check(`built-in ${code} names the brand as Fatiao (no lowercase)`, NEW_KEYS.every((k) => !/fatiao/.test(dict[k] ?? '')), 'lowercase brand in copy')
+  check(`built-in ${code} summary is not the English one (real translation)`, dict['oauth.models.summary'] !== EXPECTED['oauth.models.summary'][1], JSON.stringify(dict['oauth.models.summary']))
 }
 
 // ── (a) dialog contract + initial load ──

@@ -33,10 +33,10 @@ check('gutter pattern', () => {
 })
 check('projectNone overlays are not English None', () => {
   for (const locale of locales) {
-    const path = new URL(`../../../../resources/plugins/locale-${locale}/hostLocales.json`, import.meta.url)
+    const path = new URL(`../i18n/locales/${locale}.json`, import.meta.url)
     const data = JSON.parse(readFileSync(path, 'utf8'))
-    assert.notEqual(data[locale]['chat.projectNone'], 'None')
-    assert.equal(data[locale]['chat.projectNone'], expected[locale])
+    assert.notEqual(data['chat.projectNone'], 'None')
+    assert.equal(data['chat.projectNone'], expected[locale])
   }
 })
 

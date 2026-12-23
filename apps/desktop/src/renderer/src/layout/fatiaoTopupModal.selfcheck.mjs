@@ -385,25 +385,25 @@ for (const key of allKeys) {
 
 const LOCALE_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 for (const code of LOCALE_CODES) {
-  const packPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
+  const packPath = join(HERE, `../i18n/locales/${code}.json`)
   let hostLocales
   try {
     hostLocales = JSON.parse(readFileSync(packPath, 'utf-8'))
   } catch (error) {
-    check(`locale-${code}/hostLocales.json readable`, false, error.message)
+    check(`built-in ${code}.json readable`, false, error.message)
     continue
   }
-  check(`locale-${code} keeps exactly one top-level locale key`, JSON.stringify(Object.keys(hostLocales)) === JSON.stringify([code]), JSON.stringify(Object.keys(hostLocales)))
-  const dict = hostLocales[code] ?? {}
+  check(`built-in ${code} is a flat locale dictionary`, hostLocales !== null && typeof hostLocales === 'object' && !(code in hostLocales), JSON.stringify(Object.keys(hostLocales)))
+  const dict = hostLocales
   for (const key of allKeys) {
     const value = dict[key]
-    check(`locale-${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
+    check(`built-in ${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
     if (typeof value !== 'string') continue
     const packTokens = JSON.stringify([...value.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
     const zhTokens = JSON.stringify([...t('zh', key).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
-    check(`locale-${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
-    check(`locale-${code} ${key} is not the English fallback`, value !== t('en', key), JSON.stringify(value))
-    check(`locale-${code} ${key} keeps the FatiaoAI brand`, !/fatiao/.test(value) && !/机器人|機器人/.test(value), JSON.stringify(value))
+    check(`built-in ${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
+    check(`built-in ${code} ${key} is not the English fallback`, value !== t('en', key), JSON.stringify(value))
+    check(`built-in ${code} ${key} keeps the FatiaoAI brand`, !/fatiao/.test(value) && !/机器人|機器人/.test(value), JSON.stringify(value))
   }
 }
 

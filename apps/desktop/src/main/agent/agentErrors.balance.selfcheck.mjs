@@ -41,7 +41,7 @@ const appRoot = join(here, '..', '..', '..') // apps/desktop
 const agentErrorsPath = join(here, 'agentErrors.ts')
 const i18nPath = join(appRoot, 'src', 'renderer', 'src', 'i18n', 'i18n.ts')
 const bridgePath = join(appRoot, 'src', 'renderer', 'src', 'hooks', 'useAgentBridge.ts')
-const resourcesDir = join(appRoot, 'resources', 'plugins')
+const builtinLocalesDir = join(appRoot, 'src', 'renderer', 'src', 'i18n', 'locales')
 
 const src = readFileSync(agentErrorsPath, 'utf8')
 const i18nSrc = readFileSync(i18nPath, 'utf8')
@@ -172,26 +172,26 @@ check(/'E_MODEL_RATE'/.test(errKeysSrc), "ERR_KEYS still carries 'E_MODEL_RATE' 
 const PACKS = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 const missing = []
 for (const code of PACKS) {
-  const packPath = join(resourcesDir, `locale-${code}`, 'hostLocales.json')
+  const packPath = join(builtinLocalesDir, `${code}.json`)
   let pack
   try {
     pack = JSON.parse(readFileSync(packPath, 'utf8'))
   } catch (e) {
-    missing.push(`locale-${code} (unreadable/invalid JSON: ${String(e && e.message)})`)
+    missing.push(`built-in ${code} (unreadable/invalid JSON: ${String(e && e.message)})`)
     continue
   }
-  const value = pack?.[code]?.['chat.err.E_MODEL_BALANCE']
-  if (typeof value !== 'string' || value.length === 0) missing.push(`locale-${code}`)
-  else check(value !== enBal, `locale-${code} carries a translated chat.err.E_MODEL_BALANCE (not the en fallback)`)
+  const value = pack?.['chat.err.E_MODEL_BALANCE']
+  if (typeof value !== 'string' || value.length === 0) missing.push(`built-in ${code}`)
+  else check(value !== enBal, `built-in ${code} carries a translated chat.err.E_MODEL_BALANCE (not the en fallback)`)
 }
 check(
   missing.length === 0,
-  `all 7 locale packs carry 'chat.err.E_MODEL_BALANCE'${missing.length ? ` — MISSING: ${missing.join(', ')}` : ''}`,
+  `all 7 built-in locale dictionaries carry 'chat.err.E_MODEL_BALANCE'${missing.length ? ` — MISSING: ${missing.join(', ')}` : ''}`,
 )
 
 console.log(
   failures === 0
-    ? '\nPASS: insufficient credits/402/余额不足 → E_MODEL_BALANCE; 429 stays RATE; real timeouts stay E_MODEL_ERROR; zh+en+7 packs consistent.'
+    ? '\nPASS: insufficient credits/402/余额不足 → E_MODEL_BALANCE; 429 stays RATE; real timeouts stay E_MODEL_ERROR; zh+en+7 built-in locales consistent.'
     : `\nFAIL: ${failures} invariant(s) broken.`,
 )
 process.exit(failures === 0 ? 0 : 1)

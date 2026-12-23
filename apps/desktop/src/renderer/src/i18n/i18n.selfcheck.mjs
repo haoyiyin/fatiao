@@ -41,28 +41,48 @@ function check(name, cond) {
   }
 }
 
-// baseline: built-in zh, en only
-check('baseline listLocales = [zh, en]', JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en']))
-
-// register runtime overlay locale 'ja'
-registerLocaleStrings('ja', { a: 'あ' })
+// baseline: all 9 built-in locale dictionaries are available before any overlay
+const BUILTIN_LOCALES = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
 check(
-  'listLocales has zh,en,ja in order',
-  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en', 'ja']),
+  'baseline listLocales returns all 9 built-in locales before any registerLocaleStrings',
+  JSON.stringify(listLocales()) === JSON.stringify(BUILTIN_LOCALES),
 )
+check("t('ja','nav.settings') resolves directly from the built-in ja dictionary", t('ja', 'nav.settings') === '設定')
+check("t('zh-hant','nav.settings') resolves directly from the built-in zh-hant dictionary", t('zh-hant', 'nav.settings') === '設置')
+for (const code of ['ko', 'ru', 'vi', 'ar', 'es']) {
+  check(
+    `t('${code}','nav.settings') resolves directly from the built-in ${code} dictionary`,
+    typeof t(code, 'nav.settings') === 'string' &&
+      t(code, 'nav.settings').length > 0 &&
+      t(code, 'nav.settings') !== 'nav.settings' &&
+      t(code, 'nav.settings') !== t('en', 'nav.settings'),
+  )
+}
 
-check("t('ja','a') = 'あ'", t('ja', 'a') === 'あ')
-check("t('ja','missing') = 'missing'", t('ja', 'missing') === 'missing')
+// register a new third-party runtime overlay locale
+registerLocaleStrings('fr', { a: 'à' })
+check(
+  'listLocales appends third-party overlay locale fr after the built-in nine',
+  JSON.stringify(listLocales()) === JSON.stringify([...BUILTIN_LOCALES, 'fr']),
+)
+check("t('fr','a') = 'à'", t('fr', 'a') === 'à')
 
-// override a built-in host key via overlay
+// runtime overlay still overrides a built-in key
+registerLocaleStrings('ja', { 'nav.settings': 'オーバーレイ設定' })
+check("overlay overrides built-in ja key", t('ja', 'nav.settings') === 'オーバーレイ設定')
 registerLocaleStrings('zh', { 'nav.settings': '自定义设置' })
 check("t('zh','nav.settings') = registered overlay", t('zh', 'nav.settings') === '自定义设置')
 
-// reset only 'ja' → ja gone, zh overlay preserved
-resetLocaleOverlays(['ja'])
-check('resetLocaleOverlays([ja]) removes ja', !listLocales().includes('ja'))
+// reset only 'fr' → fr gone, built-in nine stay, overrides preserved
+resetLocaleOverlays(['fr'])
+check('resetLocaleOverlays([fr]) removes fr but keeps the 9 built-ins', JSON.stringify(listLocales()) === JSON.stringify(BUILTIN_LOCALES))
 check("zh overlay preserved after reset", t('zh', 'nav.settings') === '自定义设置')
+resetLocaleOverlays(['ja'])
+check('resetLocaleOverlays([ja]) restores the built-in ja dictionary', t('ja', 'nav.settings') === '設定' && listLocales().includes('ja'))
+resetLocaleOverlays()
+check('resetLocaleOverlays() restores exactly the 9 built-ins', JSON.stringify(listLocales()) === JSON.stringify(BUILTIN_LOCALES))
 
+check("t('ja','missing') = 'missing'", t('ja', 'missing') === 'missing')
 check("t('en','unknown') = 'unknown'", t('en', 'unknown') === 'unknown')
 
 // ── MESSAGE_KEYS whitelist: the no-cheat boundary for host-locale overrides ──
@@ -123,15 +143,15 @@ check(
   MESSAGE_KEYS.has('composer.context.over'),
 )
 
-// a valid host key registers as an overlay locale entry
+// a valid host key registers as an overlay locale entry for a third-party locale
 resetLocaleOverlays()
-registerLocaleStrings('ja', { 'nav.settings': '設定' })
-check("listLocales includes new overlay locale 'ja'", listLocales().includes('ja'))
-check("t('ja','nav.settings') = registered host overlay", t('ja', 'nav.settings') === '設定')
-resetLocaleOverlays(['ja'])
+registerLocaleStrings('pt-br', { 'nav.settings': 'Configurações' })
+check("listLocales includes new overlay locale 'pt-br'", listLocales().includes('pt-br'))
+check("t('pt-br','nav.settings') = registered host overlay", t('pt-br', 'nav.settings') === 'Configurações')
+resetLocaleOverlays(['pt-br'])
 
 // ── case-insensitive overlay lookup: overlays are registered under a lowercase
-// id (the shipped pack is `locale-zh-hant`, so its overlay id is `zh-hant`), but
+// id (a legacy zh-hant pack overlay id is `zh-hant`), but
 // callers legitimately pass BCP-47 casing (`zh-Hant`). The old t() did only
 // overlay.get(locale), so `zh-Hant` missed the overlay and silently rendered the
 // en base dict — a Traditional UI showing English. ──
@@ -170,11 +190,11 @@ check("localeDisplayName('xx') = 'xx' (fallback)", localeDisplayName('xx') === '
 registerLocaleStrings('ja', { 'settings.langZh': '日本語' })
 check("localeDisplayName('ja') = '日本語' (ja overlay)", localeDisplayName('ja') === '日本語')
 resetLocaleOverlays(['ja'])
-// ja pack hostLocales.json contains settings.langZh (real file)
+// built-in ja locale contains settings.langZh (real file)
 const jaPack = JSON.parse(
-  readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins/locale-ja/hostLocales.json'), 'utf8'),
+  readFileSync(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/locales/ja.json'), 'utf8'),
 )
-check("ja hostLocales.json contains settings.langZh", 'settings.langZh' in (jaPack.ja || {}))
+check("built-in ja.json contains settings.langZh", 'settings.langZh' in jaPack)
 
 // subscribeLocales fires on register, and unsub stops it
 let fired = 0
@@ -198,8 +218,11 @@ check(
   t('ja', 'plugin.knowledge.nav.label') === 'Knowledge Base',
 )
 check("t('en', plugin key) uses en overlay", t('en', 'plugin.knowledge.nav.label') === 'Knowledge Base')
-// host key missing in ja overlay still falls back to en dict (existing behavior)
-check("t('ja', 'nav.settings') falls back en dict (legacy behavior kept)", t('ja', 'nav.settings') === t('en', 'nav.settings'))
+// a non-zh locale resolves its own built-in dictionary rather than an en overlay
+check(
+  "t('ja', 'nav.settings') uses the built-in ja dict, not the en overlay",
+  t('ja', 'nav.settings') === '設定' && t('ja', 'nav.settings') !== t('en', 'nav.settings'),
+)
 
 // ── non-zh locale + zh/en pack overlay: English wins for both plugin and host
 // keys; the zh overlay must never leak into a non-zh locale. ──
@@ -215,10 +238,10 @@ check(
   t('zh', 'plugin.automation.nav.label') === '自动化',
 )
 // ja-side counterpart of the zh base invariant: with a zh overlay present, a
-// non-zh locale must resolve the host key via the en base dict, not the zh overlay.
+// non-zh locale must resolve its own built-in dictionary, never the zh overlay.
 check(
-  "t('ja','nav.settings') ignores the zh overlay (uses en base dict)",
-  t('ja', 'nav.settings') === t('en', 'nav.settings') && t('ja', 'nav.settings') !== 'ZH_OVERLAY',
+  "t('ja','nav.settings') ignores the zh overlay (uses built-in ja dict)",
+  t('ja', 'nav.settings') === '設定' && t('ja', 'nav.settings') !== 'ZH_OVERLAY',
 )
 
 // ── locale-matched overlay lookup: an en-only overlay must NOT beat the zh base ──
@@ -238,10 +261,10 @@ const i18nSrc = readFileSync(
   joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/i18n.ts'),
   'utf8',
 )
-const baseGuardIdx = i18nSrc.indexOf('key in base')
+const baseGuardIdx = i18nSrc.indexOf('BUILTIN_DICTS[normalizedLocale]')
 const enOverlayIdx = i18nSrc.indexOf("overlay.get('en')")
 check(
-  't() base-dict guard precedes en-overlay fallback (source contains locale-match condition)',
+  't() built-in locale dict guard precedes en-overlay fallback',
   baseGuardIdx !== -1 && enOverlayIdx !== -1 && baseGuardIdx < enOverlayIdx,
 )
 // the REWORDED key is present in the SOURCE dicts (zh + en), not merely in the
@@ -382,21 +405,17 @@ check(
 )
 // Read the shipped packs from disk: a pack that still says "@ 知識庫" would show the
 // dead gesture to that locale's users only, which no zh/en assertion would catch.
-for (const f of readdirSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins')).filter((d) =>
-  d.startsWith('locale-'),
-)) {
-  const pack = JSON.parse(
-    readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins', f, 'hostLocales.json'), 'utf8'),
-  )
-  const body = Object.values(pack)[0] ?? {}
+const builtinLocalesDir = joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/locales')
+for (const f of readdirSync(builtinLocalesDir).filter((d) => d.endsWith('.json'))) {
+  const body = JSON.parse(readFileSync(joinPath(builtinLocalesDir, f), 'utf8'))
   check(
     `${f}: composer.placeholder has no @ mention and still mentions attachments`,
     !String(body['composer.placeholder'] ?? '').includes('@') && 'composer.placeholder' in body,
   )
   check(`${f}: composer.kbLabel is gone`, !('composer.kbLabel' in body))
-  // issue #202 rung 4: the visible compacting copy is retired in every pack too
-  // (a pack that keeps it would fail hostLocaleParity's bidirectional check,
-  // but this pins it at the copy layer as well).
+  // issue #202 rung 4: the visible compacting copy is retired in every built-in
+  // locale too (a dictionary that keeps it would fail parity's bidirectional
+  // check, but this pins it at the copy layer as well).
   check(`${f}: the retired visible-compaction key is gone`, !(RETIRED_COMPACTING_KEY in body))
 }
 check('composer.kbLabel is gone from the key set', !MESSAGE_KEYS.has('composer.kbLabel'))

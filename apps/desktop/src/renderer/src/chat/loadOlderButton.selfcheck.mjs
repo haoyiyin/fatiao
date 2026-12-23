@@ -72,7 +72,7 @@ const SESSION_IPC = join(HERE, '..', '..', '..', 'main', 'sessionIpc.ts')
 const TRANSCRIPTS = join(HERE, '..', '..', '..', 'main', 'search', 'transcripts.ts')
 const I18N = join(HERE, '..', 'i18n', 'i18n.ts')
 const APP_CSS = join(HERE, '..', 'App.css')
-const PLUGINS = join(HERE, '..', '..', '..', '..', 'resources', 'plugins')
+const I18N_DIR = join(HERE, '..', 'i18n', 'locales')
 
 let passed = 0
 const failures = []
@@ -208,7 +208,7 @@ await check('search/transcripts.ts falls back to SessionManager.listAll on an em
   assert.ok(!fallbackRe.test(broken), 'negative control must red the search reader gate')
 })
 
-// ── (4) i18n: both keys exist in zh/en and every bundled locale pack ────────
+// ── (4) i18n: both keys exist in zh/en and every built-in locale dictionary ────────
 await check('i18n.ts carries chat.loadOlder / chat.loadingOlder in zh and en', () => {
   const src = read(I18N)
   assert.ok(src.includes("| 'chat.loadOlder'") && src.includes("| 'chat.loadingOlder'"), 'both keys must be in the MessageKey union')
@@ -218,11 +218,10 @@ await check('i18n.ts carries chat.loadOlder / chat.loadingOlder in zh and en', (
   assert.ok(src.includes("'chat.loadingOlder': 'Loading…'"), 'en chat.loadingOlder copy missing')
 })
 
-await check('all 7 locale packs carry non-empty chat.loadOlder / chat.loadingOlder', () => {
+await check('all 7 built-in locale dictionaries carry non-empty chat.loadOlder / chat.loadingOlder', () => {
   for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-    const pack = JSON.parse(read(join(PLUGINS, `locale-${code}`, 'hostLocales.json')))
-    const body = pack[code]
-    assert.ok(body, `${code}: pack body missing`)
+    const body = JSON.parse(read(join(I18N_DIR, `${code}.json`)))
+    assert.ok(body, `${code}: built-in dictionary missing`)
     assert.ok(typeof body['chat.loadOlder'] === 'string' && body['chat.loadOlder'].length > 0, `${code}: chat.loadOlder missing`)
     assert.ok(typeof body['chat.loadingOlder'] === 'string' && body['chat.loadingOlder'].length > 0, `${code}: chat.loadingOlder missing`)
   }
