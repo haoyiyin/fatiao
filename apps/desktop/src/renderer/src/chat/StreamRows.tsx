@@ -311,7 +311,11 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   }, [])
   const running = message.toolRunning === true
   const ok = message.toolOk === true
-  const isAsk = message.toolName === 'plugin.ask.question' || message.toolName === 'ask_user_question'
+  const isAsk =
+    message.toolName === 'plugin.ask.question' ||
+    message.toolName === 'ask_user_question' ||
+    message.toolName === 'ask_question' ||
+    message.toolName === 'plugin_ask_question'
   const cat = traceCategoryOf(message)
   // Live duration timer while running
   useEffect(() => {

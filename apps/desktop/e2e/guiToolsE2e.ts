@@ -2,7 +2,7 @@
 // against a real Chromium page.
 //
 //   browser.dom — the browser tools' DOM snapshot script
-//                 (fixture: resources/plugins/browser/fixtures/dom-snapshot.html)
+//                 (fixture: apps/desktop/e2e/fixtures/dom-snapshot.html)
 //
 // The page is served over http on loopback and the assertions read the live DOM, not a mock.
 //
@@ -20,7 +20,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { buildDomSnapshotScript } from '../src/main/tools/browserTools'
 
-const BROWSER_FIXTURES = join(process.cwd(), 'resources', 'plugins', 'browser', 'fixtures')
+const BROWSER_FIXTURES = join(process.cwd(), 'e2e', 'fixtures')
 
 let passed = 0
 const failures: string[] = []

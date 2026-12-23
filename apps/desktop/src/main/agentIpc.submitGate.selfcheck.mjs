@@ -20,7 +20,7 @@ assert(src.includes('if (submitChains.get(sessionId) === chain) submitChains.del
 
 // onRunBegun passed to executeGoal
 assert(src.includes('onRunBegun?: () => void'), 'executeGoal has onRunBegun param')
-assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)'), 'submitGoal passes skillPaths, permissionMode, release as onRunBegun, callerSlug, attended, hiddenUserTurn, botId and mentions')
+assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions, allowSilentReply)'), 'submitGoal passes skillPaths, permissionMode, release as onRunBegun, callerSlug, attended, hiddenUserTurn, botId and mentions')
 assert(/executeGoal\(sessionId, item\.goal,[\s\S]*?item\.callerSlug[\s\S]*?\)/.test(src), 'the queued drain forwards callerSlug too')
 
 // executeGoal invokes only after successful beginRun and not on E_SESSION_RUNNING

@@ -65,6 +65,7 @@ import {
   type CompactorModel,
 } from '../compactionSummary'
 import { createToolApprovalExtension, type ApprovalSource } from '../toolApproval'
+import { createHostMemoryExtension } from '../../memory/index'
 // Sandbox seat mirror of piSession.ts (§2.4): shared model-request timeout budget
 // (idle budget install + SettingsManager retry.provider merge + end diag fields).
 import {
@@ -90,13 +91,18 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 import { registerOAuthProvidersInRuntime } from '../oauth/index'
+import { withAgentRunId, withAgentSessionId } from '../runContext'
+import { ASK_QUESTION_TOOL_NAME, createHostAskExtension } from '../hostAskTool'
+import { TODO_TOOL_NAME, createHostTodoExtension } from '../todo/tool'
+import {
+  HostSubagentSessionRegistry,
+  SUBAGENT_TOOL_NAMES,
+  createHostSubagentExtension,
+} from '../subagent/tools'
 
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
-import {
-  HARNESS_TOOL_NAMES,
-  MEMORY_TOOL_NAMES,
-} from '../piToolNames'
+import { MEMORY_TOOL_NAMES } from '../piToolNames'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
 import { mirrorDiagLine, shouldMirrorDiagToStderr } from './workerDiag'
@@ -108,6 +114,8 @@ import {
   resolveWorkerHostCall,
   rejectAllWorkerHostCalls,
   setWorkerHostCallSender,
+  askUserRaiseOnHost,
+  resolveWorkerAskUserRaise,
 } from './workerPackPi'
 import {
   ensureWorkerAgentBackends,
@@ -115,7 +123,6 @@ import {
   patchWorkerAgentBackendDeps,
   getWorkerAgentTool,
   listWorkerAgentHooks,
-  listLoadedWorkerAgentBackends,
   type WorkerAgentToolCtx,
 } from './workerAgentBackends'
 
@@ -364,6 +371,15 @@ function attachResidentForwarder(session: PiSessionHandle): void {
 // extension closures never close over a stale instance (artifact.import #2-N
 // must hit the same pending Map that requestTool populated).
 const bridge: PendingToolBridge = new PendingToolBridge()
+// Host-owned subagent registry for the worker seat (#117). Re-used by the
+// resident session; per-run deps (config/child factory/emitter) are updated at
+// the top of each run.
+const workerSubagentRegistry = new HostSubagentSessionRegistry()
+const HOST_PARENT_TOOL_NAMES = new Set<string>([
+  ASK_QUESTION_TOOL_NAME,
+  TODO_TOOL_NAME,
+  ...SUBAGENT_TOOL_NAMES,
+])
 // Phase 1 peel: pi is ESM-only — type-only reference to the dynamically imported module.
 type PiSessionHandle = Awaited<
   ReturnType<typeof import('@earendil-works/pi-coding-agent')['createAgentSession']>
@@ -513,7 +529,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const enabledSkillPaths = start.skillPaths ?? resolveEnabledSkillPaths(dataRoot, botId)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
-  const agentMemoryWanted = start.agentMemory === true
 
   // #166: the worker is bare node — it has NO Electron safeStorage, so it must
   // never be handed a `credentials` store and can never open credentials.enc.
@@ -550,7 +565,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     cwd: sessionCwd,
     require: (id, slug) => workerPackRequire(slug)(id),
     hostCall: (name, args, slug) => makeWorkerHostCall(slug)(name, args),
-    askRaise: (payload, slug) => makeWorkerHostCall(slug)('askRaise', payload, HOST_CALL_ASK_TIMEOUT_MS),
     // Floor on send (module-level) instead of the run-scoped emit closure, which
     // is declared later in runGoal; workerStampEvent keeps turn-marker parity.
     // Identity fields applied AFTER the pack event so a pack cannot spoof
@@ -849,6 +863,52 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Publish the run's child factory to the agent-seat backends (the port did
   // not exist when deps were armed above).
   patchWorkerAgentBackendDeps({ createChildSession: workerCreateChildSession })
+  // #117: host-owned parent-only tools (ask_question / todo / subagent_*).
+  // They are never added to childFactories / childActiveTools (depth 1).
+  const hostParentEmit = (event: unknown): void => {
+    const sid = activeSessionId ?? sessionId
+    const rid = activeRunId ?? runId
+    send({
+      type: 'event',
+      event: workerStampEvent(sid, rid, {
+        ...(event as object),
+        sessionId: sid,
+        runId: rid,
+        ts: Date.now(),
+      } as AgentEvent),
+    })
+  }
+  workerSubagentRegistry.deps = {
+    dataRoot,
+    botId: start.botId,
+    config: start.subagentConfig ?? { maxConcurrent: 10, presets: [] },
+    sessionCwd,
+    emitEvent: hostParentEmit,
+    createChildSession: workerCreateChildSession,
+    requireActiveRun: true,
+  }
+  factories.push(
+    createHostAskExtension({
+      sessionId,
+      askQuestion: (payload) => askUserRaiseOnHost(payload, HOST_CALL_ASK_TIMEOUT_MS),
+    }),
+  )
+  const hostTodoExtension = createHostTodoExtension({
+    sessionId,
+    dataRoot,
+    emitAgentEvent: hostParentEmit,
+  })
+  if (hostTodoExtension) factories.push(hostTodoExtension)
+  factories.push(
+    createHostSubagentExtension({
+      registry: workerSubagentRegistry,
+      dataRoot,
+      botId,
+      sessionCwd,
+      emitEvent: hostParentEmit,
+      createChildSession: workerCreateChildSession,
+    }),
+  )
   // PORT B: pack-owned pi extensions, api built from the worker runtime. The
   // SAME loader runs in Electron main (piSession.ts); a pack's extension.js
   // is therefore active in BOTH the in-process and sandboxed paths. require is
@@ -878,20 +938,27 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           ts: Date.now(),
         } as AgentEvent),
       }),
-    // HITL through the SAME host machinery the in-process seat uses: the host
-    // dispatches this allowlisted service to askUserUi's shared raise path. The
-    // answer waits on a HUMAN, so this call gets the long ask budget instead of
-    // the generic 60 s host-call timeout (FIX 4). A denial/timeout rejects,
-    // which the pack may catch — never a hang.
-    askRaise: (payload, slug) => makeWorkerHostCall(slug)('askRaise', payload, HOST_CALL_ASK_TIMEOUT_MS),
     createChildSession: workerCreateChildSession,
   })
   // Capability gates drive the active-tool list the host composes. Each
   // capability's tools + prompt contribution are pack-owned (`extension.js`);
   // a pack that ships no extension contributes nothing (fail-closed).
-  if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
-  const selfImproveWanted = start.agentSelfImprove === true
-  if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
+  const memoryHostCall = makeWorkerHostCall('memory')
+  factories.push(
+    await createHostMemoryExtension({
+      dataRoot,
+      botId: start.botId,
+      sessionId,
+      completeOnce: async (args) =>
+        (await memoryHostCall('completeOnce', args)) as {
+          ok?: boolean
+          value?: string
+          text?: string
+          message?: string
+        },
+      log: (...args) => log('[memory]', ...args),
+    }),
+  )
   // Generic hook key: no capability gate — no shipped agentHooks yields [] (no-op).
   factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
   // todo / ask / subagent no longer go through PORT B here: their tools are
@@ -993,8 +1060,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // plus chunked requests, and returns `undefined` on every incomplete/failed
   // path so pi's own behaviour stays the fallback.
   //
-  // The worker CANNOT import the host's `refineOnceLlm` (it is a separate
-  // bundle with no host settings/credential store), so the `ask` is built on
+  // The worker CANNOT import the host's one-shot completion helper (it is a
+  // separate bundle with no host settings/credential store), so the `ask` is built on
   // the runtime THIS seat already resolves the run's model from —
   // `modelRuntime.completeSimple` + the shared `resolveModel`. That is the same
   // one-shot call shape `makeRefineCompleteSimple` uses, with the model passed
@@ -1191,8 +1258,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     'edit',
     'write',
     ...toolNames,
-    ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
-    ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
+    ASK_QUESTION_TOOL_NAME,
+    TODO_TOOL_NAME,
+    ...SUBAGENT_TOOL_NAMES,
+    ...MEMORY_TOOL_NAMES,
   ])
   activeSession = session
 
@@ -1346,7 +1415,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // toolNames and stay silent here.
     if (e.type === 'tool_execution_start') {
       toolStartCount++
-      if (!toolNames.includes(e.toolName) || loudAgentToolNames.has(e.toolName)) {
+      if ((!toolNames.includes(e.toolName) && !HOST_PARENT_TOOL_NAMES.has(e.toolName)) || loudAgentToolNames.has(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -1402,7 +1471,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           }
         }
       }
-      if (!toolNames.includes(e.toolName) || loudAgentToolNames.has(e.toolName)) {
+      if ((!toolNames.includes(e.toolName) && !HOST_PARENT_TOOL_NAMES.has(e.toolName)) || loudAgentToolNames.has(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -1511,7 +1580,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     for (;;) {
       lastStopReason = undefined
       lastErrorMessage = undefined
-      await session.prompt(goal)
+      await withAgentSessionId(sessionId, () => withAgentRunId(runId, () => session.prompt(goal)))
       if (aborted || lastStopReason === 'aborted') break
       if (lastStopReason !== 'error') break
       const verdict = classifyAgentError(lastErrorMessage || '模型调用失败')
@@ -1791,6 +1860,12 @@ function main(): void {
       return
     }
 
+    if (msg.type === 'ask_user_raise_result') {
+      // #117: reply to a native worker-side ask_question HITL raise.
+      resolveWorkerAskUserRaise(msg)
+      return
+    }
+
     if (msg.type === 'tool_result') {
       // unconditional diag — must not be gated by dataRoot presence (previous if(dr) caused false-negative evidence)
       try {
@@ -1882,18 +1957,9 @@ function main(): void {
               /* one bad pack must not block the others */
             }
           }
-          // Agent-seat pack backends (subagent moved off PORT B): reach their
-          // registered `cancelAndDrain` service the same way the host reaches
-          // the main-seat backend. Slug-free — walk whatever loaded here.
-          for (const { services } of listLoadedWorkerAgentBackends()) {
-            const fn = services.get('cancelAndDrain')
-            if (typeof fn !== 'function') continue
-            try {
-              await fn({ reason: msg.reason ?? 'plugin_disabled' })
-            } catch {
-              /* one bad pack must not block the others */
-            }
-          }
+          // Host-owned subagents (#117): cancel directly through the worker
+          // registry — no pack backend service indirection.
+          await workerSubagentRegistry.cancelAll(msg.reason ?? 'plugin_disabled')
         } catch (err) {
           log('[sandbox.worker] cancel_subagents failed:', err instanceof Error ? err.message : String(err))
         } finally {

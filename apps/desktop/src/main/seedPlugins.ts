@@ -25,6 +25,7 @@ import {
   PACK_AGENT_EXTENSION_FILE,
   PACK_LEGACY_PI_EXTENSION_FILE,
 } from './pluginHost/packPiExtensions'
+import { migrateLegacyDefaultSubagentPresets } from './agent/subagent/presets'
 
 const STAMP_SIZE_THRESHOLD = 65536 // 64 KiB
 
@@ -629,7 +630,51 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'notify',
   'jev',
   'soul',
+  // #117: browser / file / ask / todo / subagent moved into the host.
+  'ask',
+  'subagent',
+  'todo',
+  'browser',
+  'file',
+  // #118: memory / automation moved into the host (memory keeps data/ in place).
+  'memory',
+  'automation',
+  // #119: 7 locale packs, 13 API-key provider packs, 2 duplicate OAuth provider
+  // packs, the chime and the evolution pack retired into host-owned features.
+  'locale-ar',
+  'locale-es',
+  'locale-ja',
+  'locale-ko',
+  'locale-ru',
+  'locale-vi',
+  'locale-zh-hant',
+  'provider-anthropic',
+  'provider-azure',
+  'provider-deepseek',
+  'provider-google',
+  'provider-groq',
+  'provider-minimax',
+  'provider-mistral',
+  'provider-moonshot',
+  'provider-openai',
+  'provider-openrouter',
+  'provider-qwen',
+  'provider-xai',
+  'provider-zai',
+  'provider-github-copilot',
+  'provider-openai-codex',
+  'three-tone-chime',
+  'evolution',
 ])
+
+/**
+ * Retired packs whose `data/` directory is the LIVE store of a host capability.
+ * Memory keeps the default bot's memories at `<dataRoot>/agent/plugins/memory/data`
+ * (see `src/main/memory`); parking the whole directory would hide them. Retiring
+ * these moves every entry except `data/` into the `.retired` aside, leaving
+ * `data/` untouched in place.
+ */
+const RETIRED_PRESERVES_DATA_DIR: ReadonlySet<string> = new Set(['memory'])
 
 /**
  * Renames whose legacy dir keeps live user data INSIDE the pack dir: the
@@ -809,6 +854,13 @@ export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
 export function retireBundledSlugs(dataRoot: string): number {
   const root = pluginsRoot(dataRoot)
   let parked = 0
+  // #117: migrate legacy default subagent presets into their canonical per-bot
+  // file BEFORE the retired subagent pack directory is parked aside.
+  try {
+    migrateLegacyDefaultSubagentPresets(dataRoot)
+  } catch {
+    /* best-effort: a locked/corrupt legacy config must never block retirement */
+  }
   // 1) Tombstone first: gates the seed loop below AND the workshop sync, so a
   //    lingering Steam subscription cannot re-import the pack either.
   const tombPath = join(root, 'uninstalled.json')
@@ -842,8 +894,26 @@ export function retireBundledSlugs(dataRoot: string): number {
     const dir = join(root, slug)
     if (!existsSync(dir) || !existsSync(join(dir, 'plugin.json'))) continue
     try {
-      renameSync(dir, uniqueAsidePathWithSuffix(dir, '.retired'))
-      parked++
+      if (RETIRED_PRESERVES_DATA_DIR.has(slug)) {
+        // Data-preservation: leave `<slug>/data/` in place (default-bot memory)
+        // and move only the legacy pack files into the retired aside.
+        const aside = uniqueAsidePathWithSuffix(dir, '.retired')
+        let moved = false
+        for (const ent of readdirSync(dir)) {
+          if (ent === 'data') continue
+          try {
+            mkdirSync(aside, { recursive: true })
+            renameSync(join(dir, ent), join(aside, ent))
+            moved = true
+          } catch (err) {
+            console.warn(`[seedPlugins] could not park ${slug}/${ent} (will retry next boot):`, err)
+          }
+        }
+        if (moved) parked++
+      } else {
+        renameSync(dir, uniqueAsidePathWithSuffix(dir, '.retired'))
+        parked++
+      }
     } catch {
       /* Locked (Windows EBUSY): the tombstone already gates re-seed; retry next boot. */
     }

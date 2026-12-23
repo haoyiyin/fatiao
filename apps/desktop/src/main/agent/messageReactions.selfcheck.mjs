@@ -212,9 +212,9 @@ try {
 
     const hasSilentHold = (s) =>
       s.includes("const REACTION_CALLER_SLUG = 'chat-reaction'") &&
-      /const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG \|\| callerSlug === REACTION_CALLER_SLUG/.test(s) &&
+      /const holdSilentReply = allowSilentReply === true \|\| callerSlug === REACTION_CALLER_SLUG/.test(s) &&
       s.includes('const heldThinking: AgentEvent[] = []') &&
-      /callerSlug === REACTION_CALLER_SLUG && event\.kind === 'assistant_thinking'/.test(s) &&
+      /holdSilentReply && event\.kind === 'assistant_thinking'/.test(s) &&
       s.includes('heldThinking.push(event)')
     check('agentIpc defines the reaction caller slug + silent hold + thinking buffer', hasSilentHold(src))
     check(

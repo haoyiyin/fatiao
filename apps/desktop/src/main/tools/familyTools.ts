@@ -1,5 +1,6 @@
-// familyTools.ts — capability-driven registration layer for the four desktop
-// tool families (windowsOps / file / browser / web).
+// familyTools.ts — capability-driven registration layer for the two desktop
+// tool families still owned by packs (windowsOps / web). `file` and `browser`
+// were folded into host-core modules (issue #117).
 //
 // Declarations come from the OWNER pack's tools.json (kind 'desktop',
 // target === name). The host executor module for each family is dynamically
@@ -19,16 +20,14 @@ import type { ToolRisk } from '../agent/types'
 // to read the windows pack backend's registered tool handlers for overlay.
 import { activePackBackends } from '../plugins/hostBridge'
 
-// The four families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
+// The two families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
 // owner table is total without listing every (unrelated) manifest capability.
-type FamilyCap = 'windowsOps' | 'file' | 'browser' | 'web'
+type FamilyCap = 'windowsOps' | 'web'
 
 // Seed-layout pack dir names (resources/plugins/<slug>) for the PACK-owned
 // families.
 const SEED_FAMILY_DIRS: Record<FamilyCap, string> = {
   windowsOps: 'windows',
-  file: 'file',
-  browser: 'browser',
   web: 'web',
 }
 
@@ -67,7 +66,7 @@ function seedFamilyOwners(): Record<FamilyCap, string | null> {
   return out
 }
 
-const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'browser', 'web']
+const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'web']
 
 export type FamilyDecl = {
   name: string
@@ -120,8 +119,6 @@ function readFamilySpecs(dataRoot: string, owner: string): PluginToolSpec[] {
 // hostile owner pack cannot smuggle a foreign tool onto a privileged family.
 const FAMILY_NAMESPACE: Record<FamilyCap, RegExp> = {
   windowsOps: /^(?:mouse|key|vision|window)\./,
-  file: /^file\./,
-  browser: /^browser\./,
   web: /^web\./,
 }
 
@@ -258,34 +255,6 @@ async function loadFamilyExecutors(
           // only windowsOps-family host defs — CORE_TOOLS also carries
           // process.kill + web tools owned by other families.
           if (!winNs.test(def.name)) continue
-          const pack = be.tools.get(def.name)
-          const host = map.get(def.name)
-          if (pack && host) map.set(def.name, { ...host, fn: pack.fn })
-        }
-      }
-    }
-  }
-  if (needs((n) => n.startsWith('browser.'))) {
-    const m = await import('./browserTools')
-    addAll(m.BROWSER_TOOLS)
-  }
-  if (needs((n) => n.startsWith('file.'))) {
-    const m = await import('./fileSearch')
-    addAll(m.FILE_SEARCH_TOOLS)
-    // S3 prefer-pack: overlay the file pack backend handlers over the host
-    // executors when the pack ships a backend.js. loadPackBackend is pulled via
-    // dynamic import (breaks the pluginRuntime → bridgePolicy → familyTools
-    // cycle). It is fail-closed: an import/register failure throws and fails the
-    // whole sync. The host ToolDef's schema/description/risk are preserved; only
-    // fn is replaced by the pack handler, so arg validation stays identical.
-    const { loadPackBackend } = await import('../pluginRuntime')
-    const root = findBundledPackRoot()
-    const owner = owners.file
-    if (root && owner) {
-      await loadPackBackend(join(root, owner), owner)
-      const be = activePackBackends.get(owner)
-      if (be) {
-        for (const def of m.FILE_SEARCH_TOOLS) {
           const pack = be.tools.get(def.name)
           const host = map.get(def.name)
           if (pack && host) map.set(def.name, { ...host, fn: pack.fn })

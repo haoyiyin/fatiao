@@ -23,9 +23,8 @@ assert.match(composer, /Promise\.resolve\([\s\S]*?onSend\([\s\S]*?\)\.then\(\(ok
 assert.match(composer, /editRevisionRef\.current !== submittedRevision/)
 assert.match(i18n, /'composer\.tooLong': '消息过长（上限 100,000 字符），请拆分后发送。'/)
 assert.match(i18n, /'composer\.tooLong': 'Message too long \(limit 100,000 characters\) — please split it\.'/)
-for (const slug of ['locale-ar', 'locale-es', 'locale-ja', 'locale-ko', 'locale-ru', 'locale-vi', 'locale-zh-hant']) {
-  const pack = JSON.parse(readFileSync(new URL(`../../../../resources/plugins/${slug}/hostLocales.json`, import.meta.url), 'utf8'))
-  const code = slug.slice('locale-'.length)
-  assert.equal(typeof pack[code]['composer.tooLong'], 'string', `${slug} must define composer.tooLong`)
+for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+  const pack = JSON.parse(readFileSync(new URL(`../i18n/locales/${code}.json`, import.meta.url), 'utf8'))
+  assert.equal(typeof pack['composer.tooLong'], 'string', `${code} must define composer.tooLong`)
 }
 console.log('composerL4.selfcheck: PASS')

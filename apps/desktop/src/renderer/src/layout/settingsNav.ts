@@ -1,7 +1,7 @@
 /** Open Settings → Model tab (composer “add custom model” jump). */
 export const OPEN_SETTINGS_MODEL_EVENT = 'fatiao:open-settings-model'
 
-export type SettingsTabKey = 'general' | 'model' | 'memory' | 'evolution' | 'about'
+export type SettingsTabKey = 'general' | 'model' | 'about'
 
 /** Detail carried on the model-page jump: which OAuth provider to pre-select. */
 export interface OpenSettingsModelDetail {

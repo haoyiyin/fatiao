@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ToolDef } from './types'
 import { register } from './registry'
 import { registerSkillTools } from './skillTools'
+import { registerSkillAuthorTool } from './skillAuthor'
 import { registerPluginTools } from './pluginTools'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
@@ -355,5 +356,6 @@ export function registerCoreTools(
     register(def)
   }
   registerSkillTools()
+  registerSkillAuthorTool()
   registerPluginTools()
 }

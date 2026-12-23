@@ -167,6 +167,8 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   'skill_list',
   'plugin_list',
   'plugin_knowledge_ask',
+  'todo',
+  'ask_question',
   'plugin_todo_todo',
   'plugin_ask_question',
   // #8 — a chat reaction is UI-only cosmetic data: it never reads the
@@ -176,12 +178,9 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   // one bought a verdict — and ~half of the verdicts came back source=timeout at ms~8000,
   // which denied the read and sent the model into a workaround loop. They read the app's
   // own stores, i.e. strictly narrower than `read`/`file_grep`, which are tier-1 already.
-  // Their write siblings (memory, harness_upsert/remove/refine/rollback, skill_author)
-  // stay out of this set on purpose.
+  // Their write siblings (memory, skill_author) stay out of this set on purpose.
   'memory_search',
   'session_search',
-  'harness_list',
-  'harness_get',
   // #255 — cross-bot READS are pure host-registry reads with no filesystem path
   // (and no secret: `bot.list`/`bot.get` return allowlisted fields only), so they
   // belong on the Tier-1 list. Every WRITE (`bot_create` / `bot_delete` /

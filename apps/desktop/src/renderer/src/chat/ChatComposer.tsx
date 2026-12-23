@@ -50,6 +50,9 @@ import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
 import VaultPromptCard from './VaultPromptCard'
+import { AskUserDockCard } from './AskUserDockCard'
+import { TodoDockCard } from './TodoDockCard'
+import { SubagentDockCard } from './SubagentDockCard'
 import { ComposerSeatMenu } from './ComposerSeatMenu'
 import { ContextUsageBar } from './ContextUsageBar'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -1420,6 +1423,9 @@ export default function ChatComposer({
           locale,
           }}
         />
+        <AskUserDockCard sessionId={store.activeSessionId} locale={locale} />
+        <TodoDockCard sessionId={store.activeSessionId} locale={locale} />
+        <SubagentDockCard sessionId={store.activeSessionId} locale={locale} />
       </div>
       <HostSlotOutlet name="conversation.input.plan" />
       <div style={{ position: 'relative' }}>

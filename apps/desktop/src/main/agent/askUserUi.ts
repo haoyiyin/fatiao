@@ -3,14 +3,14 @@
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
  * Runtime: the ask_user_question tool lives in the ask pack (extension.js);
  * this module is the shared host HITL plumbing (pending registry + run
- * contexts) every ask surface uses, including the pack's api.askRaise.
+ * contexts) every ask surface uses.
  *
  * Multi-session by Map<sessionId, RunCtx> + AsyncLocalStorage.
  */
 import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { BrowserWindow } from 'electron'
-import type { AgentEvent } from './types'
+import type { AgentEvent, AskUserOptionItem } from './types'
 import { isRunAttended } from './toolApproval'
 
 /**
@@ -24,7 +24,8 @@ import { isRunAttended } from './toolApproval'
 export const UNATTENDED_ASK =
   'unattended run (no human attached): nobody can answer this question. Decide yourself, state the assumption you made, or stop and report what you need from the user.'
 
-export type AskUserPromptKind = 'select' | 'input' | 'confirm'
+export type AskUserPromptKind = 'select' | 'multi_select' | 'input' | 'confirm'
+export type AskUserAnswerValue = string | string[] | boolean | null | undefined
 
 export type PendingAsk = {
   requestId: string
@@ -33,9 +34,11 @@ export type PendingAsk = {
   kind: AskUserPromptKind
   title: string
   options?: string[]
+  askOptions?: AskUserOptionItem[]
+  allowCustom?: boolean
   placeholder?: string
   message?: string
-  resolve: (value: string | boolean | undefined) => void
+  resolve: (value: AskUserAnswerValue) => void
   /** Request-scoped emitter, captured at prompt time so the answer/cancel trace survives context deletion. */
   emit?: (e: AgentEvent) => void
 }
@@ -107,14 +110,15 @@ export function getCurrentAskUserSessionId(): string | undefined {
 
 export function answerAskUser(
   requestId: string,
-  value: string | boolean | null | undefined,
+  value: AskUserAnswerValue,
 ): { ok: boolean; message?: string; sessionId?: string } {
   const p = pending.get(requestId)
   if (!p) return { ok: false, message: 'unknown or expired ask request' }
   pending.delete(requestId)
   const sessionId = p.sessionId
-  // null / undefined from cancel → undefined (dialog dismiss)
-  const cancelled = value === null || value === undefined
+  const isArray = Array.isArray(value)
+  // null / undefined / empty multi-select array from cancel → undefined (dialog dismiss)
+  const cancelled = value === null || value === undefined || (isArray && value.length === 0)
   if (cancelled) {
     p.resolve(undefined)
   } else {
@@ -122,7 +126,7 @@ export function answerAskUser(
   }
   // Stream-trace row via the request-scoped emitter (captured on the pending
   // prompt) so it survives even if the run context was already torn down.
-  p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: cancelled ? '已取消' : String(value) })
+  p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: cancelled ? '已取消' : isArray ? value.join(', ') : String(value) })
   return { ok: true, sessionId }
 }
 
@@ -137,6 +141,8 @@ function emitPrompt(p: PendingAsk): void {
     askKind: p.kind,
     title: p.title,
     options: p.options,
+    askOptions: p.askOptions,
+    allowCustom: p.allowCustom,
     placeholder: p.placeholder,
     message: p.message,
   }
@@ -153,7 +159,7 @@ function emitPrompt(p: PendingAsk): void {
 
 /**
  * Convenience entry point for callers that only need the user's answer (pack
- * pi extensions, the host-side 'askRaise' service). Rejects with a clear error
+ * pi extensions). Rejects with a clear error
  * when no run context is active; otherwise resolves with the answer, or with
  * undefined when the user cancels or the run tears the prompt down — so it can
  * never hang. Lives AFTER emitPrompt so answerAskUser stays free of any
@@ -163,21 +169,21 @@ function emitPrompt(p: PendingAsk): void {
 export async function raiseAskUser(
   payload: unknown,
   sessionId?: string,
-): Promise<{ event: AgentEvent; answer: string | boolean | undefined }> {
+): Promise<{ event: AgentEvent; answer: AskUserAnswerValue }> {
   const sid = sessionId ?? getCurrentAskUserSessionId()
   const raised = raisePromptIntent(sid, payload)
-  if (!raised.ok) throw new Error(`askRaise failed: ${raised.error}`)
+  if (!raised.ok) throw new Error(`ask failed: ${raised.error}`)
   return { event: raised.event, answer: await raised.promise }
 }
 
 export type AskUserResult =
-  | { ok: true; event: AgentEvent; promise: Promise<string | boolean | undefined> }
+  | { ok: true; event: AgentEvent; promise: Promise<AskUserAnswerValue> }
   | { ok: false; error: string }
 
 /**
  * Raise a HITL prompt in the session's active run context. Shared entry point for
  * ask_user_question (which drives it through the fake ExtensionUIContext below)
- * and for pack pi extensions (api.askRaise / the host-side 'askRaise' service).
+ * and for pack pi extensions.
  *
  * Fail-closed, never throws: a missing run context, wrong prompt kind, or
  * malformed options resolve to { ok:false, error }. The caller owns the
@@ -208,7 +214,10 @@ export function raisePromptIntent(
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
   const rawKind = rec.kind ?? rec.askKind
   const kind: AskUserPromptKind =
-    rawKind === 'input' || rawKind === 'confirm' || rawKind === 'select'
+    rawKind === 'input' ||
+    rawKind === 'confirm' ||
+    rawKind === 'select' ||
+    rawKind === 'multi_select'
       ? rawKind
       : 'select'
   const title = typeof rec.title === 'string' ? rec.title : ''
@@ -219,8 +228,28 @@ export function raisePromptIntent(
     }
     options = rec.options as string[]
   }
-  if (kind === 'select' && (!options || options.length < 2)) {
-    return { ok: false, error: 'select requires at least 2 options' }
+  let askOptions: AskUserOptionItem[] | undefined
+  if (Array.isArray(rec.askOptions)) {
+    const list: AskUserOptionItem[] = []
+    for (const item of rec.askOptions) {
+      if (!item || typeof item !== 'object') {
+        return { ok: false, error: 'askOptions must be an array of option objects' }
+      }
+      const raw = item as Record<string, unknown>
+      if (typeof raw.label !== 'string' || !raw.label) {
+        return { ok: false, error: 'askOptions entries require a label' }
+      }
+      const opt: AskUserOptionItem = { label: raw.label }
+      if (typeof raw.description === 'string') opt.description = raw.description
+      if (typeof raw.preview === 'string') opt.preview = raw.preview
+      list.push(opt)
+    }
+    askOptions = list
+    if (!options) options = list.map((o) => o.label)
+  }
+  const allowCustom = typeof rec.allowCustom === 'boolean' ? rec.allowCustom : undefined
+  if ((kind === 'select' || kind === 'multi_select') && (!options || options.length < 2)) {
+    return { ok: false, error: `${kind} requires at least 2 options` }
   }
 
   const requestId = randomUUID()
@@ -233,6 +262,8 @@ export function raisePromptIntent(
     askKind: kind,
     title,
     options,
+    askOptions,
+    allowCustom,
     placeholder: typeof rec.placeholder === 'string' ? rec.placeholder : undefined,
     message: typeof rec.message === 'string' ? rec.message : undefined,
   }
@@ -244,13 +275,15 @@ export function raisePromptIntent(
     kind,
     title,
     options,
+    askOptions,
+    allowCustom,
     placeholder: event.placeholder,
     message: event.message,
     resolve: () => {},
   }
   // Bind the resolver after constructing p so the pending record shape stays a
   // single literal (answer/cancel call p.resolve).
-  const promise = new Promise<string | boolean | undefined>((resolve) => {
+  const promise = new Promise<AskUserAnswerValue>((resolve) => {
     p.resolve = (v) => resolve(v)
   })
   pending.set(requestId, p)
@@ -259,7 +292,7 @@ export function raisePromptIntent(
   return { ok: true, event, promise }
 }
 
-function waitPrompt<T extends string | boolean | undefined>(
+function waitPrompt<T extends AskUserAnswerValue>(
   sessionId: string,
   kind: AskUserPromptKind,
   title: string,

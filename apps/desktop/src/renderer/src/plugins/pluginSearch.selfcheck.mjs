@@ -92,25 +92,26 @@ for (const slug of readdirSync(PACKS).sort()) {
 }
 
 // The fixture is whatever ships in `resources/plugins` TODAY — a hardcoded
-// count (this used to assert > 40, then 36) turns red every time a bundled pack
-// is retired, which is what PR #4's `soul` removal did. Pin the shape instead:
-// at least 30 packs (so a broken/renamed resources dir cannot pass with a
-// near-empty fixture) and exact agreement between the rows built here and the
-// `<slug>/plugin.json` directories actually present on disk.
+// count (this used to assert > 40, then 36, then 30) turns red every time a
+// bundled pack is retired, as #117/#118 did for the host-integrated packs. Pin
+// the shape instead: at least 4 genuine packs (so a broken/renamed resources
+// dir cannot pass with a near-empty fixture) and exact agreement between the
+// rows built here and the `<slug>/plugin.json` directories actually present on
+// disk.
 const shippedManifestDirs = readdirSync(PACKS).filter((slug) =>
   existsSync(join(PACKS, slug, 'plugin.json')),
 )
-check(rows.length >= 30, `fixture: at least 30 shipped plugin manifests (read ${rows.length})`)
+check(rows.length >= 4, `fixture: at least 4 shipped plugin manifests (read ${rows.length})`)
 eq(
   rows.length,
   shippedManifestDirs.length,
   `fixture: every shipped plugin.json on disk produced exactly one row (${rows.length} rows / ${shippedManifestDirs.length} manifests)`,
 )
 
-const autoRow = rows.find((r) => r.slug === 'automation')
-check(!!autoRow, 'fixture: the automation pack is among them')
-check(tables.automation?.es?.['nav.label'] === 'Automatización', 'fixture: automation es table carries nav.label = Automatización')
-check(autoRow.nameEn === 'Automation', 'fixture: the automation manifest English name is Automation')
+const knowRow = rows.find((r) => r.slug === 'knowledge')
+check(!!knowRow, 'fixture: the knowledge pack is among them')
+check(tables.knowledge?.es?.['nav.label'] === 'Base de conocimiento', 'fixture: knowledge es table carries nav.label = Base de conocimiento')
+check(knowRow.nameEn === 'Knowledge Base', 'fixture: the knowledge manifest English name is Knowledge Base')
 
 // ── the production haystack ──
 // Mirrors PluginsPanel: the raw bilingual pair (the pre-existing, kept-on-purpose
@@ -134,27 +135,28 @@ const shownName = (row, locale) => {
 setPluginLocaleTables(tables)
 try {
   // ── (a) UI=es: the name the row displays finds the row ──
-  eq(shownName(autoRow, 'es'), 'Automatización', '(a) control: the es row really renders "Automatización"')
-  const esAuto = slugs('es', 'Automatización')
-  eq(esAuto.length, 1, '(a) es + "Automatización" -> exactly the automation row (was 0 before the fix)')
-  eq(esAuto[0], 'automation', '(a) and that row is the automation plugin')
+  eq(shownName(knowRow, 'es'), 'Base de conocimiento', '(a) control: the es row really renders "Base de conocimiento"')
+  const esKnow = slugs('es', 'Base de conocimiento')
+  eq(esKnow.length, 1, '(a) es + "Base de conocimiento" -> exactly the knowledge row (was 0 before the fix)')
+  eq(esKnow[0], 'knowledge', '(a) and that row is the knowledge plugin')
   // The exact broken behaviour, pinned by name: the OLD raw-row haystack misses it.
   const rawFields = (row) => [row.name, row.nameEn ?? '', row.description ?? '', row.descriptionEn ?? '']
   eq(
-    filterByQuery(rows, 'Automatización', rawFields).length,
+    filterByQuery(rows, 'Base de conocimiento', rawFields).length,
     0,
-    '(a) regression guard: the old raw-only haystack returns 0 for "Automatización" (the B1 bug)',
+    '(a) regression guard: the old raw-only haystack returns 0 for "Base de conocimiento" (the B1 bug)',
   )
   // Lowercase / partial typing is part of the same contract.
-  eq(slugs('es', 'automatizaci').length, 1, '(a) es + a lowercase prefix finds the row too')
-  eq(slugs('es', 'AUTOMATIZACIÓN').length, 1, '(a) es + "AUTOMATIZACIÓN" (case-insensitive) finds the row too')
-  // The localized description is searchable as well ("Crea un agente local…").
-  eq(slugs('es', 'ejecuta objetivos').join(','), 'automation', '(a) es + a word from the shown description finds it')
+  eq(slugs('es', 'base de conoc').length, 1, '(a) es + a lowercase prefix finds the row too')
+  eq(slugs('es', 'BASE DE CONOCIMIENTO').length, 1, '(a) es + "BASE DE CONOCIMIENTO" (case-insensitive) finds the row too')
+  // The shown description is searchable as well (es falls back to the manifest
+  // English description, since knowledge ships no localized description key).
+  eq(slugs('es', 'vector retrieval').join(','), 'knowledge', '(a) es + a word from the shown description finds it')
 
   // ── (b) bilingual search is a feature, not the bug ──
-  const esAutoEn = slugs('es', 'Automation')
-  check(esAutoEn.includes('automation'), '(b) es + the raw English name still finds it (bilingual kept)')
-  check(slugs('es', autoRow.name).includes('automation'), '(b) es + the raw zh name still finds it (bilingual kept)')
+  const esKnowEn = slugs('es', 'Knowledge')
+  check(esKnowEn.includes('knowledge'), '(b) es + the raw English name still finds it (bilingual kept)')
+  check(slugs('es', knowRow.name).includes('knowledge'), '(b) es + the raw zh name still finds it (bilingual kept)')
 
   // ── (c) junk yields 0 ──
   eq(slugs('es', 'zzz-no-such-plugin').length, 0, '(c) es + junk -> 0 rows')
@@ -184,18 +186,18 @@ try {
     }
     eq(lost.length, 0, `(d) ${locale}: every previously-findable string still finds its row (lost: ${lost.length})`)
   }
-  // en specifically: the pre-fix result for "Agents" is byte-identical.
-  check(slugs('en', 'Automation').includes('automation'), '(d) en + the English name is unchanged')
-  eq(slugs('en', 'Automatización').length, 0, '(d) en + "Automatización" stays 0 (no es string leaks into the en UI)')
+  // en specifically: the pre-fix result for "Knowledge" is byte-identical.
+  check(slugs('en', 'Knowledge').includes('knowledge'), '(d) en + the English name is unchanged')
+  eq(slugs('en', 'Base de conocimiento').length, 0, '(d) en + "Base de conocimiento" stays 0 (no es string leaks into the en UI)')
   // zh keeps its manifest pair: nothing localized is invented for zh.
-  check(slugs('zh', autoRow.name).includes('automation'), '(d) zh + the manifest name still finds the row')
+  check(slugs('zh', knowRow.name).includes('knowledge'), '(d) zh + the manifest name still finds the row')
 
   // ── (e) the helper is locale-honest: undeclared locale adds nothing ──
   eq(
-    pluginShownSearchFields(autoRow, 'de').join('|'),
-    pickLocalizedText('de', autoRow.name, autoRow.nameEn) +
+    pluginShownSearchFields(knowRow, 'de').join('|'),
+    pickLocalizedText('de', knowRow.name, knowRow.nameEn) +
       '|' +
-      pickLocalizedText('de', autoRow.description, autoRow.descriptionEn),
+      pickLocalizedText('de', knowRow.description, knowRow.descriptionEn),
     '(e) an undeclared locale yields exactly the old pickLocalizedText pair',
   )
   eq(pluginShownSearchFields(null, 'es').length, 0, '(e) a null row contributes no fields')

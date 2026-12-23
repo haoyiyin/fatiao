@@ -203,20 +203,6 @@ for (const slug of slugs) {
   if (existsSync(worker)) workers.push(worker)
 }
 
-// todo dock contract (2026-09-28 user decision): the task list belongs to the
-// agent, so the UI must not cycle a task's status or show a per-row "running"
-// spinner; the per-row × delete (todoRemove + deleteHint) IS wanted and must
-// stay. Guard by source, because the dry-run above only proves it renders.
-check('todo dock is agent-owned (no status cycling, delete kept)', () => {
-  const src = readFileSync(join(ROOT, 'resources/plugins/todo/ui/client.js'), 'utf8')
-  for (const banned of ["host.call('todoUpdate'", 'antd.Spin', 'cycleHint']) {
-    assert(!src.includes(banned), `todo ui/client.js must not contain ${banned}`)
-  }
-  for (const required of ["host.call('todoRemove'", 'deleteHint']) {
-    assert(src.includes(required), `todo ui/client.js must keep ${required}`)
-  }
-})
-
 check('pythonenv.mjs copies are byte-identical', () => {
   const unique = new Set(pythonenvHashes.values())
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
@@ -391,10 +377,6 @@ check('voice-input vendors a pinned offline transformers runtime', () => {
   assert(/wasmPaths\s*=/.test(client), 'client.js must point onnxruntime-web at the bundled wasm pair')
 })
 
-// automation: the create/edit config is an inline PAGE in the automation main
-// area, never a dialog. The modal it replaced made the whole app window flash
-// on Windows when it opened (user report, x64 fresh machine); this locks the
-// page shape so it cannot silently come back.
 check('knowledge embedConcurrency config reaches sidecar', () => {
   const dir = join(PACKS_DIR, 'knowledge')
   const options = readJson(join(dir, 'options.json')).options
@@ -437,14 +419,6 @@ check('knowledge embedConcurrency config reaches sidecar', () => {
   }
 })
 
-check('automation config is an inline page (no Modal)', () => {
-  const client = readFileSync(join(PACKS_DIR, 'automation', 'ui', 'client.js'), 'utf-8')
-  assert(!/antd\.Modal\b/.test(client), 'automation ui/client.js must not open a Modal')
-  assert(/antd\.Form\.useForm/.test(client), 'automation must still render the job form')
-  assert(/setFormOpen\(true\)/.test(client), 'New task must swap to the inline form view')
-  assert(/onSaved[\s\S]{0,120}closeForm\(\)|const onSaved = \(\) => \{ closeForm\(\)/.test(client), 'a saved job must return to the list')
-})
-
 // no-popup-ux: destructive pack actions use Popconfirm light bubbles, never a
 // blocking modal.confirm dialog.
 check('knowledge ui uses Popconfirm (no modal.confirm)', () => {
@@ -454,14 +428,6 @@ check('knowledge ui uses Popconfirm (no modal.confirm)', () => {
   assert(!/Modal\.confirm\(/.test(client), 'knowledge ui/client.js must not call Modal.confirm')
   const n = (client.match(/Popconfirm/g) || []).length
   assert(n >= 3, `knowledge ui/client.js must wrap 3 destructive actions in Popconfirm (found ${n})`)
-})
-
-check('memory ui uses Popconfirm (no Modal.confirm)', () => {
-  const client = readFileSync(join(PACKS_DIR, 'memory', 'ui', 'client.js'), 'utf-8')
-  assert(!/Modal\.confirm\(/.test(client), 'memory ui/client.js must not call Modal.confirm')
-  assert(!/modal\.confirm\(/.test(client), 'memory ui/client.js must not call modal.confirm')
-  assert(/Popconfirm/.test(client), 'memory ui/client.js must wrap delete in Popconfirm')
-  assert(/antd\.Modal,\s*\{/.test(client) || /React\.createElement\(antd\.Modal,/.test(client), 'memory must keep the edit Modal')
 })
 
 check('worker.py syntax (best effort)', () => {

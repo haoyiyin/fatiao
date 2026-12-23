@@ -18,9 +18,11 @@ function check(name, cond) {
   }
 }
 
-check('23 open seats', PLUGIN_SEATS.length === 23)
-// 2026-10-27: `settings.model` retired (custom models are host-owned; the page is
-// rendered by the host directly), so the seat count dropped 24 → 23.
+check('21 open seats', PLUGIN_SEATS.length === 21)
+// #119: the shell.main.evolution seat was removed (evolution is no longer a
+// bundled UI surface), leaving 21 open seats. #118 had already retired the
+// automation main-page seat (automation is a host capability; its UI is Bot
+// Config ▸ Schedule), taking the count 23 → 22.
 // Locked 2026-09-29: several packs ship a full page (agent-bot — which absorbed the
 // five channel packs — and tavern).
 // As a `single` seat the 2nd registration threw at load time and every later pack's page was
@@ -31,7 +33,7 @@ check(
 )
 check('顶栏 alias', resolvePluginSeat('聊天区顶部')?.name === 'conversation.session.header')
 check('设置里额外页签 → settings.tab', resolvePluginSeat('设置里额外页签')?.name === 'settings.tab')
-check('记忆页 → settings.tab', resolvePluginSeat('记忆页')?.name === 'settings.tab')
+check('设置页签 → settings.tab', resolvePluginSeat('设置页签')?.name === 'settings.tab')
 check('输入框上方', resolvePluginSeat('输入框上方')?.name === 'conversation.input.dock')
 check('聊天框顶部 → dock not header', resolvePluginSeat('聊天框顶部')?.name === 'conversation.input.dock')
 check('左列空白 → input.left', resolvePluginSeat('左列空白')?.name === 'conversation.input.left')
@@ -53,7 +55,7 @@ const tray = matchUnopenedHint('系统托盘')
 check('托盘 nearest empty', !!tray && tray.nearest.length === 0)
 
 const listed = pluginSeatsForList()
-check('list has fallback text', listed.fallback.includes('plugin_ask_question'))
+check('list has fallback text', listed.fallback.includes('ask_question'))
 check('list unopened has no 右栏', !listed.unopened.some((u) => u.say.includes('右栏')))
 check('list unopened still has 托盘', listed.unopened.some((u) => u.say.includes('托盘')))
 

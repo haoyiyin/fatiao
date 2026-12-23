@@ -20,8 +20,14 @@ import {
 import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
-import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
-import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
+import {
+  configureHostAutomation,
+  startHostAutomation,
+  stopHostAutomation,
+  registerAutomationTools,
+} from './automation/index'
+import { invokePluginService, callHostService, emitHostLifecycle } from './plugins/hostBridge'
+import { registerKnowledgeTools, registerSkillTools, registerSkillAuthorTool, registerPluginTools, registerBrowserTools, registerFileSearchTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { registerVaultTools } from './tools/vaultTools'
 import { registerCustomModelTools } from './agent/customModels/tools'
@@ -29,6 +35,8 @@ import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
+import { registerTodoIpc } from './agent/todo/tool'
+import { registerSubagentIpc } from './agent/subagent/presets'
 import { isTrustedAppUrl } from './ipcSender'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot, setArtifactIndexHook, sweepOrphanArtifactBlobs } from './artifact/store'
@@ -974,7 +982,11 @@ function bootstrap(): void {
     // Fatiao host tools: static STAGE1 skill.* / plugin.* defs — registered once
     // here (was lost when registerCoreTools left the boot path in f91c405).
     registerSkillTools()
+    registerSkillAuthorTool()
     registerPluginTools()
+    registerBrowserTools()
+    registerFileSearchTools()
+    registerAutomationTools()
     registerArtifactImportTools()
     registerVaultTools()
     // models-* agent tools (custom model CRUD): host-owned since the `models`
@@ -1036,9 +1048,11 @@ function bootstrap(): void {
         await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
         try {
           await loadEnabledPackBackends(dataRoot)
-          await invokePluginService('automation', 'setDataRoot', { root: dataRoot }).catch(
-            (err) => console.error('[boot] automation setDataRoot failed:', err),
-          )
+          configureHostAutomation({
+            dataRoot,
+            hostCall: (name, args) => callHostService(name, args, 'automation'),
+          })
+          startHostAutomation()
           if (knowledgeWanted(dataRoot)) {
             await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
               (err) => console.error('[boot] knowledge setDataRoot failed:', err),
@@ -1072,6 +1086,16 @@ function bootstrap(): void {
     registerLibraryIpc(() => mainWindow)
     registerSearchIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
+    // #117: host-owned todo + subagent preset IPC, gated by the main window sender.
+    registerTodoIpc(dataRoot, () => mainWindow, ipcMain)
+    registerSubagentIpc(
+      dataRoot,
+      (event) => {
+        const ev = event as { senderFrame?: unknown; sender?: unknown } | null | undefined
+        return isTrustedSender(ev?.senderFrame ?? ev?.sender, mainWindow?.webContents)
+      },
+      ipcMain,
+    )
     // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
     // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。
     registerActivityIpc(() => mainWindow, () => dataRoot)
@@ -1281,6 +1305,7 @@ app.on('before-quit', (e) => {
       // listener that races the final re-quit.
       setRunActivityObserver(null)
       releasePowerBlocker()
+      stopHostAutomation()
       const disposeOAuthBounded = (): Promise<void> => {
         try {
           // Sibling lanes made disposeOAuthHost async; Promise.resolve keeps

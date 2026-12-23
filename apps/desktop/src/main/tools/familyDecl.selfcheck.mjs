@@ -49,15 +49,6 @@ const PACKS = [
       'window.clickClient',
     ],
   },
-  { slug: 'file', expected: ['file.search', 'file.grep'] },
-  {
-    slug: 'browser',
-    expected: [
-      'browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState',
-      'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click',
-      'browser.type', 'browser.fillCredential', 'browser.listSiteTools', 'browser.callSiteTool',
-    ],
-  },
   { slug: 'web', expected: ['web.fetch', 'web.search'] },
 ]
 
@@ -65,8 +56,6 @@ const PACKS = [
 // familyTools.toFamilyDecls' FAMILY_NAMESPACE gate), keyed by the declaring dir.
 const FAMILY_NS_RE = {
   windows: /^(?:mouse|key|vision|window)\./,
-  file: /^file\./,
-  browser: /^browser\./,
   web: /^web\./,
 }
 
@@ -152,8 +141,19 @@ if (loaded.windows) {
     riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
 }
 
-// file
-check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
+// #117: file/browser tools are host registry modules now (not pack declarations).
+{
+  const fileSrc = readFileSync(join(here, 'fileSearch.ts'), 'utf8')
+  const browserSrc =
+    readFileSync(join(here, 'browserTools.ts'), 'utf8') + '\n' +
+    readFileSync(join(here, 'browserWebmcp.ts'), 'utf8')
+  const findNames = (src) => [...src.matchAll(/name:\s*['"]([a-z]+\.[A-Za-z0-9]+)['"]/g)].map((m) => m[1])
+  const fileNames = [...new Set(findNames(fileSrc))].sort()
+  const browserNames = [...new Set(findNames(browserSrc))].sort()
+  check('host file tools declare file.search + file.grep', fileNames.join(',') === 'file.grep,file.search')
+  const expectedBrowser = ['browser.open','browser.read','browser.dom','browser.screenshot','browser.getState','browser.back','browser.forward','browser.reload','browser.close','browser.click','browser.type','browser.fillCredential','browser.listSiteTools','browser.callSiteTool'].sort()
+  check('host browser tools declare the 14 browser.* tools', JSON.stringify(browserNames) === JSON.stringify(expectedBrowser))
+}
 // clipboard retired with the clipboard pack (removed 2026-09-29): nothing may
 // re-declare the family without also re-owning the clipboard capability. The
 // host executors are gone too (familyTools no longer loads them).
@@ -168,29 +168,6 @@ check('no pack declares system.* tools (notify pack removed)',
 // plus this existence check are the falsifiable form of the retirement decision.
 check('host executor clipboardNotifyTools.ts is deleted',
   !existsSync(join(here, 'clipboardNotifyTools.ts')))
-
-// browser
-check('browser: open/read/screenshot/getState/listSiteTools risk network',
-  ['browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
-    .every((n) => riskOf('browser', n) === 'network'))
-check('browser: back/forward/reload/close/click/type/fillCredential/callSiteTool risk input',
-  ['browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click', 'browser.type', 'browser.fillCredential', 'browser.callSiteTool']
-    .every((n) => riskOf('browser', n) === 'input'))
-// browser.close (issue #152) is the pack's only close capability: it must stay a
-// risk:input desktop declaration with an optional tabId and no extra properties,
-// and the host executor for it must be declared as browser.close.
-{
-  const closeDecl = loaded.browser && loaded.browser.get('browser.close')
-  check('browser.close declared as desktop target=browser.close risk input',
-    !!closeDecl && closeDecl.kind === 'desktop' && closeDecl.target === 'browser.close' && closeDecl.risk === 'input')
-  const props = closeDecl && closeDecl.parameters && closeDecl.parameters.properties
-  check('browser.close parameters: only optional tabId, no additional properties',
-    !!props
-    && Array.isArray(closeDecl.parameters.required) === false
-    && Object.keys(props).join(',') === 'tabId'
-    && props.tabId.type === 'string'
-    && closeDecl.parameters.additionalProperties === false)
-}
 
 // web
 if (loaded.web) {

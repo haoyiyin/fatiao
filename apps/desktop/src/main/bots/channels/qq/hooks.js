@@ -53,7 +53,7 @@ const SESSION_CACHE_MS = 3000
 const PROGRESS_COALESCE_MS = 3000
 const REASON_MAX = 200
 
-const LONG_TOOL_RES = [/^bash$/, /^artifact\.import$/, /^web\./, /^browser\./, /^file\./, /^plugin\.subagent\./]
+const LONG_TOOL_RES = [/^bash$/, /^artifact\.import$/, /^web\./, /^browser\./, /^file\./, /^(?:plugin\.)?subagent[._]/]
 const DENY_HINTS = ['阻止', '拒绝', 'denied', 'blocked', 'not allowed', 'E_ACCESS']
 const MEDIA_LINE = /^\s*MEDIA:\s*(.+?)\s*$/
 

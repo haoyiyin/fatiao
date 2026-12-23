@@ -71,7 +71,7 @@ const { listSkills, importSkillDir, skillsRoot } = await import('../skillsStore.
 const { listPlugins, pluginsRoot, setPluginDisabledKey } = await import('../pluginsStore.ts')
 const { DEFAULT_BOT_ID, assertSafeBotId } = await import('../bots/types.ts')
 const { createBot, getBot, listBots } = await import('../bots/store.ts')
-const { isHostIntegratedPlugin, isSafeSlug: isSafePluginSlug } = await import('../pluginsStore.ts')
+const { isSafeSlug: isSafePluginSlug } = await import('../pluginsStore.ts')
 
 const TEMP_BASE = mkdtempSync(join(TMPDIR(), 'fatiao-workshop-bot-'))
 
@@ -275,7 +275,7 @@ try {
     // Assert enabledSkills contains the skill
     check(manifest.enabledSkills.includes('demo-skill'), 'enabledSkills includes demo-skill')
 
-    // Assert enabledPlugins excludes host-integrated memory/automation
+    // Assert enabledPlugins excludes retired memory/automation
     check(!manifest.enabledPlugins.includes('memory'), 'enabledPlugins excludes memory')
     check(!manifest.enabledPlugins.includes('automation'), 'enabledPlugins excludes automation')
     // Third-party plugin should be included
@@ -578,13 +578,13 @@ try {
     check(i18nCode.includes("'workshop.botSubscribed'"), 'i18n.ts defines workshop.botSubscribed key')
     check(i18nCode.includes("'workshop.botSubscribed':"), 'i18n.ts has workshop.botSubscribed value')
 
-    // All 7 locale packs define workshop.botSubscribed
+    // All 7 built-in locale overlays define workshop.botSubscribed
     const locales = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
     for (const code of locales) {
-      const localePath = join(__dirname, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json')
+      const localePath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'i18n', 'locales', `${code}.json`)
       const localeData = JSON.parse(fs.readFileSync(localePath, 'utf-8'))
-      const keys = Object.keys(localeData[code]?.strings || localeData[code])
-      check(keys.includes('workshop.botSubscribed'), `locale-${code}.hostLocales.json defines workshop.botSubscribed`)
+      const keys = Object.keys(localeData)
+      check(keys.includes('workshop.botSubscribed'), `locale-${code}.json defines workshop.botSubscribed`)
     }
   }
 

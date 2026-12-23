@@ -104,18 +104,18 @@ function stringArg(args: unknown, keys: string[]): string | null {
  * Read-only builtins whose arguments carry NO filesystem path: they read the
  * app's own registered/in-memory stores (skill registry, plugin list, memory /
  * session search, todo, the HITL question), so their shape alone is enough and
- * there is nothing to contain. `plugin_ask_question` is already a human gate.
+ * there is nothing to contain. `ask_question` is already a human gate.
  */
 const PATHLESS_READ_TOOLS: ReadonlySet<string> = new Set([
   'skill_list',
   'plugin_list',
   'plugin_knowledge_ask',
+  'todo',
+  'ask_question',
   'plugin_todo_todo',
   'plugin_ask_question',
   'memory_search',
   'session_search',
-  'harness_list',
-  'harness_get',
   // #120 — vault metadata reads and the in-chat HITL credential prompt (the
   // human is already the gate; no filesystem path).
   'vault_list',
@@ -329,8 +329,8 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
     label: 'Tier 1 — read-only builtin tools',
     why:
       'Pure reads + bookkeeping (read / file_search / file_grep / skill_list / plugin_list / ' +
-      'plugin_knowledge_ask / todo / ask_question / memory_search / session_search / ' +
-      'harness_list / harness_get). A read cannot change the world, and the ' +
+      'plugin_knowledge_ask / todo / ask_question / memory_search / session_search). ' +
+      'A read cannot change the world, and the ' +
       'question tool is already a human gate. Wave 5 高-1: a read that carries an ' +
       'explicit path is exempt only when it stays inside the session cwd or a read ' +
       'root (see isSafeReadTool); a pathless read has nothing to contain.',

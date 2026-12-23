@@ -22,7 +22,9 @@ registerHooks({
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+      !/\.(ts|mjs|cjs|js|json|node)$/.test(specifier) &&
+      typeof context.parentURL === 'string' &&
+      context.parentURL.includes('/apps/desktop/src/')
     ) {
       return nextResolve(specifier + '.ts', context)
     }
@@ -1382,7 +1384,7 @@ check(prompt.includes('type=select') && prompt.includes('choices'), 'systemPromp
 check(prompt.includes('配置页'), 'systemPrompt: config page first-class')
 check(prompt.includes('禁止摆设'), 'systemPrompt: reject decoration options')
 check(!prompt.includes('用户要在输入框选模型'), 'systemPrompt dropped old composer-as-SoR sentence')
-check(prompt.includes('plugin_ask_question'), 'pluginTools guidance uses plugin_ask_question')
+check(prompt.includes('ask_question'), 'pluginTools guidance uses ask_question')
 const toolsSrc = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')
 check(toolsSrc.includes('配置') && !toolsSrc.includes('用户要在输入框选模型'), 'pluginTools author describe is config-first')
 // AGENTS.md plugin paragraph still documents PLUGIN.md as SoR (P1 registry slice
@@ -1701,8 +1703,8 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'ask', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned ask',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'voice-input', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned voice-input',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })
@@ -1728,8 +1730,12 @@ rmSync(importRoot, { recursive: true, force: true })
       }),
       'utf-8',
     )
-    // Use the real seed client.js (anchor — validator requires ≥1 register).
-    const seedClient = fs.readFileSync(joinPath(seedRoot, slug, 'ui', 'client.js'), 'utf-8')
+    // Use the real seed client.js when the pack still ships (anchor — validator
+    // requires ≥1 register); retired memory/automation have no resource dir now.
+    const seedClientPath = joinPath(seedRoot, slug, 'ui', 'client.js')
+    const seedClient = fs.existsSync(seedClientPath)
+      ? fs.readFileSync(seedClientPath, 'utf-8')
+      : "return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'stub' }, () => null); return () => {} }"
     fs.writeFileSync(join(dir, 'ui', 'client.js'), seedClient, 'utf-8')
     return dir
   }
@@ -1822,7 +1828,8 @@ rmSync(importRoot, { recursive: true, force: true })
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactorySub-'))
   const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
 
-  // Place the real subagent pack so removePlugin proceeds.
+  // Place a pack declaring the retired subagent capability + purge key so
+  // removePlugin's generic drain/wipe path still runs (the bundled pack retired in #117).
   const subPackDir = join(factoryRoot, 'agent', 'plugins', 'subagent')
   fs.mkdirSync(join(subPackDir, 'ui'), { recursive: true })
   fs.writeFileSync(
@@ -1830,8 +1837,7 @@ rmSync(importRoot, { recursive: true, force: true })
     JSON.stringify({ id: 'subagent', name: 'subagent', version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { subagent: true }, purge: ['subagents'] }),
     'utf-8',
   )
-  const seedClient = fs.readFileSync(joinPath(seedRoot, 'subagent', 'ui', 'client.js'), 'utf-8')
-  fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), seedClient, 'utf-8')
+  fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), 'export default () => () => {}\n', 'utf-8')
 
   // Fake a session dir with a populated subagents/ work tree, plus a legacy
   // pi-subagents/ one from before the rename: uninstall must clear BOTH.
@@ -1935,12 +1941,20 @@ rmSync(importRoot, { recursive: true, force: true })
   const { seedBundledPlugins } = await import('./seedPlugins.ts')
   seedBundledPlugins(seedData)
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'memory', 'plugin.json')),
-    'P1b-3 seed enum includes memory',
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'memory', 'plugin.json')),
+    'P1b-3 seed enum excludes retired memory',
   )
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),
-    'P1b-3 seed enum includes evolution',
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'automation', 'plugin.json')),
+    'P1b-3 seed enum excludes retired automation',
+  )
+  check(
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),
+    'P1b-3 seed enum excludes retired evolution',
+  )
+  check(
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'voice-input', 'plugin.json')),
+    'P1b-3 seed enum includes active bundled voice-input',
   )
   rmSync(seedData, { recursive: true, force: true })
 }
@@ -2313,11 +2327,18 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
     (await invokePluginService('fix11', 'ping', {})) === 'v1',
     'FIX 11: fresh backend service is reachable without an app restart',
   )
+  // tsx caches .js modules by pathname ignoring `?v=`; use a new backend file
+  // name + manifest pointer so the reload still proves stale-registration swap
+  // under both plain node and --import tsx.
   fs.writeFileSync(
-    join(fix11Dir, 'backend.js'),
+    join(fix11Dir, 'backend-v2.js'),
     "export function register(bridge) { bridge.registerService('ping', () => 'v2') }\n",
     'utf-8',
   )
+  const fix11ManifestPath = join(fix11Dir, 'plugin.json')
+  const fix11Manifest = JSON.parse(fs.readFileSync(fix11ManifestPath, 'utf-8'))
+  fix11Manifest.backend = 'backend-v2.js'
+  fs.writeFileSync(fix11ManifestPath, JSON.stringify(fix11Manifest, null, 2), 'utf-8')
   await reloadPackBackend(fix11Root, 'fix11')
   check(
     (await invokePluginService('fix11', 'ping', {})) === 'v2',

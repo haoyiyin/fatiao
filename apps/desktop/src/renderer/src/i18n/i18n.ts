@@ -1,3 +1,11 @@
+import arDict from './locales/ar.json' with { type: 'json' }
+import esDict from './locales/es.json' with { type: 'json' }
+import jaDict from './locales/ja.json' with { type: 'json' }
+import koDict from './locales/ko.json' with { type: 'json' }
+import ruDict from './locales/ru.json' with { type: 'json' }
+import viDict from './locales/vi.json' with { type: 'json' }
+import zhHantDict from './locales/zh-hant.json' with { type: 'json' }
+
 export type AppLocale = string
 
 const SUPPORTED_BASE_LOCALES = new Set(['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'])
@@ -1104,6 +1112,25 @@ export type MessageKey =
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
+  | 'askUser.other'
+  | 'askUser.otherPlaceholder'
+  | 'askUser.yes'
+  | 'askUser.no'
+  | 'todo.title'
+  | 'todo.deleteHint'
+  | 'todo.statusPending'
+  | 'todo.statusInProgress'
+  | 'todo.statusCompleted'
+  | 'todo.statusDeleted'
+  | 'todo.blockedBy'
+  | 'todo.toggleHint'
+  | 'subagent.title'
+  | 'subagent.status.running'
+  | 'subagent.status.queued'
+  | 'subagent.status.completed'
+  | 'subagent.status.failed'
+  | 'subagent.status.cancelled'
+  | 'subagent.activeTool'
   | 'artifact.format.doc'
   | 'artifact.format.sheet'
   | 'artifact.format.app'
@@ -1289,6 +1316,32 @@ export type MessageKey =
   | 'settings.approval.scopeProject'
   | 'settings.approval.revoke'
   | 'settings.approval.clearAll'
+  | 'settings.completionChime'
+  | 'settings.completionChimeDesc'
+  | 'settings.apiKeys.title'
+  | 'settings.apiKeys.subtitle'
+  | 'settings.apiKeys.configured'
+  | 'settings.apiKeys.notConfigured'
+  | 'settings.apiKeys.needsEndpoint'
+  | 'settings.apiKeys.modelCount'
+  | 'settings.apiKeys.configure'
+  | 'settings.apiKeys.collapse'
+  | 'settings.apiKeys.apiKeyLabel'
+  | 'settings.apiKeys.apiKeyPlaceholder'
+  | 'settings.apiKeys.apiKeyReplacePlaceholder'
+  | 'settings.apiKeys.endpointLabel'
+  | 'settings.apiKeys.endpointPlaceholder'
+  | 'settings.apiKeys.hostLabel'
+  | 'settings.apiKeys.save'
+  | 'settings.apiKeys.clear'
+  | 'settings.apiKeys.clearConfirm'
+  | 'settings.apiKeys.saved'
+  | 'settings.apiKeys.cleared'
+  | 'settings.apiKeys.saveFailed'
+  | 'settings.apiKeys.clearFailed'
+  | 'settings.apiKeys.loadFailed'
+  | 'settings.apiKeys.emptyKeyError'
+  | 'settings.apiKeys.securityNote'
   | 'common.more'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
@@ -2341,6 +2394,25 @@ const zh: Record<MessageKey, string> = {
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
+  'askUser.other': '其他 / 自定义',
+  'askUser.otherPlaceholder': '输入自定义回答…',
+  'askUser.yes': '是',
+  'askUser.no': '否',
+  'todo.title': '待办',
+  'todo.deleteHint': '删除任务',
+  'todo.statusPending': '待处理',
+  'todo.statusInProgress': '进行中',
+  'todo.statusCompleted': '已完成',
+  'todo.statusDeleted': '已删除',
+  'todo.blockedBy': '被 {ids} 阻塞',
+  'todo.toggleHint': '切换状态',
+  'subagent.title': '子代理',
+  'subagent.status.running': '运行中',
+  'subagent.status.queued': '排队中',
+  'subagent.status.completed': '已完成',
+  'subagent.status.failed': '失败',
+  'subagent.status.cancelled': '已取消',
+  'subagent.activeTool': '正在使用 {tool}',
   'artifact.format.doc': '文档',
   'artifact.format.sheet': '表格',
   'artifact.format.app': '应用',
@@ -2511,6 +2583,32 @@ const zh: Record<MessageKey, string> = {
   'settings.approval.scopeProject': '项目',
   'settings.approval.revoke': '撤销',
   'settings.approval.clearAll': '全部清除',
+  'settings.completionChime': '完成提示音',
+  'settings.completionChimeDesc': '任务完成时播放提示音。',
+  'settings.apiKeys.title': 'API 密钥',
+  'settings.apiKeys.subtitle': '使用内置服务商的 API 密钥调用模型。',
+  'settings.apiKeys.configured': '已配置',
+  'settings.apiKeys.notConfigured': '未配置',
+  'settings.apiKeys.needsEndpoint': '需要端点',
+  'settings.apiKeys.modelCount': '{count} 个模型',
+  'settings.apiKeys.configure': '配置',
+  'settings.apiKeys.collapse': '收起',
+  'settings.apiKeys.apiKeyLabel': 'API 密钥',
+  'settings.apiKeys.apiKeyPlaceholder': '输入 API 密钥',
+  'settings.apiKeys.apiKeyReplacePlaceholder': '已保存，留空保持不变',
+  'settings.apiKeys.endpointLabel': '端点地址',
+  'settings.apiKeys.endpointPlaceholder': 'https://<resource>.openai.azure.com',
+  'settings.apiKeys.hostLabel': '服务域名',
+  'settings.apiKeys.save': '保存',
+  'settings.apiKeys.clear': '清除',
+  'settings.apiKeys.clearConfirm': '确定清除已保存的密钥？',
+  'settings.apiKeys.saved': '已保存',
+  'settings.apiKeys.cleared': '已清除',
+  'settings.apiKeys.saveFailed': '保存失败：{message}',
+  'settings.apiKeys.clearFailed': '清除失败：{message}',
+  'settings.apiKeys.loadFailed': '加载服务商失败：{message}',
+  'settings.apiKeys.emptyKeyError': '请输入 API 密钥',
+  'settings.apiKeys.securityNote': '密钥仅保存在本机主进程的加密存储中，不会回显到界面。',
   'common.more': "更多",
 }
 
@@ -3561,6 +3659,25 @@ const en: Record<MessageKey, string> = {
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
+  'askUser.other': 'Other / custom',
+  'askUser.otherPlaceholder': 'Type your own answer…',
+  'askUser.yes': 'Yes',
+  'askUser.no': 'No',
+  'todo.title': 'Todos',
+  'todo.deleteHint': 'Remove task',
+  'todo.statusPending': 'Pending',
+  'todo.statusInProgress': 'In progress',
+  'todo.statusCompleted': 'Completed',
+  'todo.statusDeleted': 'Deleted',
+  'todo.blockedBy': 'Blocked by {ids}',
+  'todo.toggleHint': 'Toggle status',
+  'subagent.title': 'Subagents',
+  'subagent.status.running': 'Running',
+  'subagent.status.queued': 'Queued',
+  'subagent.status.completed': 'Completed',
+  'subagent.status.failed': 'Failed',
+  'subagent.status.cancelled': 'Cancelled',
+  'subagent.activeTool': 'Using {tool}',
   'artifact.format.doc': 'Doc',
   'artifact.format.sheet': 'Sheet',
   'artifact.format.app': 'App',
@@ -3731,8 +3848,58 @@ const en: Record<MessageKey, string> = {
   'settings.approval.scopeProject': 'Project',
   'settings.approval.revoke': 'Revoke',
   'settings.approval.clearAll': 'Clear all',
+  'settings.completionChime': 'Completion chime',
+  'settings.completionChimeDesc': 'Play a chime when a task completes.',
+  'settings.apiKeys.title': 'API keys',
+  'settings.apiKeys.subtitle': 'Use API keys for built-in providers.',
+  'settings.apiKeys.configured': 'Configured',
+  'settings.apiKeys.notConfigured': 'Not configured',
+  'settings.apiKeys.needsEndpoint': 'Needs endpoint',
+  'settings.apiKeys.modelCount': '{count} models',
+  'settings.apiKeys.configure': 'Configure',
+  'settings.apiKeys.collapse': 'Collapse',
+  'settings.apiKeys.apiKeyLabel': 'API key',
+  'settings.apiKeys.apiKeyPlaceholder': 'Enter API key',
+  'settings.apiKeys.apiKeyReplacePlaceholder': 'Saved — leave blank to keep',
+  'settings.apiKeys.endpointLabel': 'Endpoint URL',
+  'settings.apiKeys.endpointPlaceholder': 'https://<resource>.openai.azure.com',
+  'settings.apiKeys.hostLabel': 'Service host',
+  'settings.apiKeys.save': 'Save',
+  'settings.apiKeys.clear': 'Clear',
+  'settings.apiKeys.clearConfirm': 'Clear the saved key?',
+  'settings.apiKeys.saved': 'Saved',
+  'settings.apiKeys.cleared': 'Cleared',
+  'settings.apiKeys.saveFailed': 'Save failed: {message}',
+  'settings.apiKeys.clearFailed': 'Clear failed: {message}',
+  'settings.apiKeys.loadFailed': 'Failed to load providers: {message}',
+  'settings.apiKeys.emptyKeyError': 'Enter an API key',
+  'settings.apiKeys.securityNote': 'Keys are stored only in the local encrypted store in the main process and are never shown again.',
   'common.more': "More",
 }
+
+const BUILTIN_DICTS: Record<string, Record<string, string>> = {
+  zh,
+  en,
+  'zh-hant': zhHantDict,
+  ja: jaDict,
+  ko: koDict,
+  ru: ruDict,
+  vi: viDict,
+  ar: arDict,
+  es: esDict,
+}
+
+export const BUILTIN_LOCALE_IDS = [
+  'zh',
+  'en',
+  'zh-hant',
+  'ja',
+  'ko',
+  'ru',
+  'vi',
+  'ar',
+  'es',
+] as const
 
 const overlay = new Map<string, Map<string, string>>()
 let localeVersion = 0
@@ -3925,7 +4092,7 @@ export function resetLocaleOverlays(locales?: string[]): void {
 }
 
 export function listLocales(): string[] {
-  const set = new Set<string>(['zh', 'en'])
+  const set = new Set<string>(BUILTIN_LOCALE_IDS)
   for (const l of overlay.keys()) set.add(l)
   return Array.from(set)
 }
@@ -3980,15 +4147,13 @@ export function t(
     overlay.get(normalizedLocale)?.get(key) ??
     overlay.get(locale)?.get(key) ??
     (typeof locale === 'string' ? overlay.get(locale.toLowerCase())?.get(key) : undefined)
-  // Locale-matched base-dict lookup: consult the requested locale's BASE dict
-  // (zh for zh users, en for everyone else) BEFORE any cross-locale overlay, so
-  // (a) an en-only overlay can never beat the built-in zh base dict for zh users
-  // and (b) non-zh locales pick the pack's English string instead of falling into
-  // the zh overlay. There is deliberately NO overlay('zh') fallback step: such a
-  // zh bridge makes ja/ko/ru/vi/ar/es show Chinese plugin labels when a pack only
-  // ships zh+en (automation / knowledge nav labels).
-  const base = (normalizedLocale === 'zh' ? zh : en) as Record<string, string>
-  if (str === undefined && key in base) str = base[key]
+  // Built-in locale dictionaries (all nine shipped locales). A runtime overlay
+  // for the requested locale already won above, so Workshop locale packs can
+  // still override host keys or supply `plugin.<slug>.*` keys. The built-in `en`
+  // dict is the final fallback; there is deliberately NO overlay('zh') fallback
+  // step, so non-zh locales never show Chinese plugin labels from a zh-only pack.
+  if (str === undefined) str = BUILTIN_DICTS[normalizedLocale]?.[key]
+  if (str === undefined) str = (en as Record<string, string>)[key]
   if (str === undefined) str = overlay.get('en')?.get(key)
   // The en base dict is the fallback for every non-zh locale, so resolve the
   // Tavern label from its per-locale map unless a pack overlay supplied it.

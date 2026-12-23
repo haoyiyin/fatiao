@@ -24,7 +24,7 @@
  *      stopped looking at anything cannot stay green.
  *
  * Sections: 1 pure filter · 2 picker source contracts · 3 keyboard/placement wiring ·
- *           4 composer wiring + i18n keys (zh/en + all 7 packs) · 5 negative controls.
+ *           4 composer wiring + i18n keys (zh/en + all 7 built-in locales) · 5 negative controls.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -41,7 +41,7 @@ import { t } from '../i18n/i18n.ts'
 const here = dirname(fileURLToPath(import.meta.url))
 // apps/desktop/src/renderer/src/chat -> apps/desktop
 const appDir = join(here, '..', '..', '..', '..')
-const resourcesDir = join(appDir, 'resources', 'plugins')
+const localesDir = join(appDir, 'src', 'renderer', 'src', 'i18n', 'locales')
 const read = (name) => readFileSync(join(here, name), 'utf8')
 const readI18n = () => readFileSync(join(here, '..', 'i18n', 'i18n.ts'), 'utf8')
 
@@ -731,23 +731,23 @@ const PACK_COPY = {
 }
 
 for (const [code, [searchCopy, noMatchCopy]] of Object.entries(PACK_COPY)) {
-  const raw = readFileSync(join(resourcesDir, `locale-${code}`, 'hostLocales.json'), 'utf8')
+  const raw = readFileSync(join(localesDir, `${code}.json`), 'utf8')
   const data = JSON.parse(raw)
-  const dict = data[code]
-  check(`locale-${code}: the pack keeps its own top-level locale only`,
-    JSON.stringify(Object.keys(data)) === JSON.stringify([code]))
-  check(`locale-${code}: carries the translated search placeholder`,
+  const dict = data
+  check(`built-in ${code}: dictionary is a flat object`,
+    data !== null && typeof data === 'object' && !(code in data))
+  check(`built-in ${code}: carries the translated search placeholder`,
     dict?.[SEARCH_KEY] === searchCopy)
-  check(`locale-${code}: carries the translated no-match copy`,
+  check(`built-in ${code}: carries the translated no-match copy`,
     dict?.[NO_MATCH_KEY] === noMatchCopy)
-  check(`locale-${code}: the copy is not the English fallback`,
+  check(`built-in ${code}: the copy is not the English fallback`,
     dict?.[SEARCH_KEY] !== 'Search models…' || code === 'en')
-  check(`locale-${code}: carries both provider-filter keys`,
+  check(`built-in ${code}: carries both provider-filter keys`,
     typeof dict?.[PROVIDER_FILTER_KEY] === 'string' && dict[PROVIDER_FILTER_KEY].length > 0 &&
       typeof dict?.[ALL_PROVIDERS_KEY] === 'string' && dict[ALL_PROVIDERS_KEY].length > 0)
-  check(`locale-${code}: drops the removed downgraded badge key`,
+  check(`built-in ${code}: drops the removed downgraded badge key`,
     !('composer.model.badge.downgraded' in dict))
-  check(`locale-${code}: carries all seven global thinking level keys`,
+  check(`built-in ${code}: carries all seven global thinking level keys`,
     ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].every(
       (lvl) => typeof dict?.[`composer.thinking.level.${lvl}`] === 'string' && dict[`composer.thinking.level.${lvl}`].length > 0,
     ))

@@ -114,8 +114,20 @@ const api = {
     ipcRenderer.invoke('agent:cancel', params),
   agentSubscribe: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:subscribe', params),
-  agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
+  agentAnswer: (params: { requestId: string; value?: string | string[] | boolean | null }): Promise<unknown> =>
     ipcRenderer.invoke('agent:answer', params),
+  todoList: (params: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('todo:list', params),
+  todoAdd: (params: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('todo:add', params),
+  todoUpdate: (params: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('todo:update', params),
+  todoRemove: (params: { sessionId: string; id: number }): Promise<unknown> =>
+    ipcRenderer.invoke('todo:remove', params),
+  subagentPresetsGet: (params: { botId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('subagent:presetsGet', params),
+  subagentPresetsSave: (params: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('subagent:presetsSave', params),
   agentApprove: (params: { requestId: string; choice: 'once' | 'session' | 'always' | 'deny'; reason?: string }): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke('agent:approve', params),
   vaultPromptRespond: (params: unknown): Promise<unknown> =>
@@ -305,6 +317,12 @@ const api = {
   // `modelAuth:event` + `modelAuth:prompt` stay: they are the host's push
   // channels for an in-flight login and the card listens on them.
   // Custom Models
+  modelAuthListApiKeyProviders: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listApiKeyProviders'),
+  modelAuthSaveApiKeyProvider: (params: { slug: string; apiKey?: string; endpoint?: string; host?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:saveApiKeyProvider', params),
+  modelAuthClearApiKeyProvider: (params: { slug: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:clearApiKeyProvider', params),
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),
   modelAuthUpsertCustomModel: (input: unknown): Promise<unknown> =>

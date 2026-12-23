@@ -21,8 +21,8 @@
 //   F. audit: one JSONL row per mutation — ok, denied and error alike — with the
 //      calling bot; one `bots:changed` event per successful mutation.
 //
-// Everything runs on a temp data root with the REAL stores (bot registry, memory
-// pack, automation pack job store, channel manager, session store). Only the two
+// Everything runs on a temp data root with the REAL stores (bot registry, host
+// memory store, host automation job store, channel manager, session store). Only the two
 // process boundaries are stubbed: the human approval gate and the Electron
 // broadcaster.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -32,7 +32,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const DESKTOP = resolve(HERE, '..', '..', '..')
 const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
 
 const botTools = await load('botTools.ts')
@@ -72,69 +71,20 @@ botTools.setBotApprovalGate(async (req) => {
   return gateVerdict === 'allow' ? { approved: true } : { approved: false, reason: 'selfcheck: denied' }
 })
 
-// ── the REAL automation pack, so `bot.cron` drives the shipped job store ────
-const services = new Map()
-const hostCalls = []
-const bridge = {
-  slug: 'automation',
-  require: async () => {
-    throw new Error('selfcheck: pack require is not used')
+// ── the REAL host automation runtime, so `bot.cron` drives the shipped jobs ──
+const automation = await load('../automation/index.ts')
+automation.configureHostAutomation({
+  dataRoot,
+  hostCall: async (name, args) => {
+    if (name === 'ensureSessionDir') {
+      return { sessionId: 'auto_session', absolutePath: join(dataRoot, 'sessions', 'auto_session') }
+    }
+    if (name === 'agentRun') return { ok: true }
+    return undefined
   },
-  registerTool: () => {},
-  registerIpcChannel: () => {},
-  registerService: (name, fn) => services.set(name, fn),
-  registerRetrieval: () => {},
-  onLifecycle: () => {},
-  host: {
-    call: async (name, args) => {
-      hostCalls.push({ name, args })
-      if (name === 'ensureSessionDir') return { sessionId: 'auto_session', absolutePath: join(dataRoot, 'sessions', 'auto_session') }
-      return undefined
-    },
-  },
-}
-const automation = await import(pathToFileURL(join(DESKTOP, 'resources', 'plugins', 'automation', 'backend.js')).href)
-automation.register(bridge)
-await services.get('setDataRoot')({ root: dataRoot })
-
-const jobView = (row) =>
-  row && typeof row === 'object' && typeof row.id === 'string'
-    ? {
-        id: row.id,
-        botId: row.botId,
-        name: row.name ?? null,
-        goal: row.goal,
-        schedule: row.schedule,
-        enabled: row.enabled,
-        lastRunAt: row.lastRunAt ?? null,
-      }
-    : null
-
+})
 botTools.setBotToolPorts({
-  cron: {
-    async list(botId) {
-      const rows = await services.get('listPluginJobs')({ botId })
-      return rows.map(jobView)
-    },
-    async get(id) {
-      return jobView(await services.get('getPluginJob')({ id }))
-    },
-    async create(input) {
-      return jobView(await services.get('upsertPluginJob')({ kind: 'agent', pluginSlug: 'automation', ...input }))
-    },
-    async update(id, patch) {
-      return jobView(await services.get('patchPluginJob')({ id, patch }))
-    },
-    async setEnabled(id, enabled) {
-      return jobView(await services.get('setJobEnabled')({ id, enabled }))
-    },
-    async trigger(id) {
-      return services.get('runJobNow')({ id })
-    },
-    async remove(id) {
-      return (await services.get('removePluginJob')({ id })) === true
-    },
-  },
+  cron: automation.createHostBotCronPort(),
 })
 
 // ── the REAL channel manager, on a fake adapter that reports secrets ────────

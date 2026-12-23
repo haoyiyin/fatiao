@@ -72,11 +72,6 @@ const NAMES = {
     "zh": "桌宠",
     "kind": "plugins"
   },
-  "evolution": {
-    "en": "Evolution",
-    "zh": "进化",
-    "kind": "plugins"
-  },
   "file": {
     "en": "File Search",
     "zh": "文件搜索",
@@ -85,41 +80,6 @@ const NAMES = {
   "knowledge": {
     "en": "Knowledge Base",
     "zh": "知识库",
-    "kind": "plugins"
-  },
-  "locale-ar": {
-    "en": "Arabic Pack",
-    "zh": "حزمة اللغة العربية",
-    "kind": "plugins"
-  },
-  "locale-es": {
-    "en": "Spanish Pack",
-    "zh": "Paquete de español",
-    "kind": "plugins"
-  },
-  "locale-ja": {
-    "en": "Japanese Pack",
-    "zh": "日本語パック",
-    "kind": "plugins"
-  },
-  "locale-ko": {
-    "en": "Korean Pack",
-    "zh": "한국어 팩",
-    "kind": "plugins"
-  },
-  "locale-ru": {
-    "en": "Russian Pack",
-    "zh": "Русский пакет",
-    "kind": "plugins"
-  },
-  "locale-vi": {
-    "en": "Vietnamese Pack",
-    "zh": "Gói tiếng Việt",
-    "kind": "plugins"
-  },
-  "locale-zh-hant": {
-    "en": "Traditional Chinese Pack",
-    "zh": "繁體中文包",
     "kind": "plugins"
   },
   "memory": {
@@ -135,11 +95,6 @@ const NAMES = {
   "tavern": {
     "en": "Tavern",
     "zh": "酒馆",
-    "kind": "plugins"
-  },
-  "three-tone-chime": {
-    "en": "Three-Tone Chime",
-    "zh": "三连音提示音",
     "kind": "plugins"
   },
   "todo": {
@@ -332,7 +287,6 @@ export const ITEMS = {
   'computer-use':   { kicker: 'Computer Use', big: '电脑操作', hero: '🖥️', orbs: ['🖱️', '⌨️', '👁️', '🪟'], accent: '#5fd0b6', accent2: '#a9ecdc', brand: 'Fatiao plugin' },
   'crawl4ai':       { kicker: 'Web Crawler', big: '网页爬虫', hero: '🕷️', orbs: ['🕸️', '📄', '🧹', '⛓️'], accent: '#56c8a8', accent2: '#a5e8d5', brand: 'Fatiao plugin' },
   'ddgs':           { kicker: 'Multi-Engine Search', big: '多引擎搜索', hero: '🔎', orbs: ['🦆', '📰', '🖼️', '🧭'], accent: '#4f8cff', accent2: '#a9c6ff', brand: 'Fatiao plugin' },
-  'evolution':      { kicker: 'Evolution', big: '进化', hero: '🧬', orbs: ['🔁', '📈', '🧪', '🌱'], accent: '#43d17a', accent2: '#a5ecbd', brand: 'Fatiao plugin' },
   'file':           { kicker: 'File Search', big: '文件搜索', hero: '📁', orbs: ['🔍', '📄', '🗂️', '⚡'], accent: '#f2b544', accent2: '#ffd894', brand: 'Fatiao plugin' },
   'knowledge':      { kicker: 'Knowledge Base', big: '知识库', hero: '📚', orbs: ['🔍', '🧠', '🗃️', '💡'], accent: '#2fb1d6', accent2: '#9fe0f2', brand: 'Fatiao plugin' },
   'memory':         { kicker: 'Memory', big: '记忆', hero: '🧠', orbs: ['💾', '🔁', '💡', '🕰️'], accent: '#ff6fa5', accent2: '#ffb3cd', brand: 'Fatiao plugin' },
@@ -341,7 +295,6 @@ export const ITEMS = {
   'voice-input':    { kicker: 'Voice Input', big: '语音输入', hero: '🎙️', orbs: ['🗣️', '📝', '🌍', '⚡'], accent: '#ff5f8f', accent2: '#ffb0c8', brand: 'Fatiao plugin' },
   'web':            { kicker: 'Web Access', big: '联网搜索', hero: '🛰️', orbs: ['🔎', '📰', '🌍', '📡'], accent: '#3d8bff', accent2: '#a5c8ff', brand: 'Fatiao plugin' },
   'windows':        { kicker: 'Windows Ops', big: 'Windows 操作', hero: '🪟', orbs: ['🖱️', '⌨️', '📸', '🗔'], accent: '#38b6ff', accent2: '#a5e2ff', brand: 'Fatiao plugin' },
-  'three-tone-chime': { kicker: 'Three-Tone Chime', big: '三连音', hero: '🔔', orbs: ['🎵', '🎶', '🔉', '⏱️'], accent: '#ffc857', accent2: '#ffe3a3', brand: 'Fatiao plugin' },
   // --- the five infographics (redo) ---
   'cf-publish':     { kicker: 'Cloudflare Publish', big: 'Cloudflare 发布', hero: '☁️', orbs: ['🔗', '🚀', '🔒', '🌍'], accent: '#f6821f', accent2: '#ffc38a', brand: 'Fatiao plugin' },
   'cloudflare-deploy': { kicker: 'Cloudflare Deploy', big: 'Cloudflare 部署', hero: '🚀', orbs: ['☁️', '⚙️', '🌍', '⚡'], accent: '#f6821f', accent2: '#ffc38a', brand: 'Fatiao skill' },
@@ -349,13 +302,6 @@ export const ITEMS = {
   'plugin-authoring': { kicker: 'Plugin Authoring', big: '插件开发', hero: '🧩', orbs: ['📦', '⚙️', '📄', '🧪'], accent: '#8f7dff', accent2: '#c6bcff', brand: 'Fatiao skill' },
   'write-a-skill':  { kicker: 'Write a Skill', big: '技能编写', hero: '📝', orbs: ['✍️', '🧩', '📚', '✅'], accent: '#7c8cff', accent2: '#bcc5ff', brand: 'Fatiao skill' },
   // --- language packs (region flag is the subject) ---
-  'locale-zh-hant': { kicker: 'Traditional Chinese', big: '繁體中文', hero: '🇭🇰', orbs: ['🀄', '🏮', '📖', '✍️'], accent: '#e2453c', accent2: '#ff9d96', brand: 'Fatiao language pack' },
-  'locale-ja':      { kicker: 'Japanese', big: '日本語', hero: '🇯🇵', orbs: ['🗾', '🌸', '📖', '✍️'], accent: '#e2455c', accent2: '#ffa0b0', brand: 'Fatiao language pack' },
-  'locale-ko':      { kicker: 'Korean', big: '한국어', hero: '🇰🇷', orbs: ['🀄', '🌸', '📖', '✍️'], accent: '#5b8dff', accent2: '#b3c9ff', brand: 'Fatiao language pack' },
-  'locale-es':      { kicker: 'Spanish', big: 'Español', hero: '🇪🇸', orbs: ['💃', '☀️', '📖', '✍️'], accent: '#f0a636', accent2: '#ffd493', brand: 'Fatiao language pack' },
-  'locale-ru':      { kicker: 'Russian', big: 'Русский', hero: '🇷🇺', orbs: ['❄️', '🏛️', '📖', '✍️'], accent: '#5f8bff', accent2: '#b6caff', brand: 'Fatiao language pack' },
-  'locale-vi':      { kicker: 'Vietnamese', big: 'Tiếng Việt', hero: '🇻🇳', orbs: ['🍜', '🌾', '📖', '✍️'], accent: '#f5c542', accent2: '#ffe49c', brand: 'Fatiao language pack' },
-  'locale-ar':      { kicker: 'Arabic', big: 'العربية', hero: '🕌', orbs: ['🌙', '📜', '📖', '✍️'], accent: '#3fc08a', accent2: '#a8e8cd', brand: 'Fatiao language pack' },
   // --- skills that had no cover ---
   'write-a-skill-skill': {},
 }

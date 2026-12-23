@@ -61,13 +61,12 @@ injected globals there.
 | `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
 | `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
 | `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
-| `askRaise(payload)` | raise the host ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
 | `createChildSession(opts)` | child agent session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
 
 ### The worker seat is smaller (fail-closed)
 
 `backend.js` is also loaded inside the sandboxed agent worker. There the bridge provides `registerTool`,
-`registerService`, `require`, `host.call`, `askRaise`, `emitEvent`, `createChildSession` and
+`registerService`, `require`, `host.call`, `emitEvent`, `createChildSession` and
 `onLifecycle` — but **not** `registerIpcChannel` / `registerRetrieval`: calling those throws at load
 (only that pack's worker-side tools fail). `onLifecycle` in the worker only ever replays `app-ready`.
 Keep worker-reachable code free of renderer/IPC assumptions.
@@ -86,8 +85,7 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 - **One page per plugin**: `shell.main.plugin` is a list seat; see `seats.md` for the selection event.
 - **Capability owner resolution**: several host paths belong to *whichever enabled pack declares a
   capability* — resolved by slug order, fail-closed when nobody declares it. Declare
-  `capabilities.selfImprove` and the host feeds the runtime's skill loader from `<dataDir>/evolution/skills`;
-  declare `knowledge` (or the generic `retrieval`) and the host forwards its own `knowledge:*` renderer
+  `knowledge` (or the generic `retrieval`) and the host forwards its own `knowledge:*` renderer
   channels to your pack's `<slug>:*` channels. So a pack that replaces a first-party one under a
   different slug still owns that path — and a pack that declares nothing gets nothing.
 - **One connection owner**: a long-poll / WebSocket / child-process service belongs in `backend.js`
@@ -110,17 +108,15 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
-| `bridge.askRaise(payload)` | raise the host's ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
 | `bridge.createChildSession(opts)` | run a child agent session (subagent plumbing); resolves to `{abort, dispose, steer, done}`. |
 
 ### `host.call` service names (the whole list)
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
-`getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
-`annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`,
-`providerKeyStatus`, `providerOAuthLogin`, `providerOAuthLogout`, `providerOAuthCancel`.
+`getPluginConfig`, `memoryOps`, `completeOnce`, `modelStoreChanged`, `annotateMessage`,
+`agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`, `providerKeyStatus`.
 
-That is the whole surface — **20** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
+That is the whole surface — **15** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
 authority and `pluginAuthoringSkill.selfcheck.mjs` fails when this list and that array drift apart.
 
 Notes that save a debugging session:
@@ -128,11 +124,10 @@ Notes that save a debugging session:
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
-- **Provider key + OAuth services are slug-bound** (`saveProviderKey` / `providerKeyStatus` /
-  `providerOAuthLogin` / `providerOAuthLogout` / `providerOAuthCancel`). The whole contract — the fields
-  those services depend on, where the key is stored and what a card receives while a login runs — is in
+- **Provider key services are slug-bound** (`saveProviderKey` / `providerKeyStatus`). The whole
+  contract — the fields those services depend on and where the key is stored — is in
   **Provider packs** below.
-- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?, hiddenUserTurn?, botId?})` runs a full agent turn for a session (`hiddenUserTurn: true` keeps this run's trigger prompt out of the chat — only the assistant output lands)
+- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?, hiddenUserTurn?, allowSilentReply?, botId?})` runs a full agent turn for a session (`hiddenUserTurn: true` keeps this run's trigger prompt out of the chat — only the assistant output lands)
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `botId` names the bot the run belongs to (its memory, skills and soul); omit it and the host derives it from
   the session — a pack that only ever acts for the default bot should keep omitting it.
@@ -190,8 +185,7 @@ Notes that save a debugging session:
   live without a reload.
 - `annotateMessage` attaches durable chips to a chat message.
 - `toolApproval` is the host approval gate — call it only inside the agent seat.
-- `refineOnce` / `memoryOps` are cross-pack seams (provided by the evolution / memory packs); treat them
-  as optional and check the answer's `ok`.
+- `memoryOps` is a cross-pack store seam; treat it as optional and check the answer's `ok`.
 
 ## Provider packs — `provider.json`, sealed keys, OAuth
 
@@ -243,27 +237,13 @@ await bridge.host.call('modelStoreChanged', {}) // composer / model list refresh
   keep the password option in `options.json` (`required: false`) as the host form's label, and never ship
   a key inside `config.json`.
 - An adopt-builtin pack owns no key: it has no `plugin_<slug>` provider and its credential belongs to
-  the builtin OAuth flow (`providerOAuthLogin`).
+  the host-managed builtin OAuth flow.
 
-### OAuth: three host services + the two window channels
+### OAuth
 
-```js
-await bridge.host.call('providerOAuthLogin', { providerId })   // blocks until done / fails
-await bridge.host.call('providerOAuthLogout', { providerId })
-await bridge.host.call('providerOAuthCancel', {})              // { cancelled: boolean }
-```
-
-- **Binding.** A `plugin_*` id only for your own (`plugin_<slug>`). A builtin id (`github-copilot`,
-  `openai-codex`) only while an **enabled** pack declares it as `provider.json.providerId` — otherwise
-  `provider '<id>' is not managed by an enabled provider pack`.
-- `providerOAuthLogin` is **blocking** (device-code / browser is human-paced) but **cancellable**; one
-  login at a time (`Login already in progress`). It answers `{providerId}`, drops the cached runtime and
-  broadcasts `login_done` + `custom_models_changed` so the composer refreshes.
-- `providerOAuthLogout` runs the runtime logout, deletes the sealed entry anyway (the file is the SoR),
-  drops the cached runtime and broadcasts. An `environment`-configured credential refuses logout.
-- `providerOAuthCancel` aborts the in-flight login and rejects every pending prompt (`Login cancelled`).
-  With nothing in flight it answers `{cancelled:false}` — not an error, so a card can call it on unmount.
-- The host opens the verification URL itself; the card only renders what it is told. Two channels:
+Provider-pack OAuth host services were retired in #119; subscription-account OAuth is host-owned in
+Settings. Provider packs use `saveProviderKey` / `providerKeyStatus` for API-key credentials. Two
+window channels remain for host OAuth prompts:
 
 | Channel (renderer) | Payload |
 |---|---|
@@ -311,7 +291,7 @@ and when both files exist the legacy one is ignored with a deprecation log.
 - Hook errors are swallowed by the runtime's runner (the run continues), but a **system-prompt replacement
   discards whatever other packs appended**, so either append to `e.systemPrompt` or expose an opt-in.
 - `api` shape: `{ slug, dataRoot, agentDir, dataDir, sessionId, cwd, require, hostCall, log, seat,
-  createChildSession?, emitEvent?, askRaise? }`. `hostCall(name,args)` reaches the same service list as
+  createChildSession?, emitEvent? }`. `hostCall(name,args)` reaches the same service list as
   `bridge.host.call`.
 - Do not read the model registry from the hook context: the pinned runtime has no `complete` there — use
   `hostCall('completeOnce', …)`.

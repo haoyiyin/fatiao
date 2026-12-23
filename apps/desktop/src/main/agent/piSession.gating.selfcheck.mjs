@@ -9,7 +9,16 @@ const checks = [
   [join(HERE, 'piSession.ts'), true],
   [join(HERE, 'sandbox', 'agentWorker.ts'), false],
 ]
-const RETIRED = ['todoExtension', 'askUserQuestionExtension', 'subagentExtension', 'TODO_TOOL_NAME', 'ASK_USER_QUESTION_TOOL_NAME', 'askUserStubFactory']
+const RETIRED = ['todoExtension', 'askUserQuestionExtension', 'subagentExtension', 'askUserStubFactory']
+// #117 folds ask/todo/subagent back into host parent tools: both seats must
+// wire the native names (and their host extensions) instead of the retired
+// pack-extension shims.
+const HOST_PARENT_TOOLS = ['ASK_QUESTION_TOOL_NAME', 'TODO_TOOL_NAME', 'SUBAGENT_TOOL_NAMES']
+const HOST_PARENT_EXTENSIONS = [
+  'createHostAskExtension',
+  'createHostTodoExtension',
+  'createHostSubagentExtension',
+]
 let failed = 0
 for (const [file, requireNameHelpers] of checks) {
   const base = file.split(/[\\/]/).pop()
@@ -18,6 +27,20 @@ for (const [file, requireNameHelpers] of checks) {
     if (src.includes(name)) {
       failed++
       console.log(`FAIL  ${base} still contains retired built-in ${name}`)
+    }
+  }
+  for (const name of HOST_PARENT_TOOLS) {
+    if (src.includes(name)) console.log(`PASS  ${base} wires host parent tool ${name}`)
+    else {
+      failed++
+      console.log(`FAIL  ${base} missing host parent tool ${name}`)
+    }
+  }
+  for (const name of HOST_PARENT_EXTENSIONS) {
+    if (src.includes(name)) console.log(`PASS  ${base} wires host parent extension ${name}`)
+    else {
+      failed++
+      console.log(`FAIL  ${base} missing host parent extension ${name}`)
     }
   }
   if (requireNameHelpers && src.includes('listAgentSeatSilentApiNames')) console.log(`PASS  ${base} uses spec-derived silent names`)

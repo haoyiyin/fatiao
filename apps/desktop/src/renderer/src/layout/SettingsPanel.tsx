@@ -7,6 +7,7 @@ import {
   BgColorsOutlined,
   GlobalOutlined,
   SafetyCertificateOutlined,
+  SoundOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -16,6 +17,7 @@ import AboutSection from './AboutSection'
 import ApprovalSettingsSection from './ApprovalSettingsSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import { OAuthProvidersSection } from './OAuthProvidersSection'
+import { ApiKeyProvidersSection } from './ApiKeyProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
 import { hasOpenAntdOverlay, shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
@@ -51,7 +53,7 @@ export default function SettingsPanel({
   oauthTopupIntent = null,
   onConsumeOAuthTopupIntent,
 }: SettingsPanelProps): JSX.Element {
-  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
+  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setCompletionChime } = useSettings()
   const { locale } = settings
   const [localeVersion, setLocaleVersion] = useState(0)
   useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
@@ -233,6 +235,19 @@ export default function SettingsPanel({
 
             <ApprovalSettingsSection locale={locale} />
 
+            <div style={{ marginBottom: 24 }}>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>
+                <SoundOutlined /> {t(locale, 'settings.completionChime')}
+              </div>
+              <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+                {t(locale, 'settings.completionChimeDesc')}
+              </div>
+              <Switch
+                checked={settings.completionChime !== false}
+                onChange={setCompletionChime}
+              />
+            </div>
+
             {micDenied && (
               <div style={{ marginBottom: 24 }}>
                 <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
@@ -263,10 +278,9 @@ export default function SettingsPanel({
               initialTopupIntent={oauthTopupIntent}
               onConsumeTopupIntent={onConsumeOAuthTopupIntent}
             />
+            <ApiKeyProvidersSection />
             <CustomModelsSection />
           </>
-        ) : tab === 'evolution' ? (
-          <HostSlotOutlet name="shell.main.evolution" />
         ) : (
           activePluginId ? (
             <HostSlotOutlet name="settings.tab" opts={{ filterId: activePluginId }} />

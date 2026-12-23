@@ -1876,6 +1876,7 @@ async function tickBot(root, config, botRecord, now) {
         goal,
         hiddenUserTurn: true,
         permissionMode: { approvals: 'skip' },
+        allowSilentReply: true,
         callerSlug: SLUG,
       })
     } catch (err) {

@@ -7,7 +7,7 @@
  * 纯 node，不 import electron；dataRoot 用 os.tmpdir() 下的临时目录，只往
  * <dataRoot>/pluginJobs.json 造 fixture。
  *
- * 形状以真实写入方为准（apps/desktop/resources/plugins/automation/backend.js）：
+ * 形状以真实写入方为准（apps/desktop/src/main/automation/store.ts）：
  *   :189 pluginJobsFilePath() → join(ensureDataRoot(), 'pluginJobs.json')
  *   :215 loadPluginJobs()     → 顶层 `{version:1, items:[…]}`；缺文件 / 坏 JSON ⇒ []
  *   :232 savePluginJobs()     → writeFileSync(fp, JSON.stringify({version:1, items}))
@@ -15,7 +15,7 @@
  *   最后 MAX_PLUGIN_RUNS_HISTORY=50 条
  *   :112-127 run 条目 = { at:number, status:'ok'|'fail'|'skipped'|'running',
  *                         tool?, message?, sessionId? }，并且包自己 `filter(x => x.at > 0)`
- * 现成 fixture 参考：resources/plugins/automation/jobOps.selfcheck.mjs:247。
+ * 现成 fixture 参考：src/main/automation/jobOps.selfcheck.mjs。
  *
  * 覆盖（spec §4 的门 + 本 lane 补的）：
  *   ⓪ 路径约定 = <dataRoot>/pluginJobs.json；缺文件 ⇒ []（插件没装也不报错）；坏

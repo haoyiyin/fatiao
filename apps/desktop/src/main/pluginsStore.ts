@@ -14,7 +14,7 @@ import {
   renameSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
-import { DEFAULT_BOT_ID, assertSafeBotId, isHostIntegratedPlugin } from './bots/types'
+import { DEFAULT_BOT_ID, assertSafeBotId } from './bots/types'
 import {
   readUserPluginRow,
   parsePluginManifest,
@@ -33,7 +33,6 @@ import { emitHostLifecycle } from './plugins/hostBridge'
 import { bundledCatalog } from './marketplace/catalog'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
 import { closePackWindows } from './pluginHost/packWindows'
-import { buildStandardProviderClientJs } from './pluginHost/standardProviderTemplate'
 
 // ── Types ──
 
@@ -1343,7 +1342,10 @@ const warnedEmptyPackDirs = new Set<string>()
 function isEmptyPackHusk(pluginDir: string): boolean {
   if (existsSync(join(pluginDir, 'plugin.json'))) return false
   try {
-    return readdirSync(pluginDir).filter((n) => !n.startsWith('.')).length === 0
+    const entries = readdirSync(pluginDir).filter((n) => !n.startsWith('.'))
+    // A retired pack whose live host store is `<slug>/data` (memory) keeps that
+    // directory in place after retirement; with no plugin.json it is not a pack.
+    return entries.length === 0 || entries.every((n) => n === 'data')
   } catch {
     return false
   }
@@ -1638,9 +1640,15 @@ export function setPluginConfig(
  * Non-fatal: each step is logged and swallowed so the caller still completes.
  */
 async function drainRunningSubagents(dataRoot: string, reason: string): Promise<void> {
-  // In-process managers are pack-owned (subagent pack registers the
-  // `cancelAndDrain` service); the host reaches them through the generic
-  // cross-pack seam. Fail-soft when the pack is already gone.
+  // Host-owned subagents (#117): cancel directly through the in-process seat
+  // registry, without any pack service indirection.
+  try {
+    const { cancelDirectSubagents } = await import('./agent/piSession')
+    await cancelDirectSubagents(undefined, reason)
+  } catch (e) {
+    console.warn(`[plugins] cancelDirectSubagents failed (${reason})`, e)
+  }
+  // Any third-party pack still offering the generic cross-pack service seam.
   await cancelAndDrainAll(reason)
   try {
     const { cancelSubagentsInAllWorkers } = await import('./agent/sandbox/workerHost')
@@ -2003,9 +2011,6 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
   const out: EnabledPluginUi[] = []
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
-    // #266 — Memory/Automation are host capabilities (Bot Config tabs). Their
-    // client.js is still on disk for pack selfchecks, but must never load.
-    if (isHostIntegratedPlugin(ent.name)) continue
     if (disabled.has(ent.name)) continue
     let pluginDir: string
     try {
@@ -2024,8 +2029,6 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
     let clientJs: string | null = null
     if (existsSync(clientPath)) {
       clientJs = readFileSync(clientPath, 'utf-8')
-    } else if (manifest.bricks?.includes('provider')) {
-      clientJs = buildStandardProviderClientJs(pluginDir, ent.name)
     }
     if (!clientJs || !clientJs.trim()) continue
     const name = manifest.name

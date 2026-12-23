@@ -28,6 +28,7 @@ import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
+import { createCompletionChimeListener } from '../chat/completionChime'
 
 const ActivityPage = lazy(() => import('../activity/ActivityPage'))
 const MarketplacePage = lazy(() => import('../marketplace/MarketplacePage'))
@@ -71,6 +72,17 @@ export default function AppShell(): JSX.Element {
   })
   /** Mirror mode: send-now (↑) is always available while the queue has entries — unless the
    *  rows are only the post-Stop pin, which main will drain on the next send (F2). */
+  const completionChimeRef = useRef(settings.completionChime !== false)
+  completionChimeRef.current = settings.completionChime !== false
+  useEffect(() => {
+    const listener = createCompletionChimeListener({
+      isEnabled: () => completionChimeRef.current,
+    })
+    const off = window.api.onAgentLog((payload) => listener(payload))
+    return () => {
+      off?.()
+    }
+  }, [])
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
   // ── #252 multi-bot state ──────────────────────────────────────────────────
@@ -158,7 +170,6 @@ export default function AppShell(): JSX.Element {
   const outputVisible = isOpened && (hasActiveTask || !!activeArtifactTabId)
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
-  const automationTaken = useSlotHasOccupant('shell.main.automation')
   const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
   const pluginPageTaken = useSlotHasOccupant('shell.main.plugin')
   // `shell.main.plugin` is a LIST seat: every pack that ships a full page has its
@@ -681,12 +692,6 @@ export default function AppShell(): JSX.Element {
               dispatch({ type: 'session/setActiveBot', botId })
             }}
           />
-        ) : mainView === 'automation' ? (
-          automationTaken ? (
-            <HostSlotOutlet name="shell.main.automation" />
-          ) : (
-            <Empty description={t(settings.locale, 'shell.automationDisabled')} style={{ marginTop: 64 }} />
-          )
         ) : mainView === 'plugin' ? (
           pluginPageTaken ? (
             // One page at a time: the pack's nav item selects its own page via

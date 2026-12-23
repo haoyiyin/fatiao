@@ -17,7 +17,7 @@
 //   * per-pack try/catch, fail-closed: a broken pack's tools are absent, every
 //     other pack is unaffected
 //
-// The call-time ports (hostCall / askRaise / createChildSession / emitEvent /
+// The call-time ports (hostCall / createChildSession / emitEvent /
 // cwd) are resolved through a mutable deps holder so a resident session's later
 // runs use the CURRENT run's wiring instead of the first run's closures.
 
@@ -68,7 +68,6 @@ export type WorkerAgentBridge = {
   registerService(name: string, fn: WorkerAgentServiceHandler): void
   host: { call(name: string, args: unknown): Promise<any> }
   emitAgentEvent(event: AgentEvent): void
-  askRaise(payload: unknown): Promise<unknown>
   createChildSession(opts: unknown): Promise<unknown>
   onBeforeAgentStart(fn: WorkerAgentBeforeStartHook): void
   onAgentSettled(fn: WorkerAgentSettledHook): void
@@ -85,7 +84,7 @@ export type WorkerAgentBridge = {
 }
 
 /**
- * What the agentWorker supplies. `require`/`hostCall`/`askRaise` take an
+ * What the agentWorker supplies. `require`/`hostCall` take an
  * explicit slug (the loader binds it); `createChildSession`/`emitEvent`/`log`
  * are the worker's own run-scoped wiring. The whole holder is replaced per run so
  * backend calls always observe the CURRENT run's ports.
@@ -95,7 +94,6 @@ export type WorkerAgentBackendDeps = {
   cwd: string
   require: (id: string, slug: string) => Promise<any>
   hostCall: (name: string, args: unknown, slug: string) => Promise<unknown>
-  askRaise?: (payload: unknown, slug: string) => Promise<unknown>
   createChildSession?: (opts: unknown) => Promise<unknown>
   emitEvent?: (event: unknown) => void
   log?: (message: string, ...args: unknown[]) => void
@@ -233,15 +231,6 @@ function buildBridge(
 
     emitAgentEvent(event) {
       if (deps) deps.emitEvent?.(event)
-    },
-
-    // HITL awaits a HUMAN — the worker hostCall opts into the 600 s ask budget
-    // (see workerPackPi.HOST_CALL_ASK_TIMEOUT_MS). Rejections propagate to the
-    // pack; a missing run context is the host's problem, never a hang here.
-    askRaise(payload) {
-      const d = currentDeps()
-      if (d.askRaise) return d.askRaise(payload, slug)
-      return d.hostCall('askRaise', payload, slug)
     },
 
     createChildSession(opts) {

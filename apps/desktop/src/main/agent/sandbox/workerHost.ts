@@ -18,6 +18,7 @@ import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndp
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piToolNames'
 import { isPluginInstanceTool } from '../bridgePolicy'
+import { isApiKeyProviderId, resolveApiKeyProviderSecret } from '../apiKeyProviders/index'
 import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
 import { runRegistry } from '../runRegistry'
@@ -37,7 +38,6 @@ import { resolveBotId } from '../../session/paths'
 import { resolveBotBashCredentials } from '../../bots/credentials/store'
 import { DEFAULT_BOT_ID } from '../../bots/types'
 import { getMainSettings } from '../../settings/store'
-import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { ensureTranscriptDir } from '../piSessionStore'
 import {
@@ -48,8 +48,9 @@ import {
 import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
-import { runWithAskUserContext } from '../askUserUi'
+import { raiseAskUser, runWithAskUserContext } from '../askUserUi'
 import { HOST_CALL_ASK_TIMEOUT_MS } from './workerPackPi'
+import { readSubagentConfig } from '../subagent/presets'
 
 /**
  * PORT B: writes a generic frame back to the worker (no backpressure retry —
@@ -435,18 +436,9 @@ export async function computeWorkerIdentity(
       // skills store unavailable — treat as no enabled skills
     }
   }
-  let agentMemory = true
-  let agentSelfImprove = true
-  try {
-    agentMemory = capabilityEnabled(dr, 'memory')
-    // FIX 14: the capability gate is the ONLY SoR (the same one piSession.ts
-    // uses for the inproc seat). getMainSettings().agentSelfImprove is a
-    // leftover from when the host owned the feature, and reading it here made
-    // the sandbox seat diverge from the inproc seat.
-    agentSelfImprove = capabilityEnabled(dr, 'selfImprove')
-  } catch {
-    // settings not initialized — defaults
-  }
+  // Host memory is always-on (the legacy memory pack is retired); keep the
+  // field in the pool identity so older identities cannot collide.
+  const agentMemory = true
   // #316: a pooled worker's AgentSession closes over the `_modelRuntime` it was
   // created with. Signing in/out of an OAuth provider rotates the host runtime
   // and the gateway bearer token (oauth/ipc.ts invalidates BEFORE broadcasting),
@@ -460,7 +452,6 @@ export async function computeWorkerIdentity(
     kbs: opts.kbs ?? [],
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
-    agentSelfImprove,
     botId: opts.botId ?? DEFAULT_BOT_ID,
     authGeneration,
     agentTools: collectAgentSeatTools(dr).map((tool) => {
@@ -974,12 +965,9 @@ function makeEntry(
       // / unknown name or a throwing service becomes { ok:false, error } — it
       // must never crash the run (fail-closed, never throw).
       //
-      // FIX 3: `askRaise` resolves its session from the ask-user run context
-      // (AsyncLocalStorage, single-context fallback). A worker frame carries no
-      // session identity of its own, so bind the frame's host run — the pool
-      // entry owns sessionId/runId and a pack can never supply it. Without this
-      // wrap two live runs leave contexts.size > 1 and the fallback returns
-      // undefined → askRaise rejects "no active ask-user session context".
+      // FIX 3: host services that resolve a session from the ask-user run
+      // context need the frame bound to this pool entry's session (a worker
+      // frame carries no session identity of its own).
       void (async () => {
         try {
           const value = await runWithAskUserContext(c.sessionId, () =>
@@ -999,6 +987,32 @@ function makeEntry(
             type: 'host_call_result',
             requestId: msg.requestId,
             slug: msg.slug,
+            ok: false,
+            error,
+          })
+        }
+      })()
+      return
+    }
+
+    if (msg.type === 'ask_user_raise') {
+      // #117: native ask_question in the worker asks the human through the
+      // host's shared askUserUi registry; reply with the internal HITL frame.
+      void (async () => {
+        try {
+          const { answer } = await raiseAskUser(msg.payload, c.sessionId)
+          writeWorkerFrame(entry, {
+            type: 'ask_user_raise_result',
+            requestId: msg.requestId,
+            ok: true,
+            answer,
+          })
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err)
+          appendDiag(c.dr, { phase: 'sandbox.ask_user_raise_failed', sessionId: c.sessionId, error })
+          writeWorkerFrame(entry, {
+            type: 'ask_user_raise_result',
+            requestId: msg.requestId,
             ok: false,
             error,
           })
@@ -1155,7 +1169,8 @@ function makeEntry(
       (msg as { type: string }).type !== 'userMessage' &&
       (msg as { type: string }).type !== 'subagents_cancelled' &&
       (msg as { type: string }).type !== 'host_call' &&
-      (msg as { type: string }).type !== 'resolve_bash_credentials'
+      (msg as { type: string }).type !== 'resolve_bash_credentials' &&
+      (msg as { type: string }).type !== 'ask_user_raise'
     ) {
       const unknownType = (msg as { type: string }).type
       appendDiag(c.dr, { phase: 'sandbox.unknownFrame', type: unknownType })
@@ -1304,12 +1319,11 @@ function runOnEntry(
       // Nothing is sent when the key cannot be resolved — the worker then fails
       // with its existing `No credentials` copy instead of a start-payload error.
       ...(() => {
-        const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
+        const credential = workerCredentialFor(llm.provider, (id) => (isApiKeyProviderId(id) ? resolveApiKeyProviderSecret(dr, id) : getCredentialStore(dr).resolveApiKey(id)))
         return credential ? { credential } : {}
       })(),
       ...(args.oauthBridge ? { oauthBridge: args.oauthBridge } : {}),
-      agentMemory: capabilityEnabled(dr, 'memory'),
-      agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
+      agentMemory: true,
       transcriptDir,
       roots: [
         ...resolveSessionSandboxRoots(sessionId, dr),
@@ -1325,7 +1339,7 @@ function runOnEntry(
         join(dr, 'agent'),
         join(dr, 'agent', 'skills'),
         join(dr, 'agent', 'skills', 'custom'),
-        // Pack-owned runtime stores (memory, evolution, ...): agent/plugins/<slug>/data.
+        // Pack-owned runtime stores: agent/plugins/<slug>/data.
         join(dr, 'agent', 'plugins'),
       ],
       sandboxHardening: getMainSettings().sandboxHardening !== false,
@@ -1337,6 +1351,9 @@ function runOnEntry(
       ...(skillPaths !== undefined ? { skillPaths } : {}),
       // #286 — owner bot this run belongs to (drives memory/skills/model resolution).
       ...(opts.botId ? { botId: opts.botId } : {}),
+      // #117 — per-bot subagent config (presets + concurrency cap) for the
+      // worker's host-owned subagent tools.
+      subagentConfig: readSubagentConfig(dr, opts.botId ?? DEFAULT_BOT_ID),
       // #183: only a hidden run adds the field — every other payload stays
       // byte-identical to the pre-#183 frame.
       ...(opts.hiddenUserTurn === true ? { hiddenUserTurn: true } : {}),
@@ -1950,7 +1967,6 @@ async function spawnFreshWorker(args: {
     // whisper/OCR models), so label just the data dirs instead of recursing into all.
     const packDataDirs = [
       join(agentDirPath, 'plugins', 'memory', 'data'),
-      join(agentDirPath, 'plugins', 'evolution', 'data'),
     ]
     const globalStampDirs = [
       agentDirPath,

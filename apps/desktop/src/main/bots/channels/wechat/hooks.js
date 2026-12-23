@@ -56,7 +56,7 @@ const REASON_MAX = 200 // truncate failure/denial reasons
 const TYPING_TICKET_TTL_MS = 8 * 60 * 1000
 
 // Long tools worth a "started" line.
-const LONG_TOOL_RES = [/^bash$/, /^artifact\.import$/, /^web\./, /^browser\./, /^file\./, /^plugin\.subagent\./]
+const LONG_TOOL_RES = [/^bash$/, /^artifact\.import$/, /^web\./, /^browser\./, /^file\./, /^(?:plugin\.)?subagent[._]/]
 
 // Denial-looking error text.
 const DENY_HINTS = ['阻止', '拒绝', 'denied', 'blocked', 'not allowed', 'E_ACCESS']

@@ -75,8 +75,8 @@ check('seats.md kinds match pluginSeats.ts',
   PLUGIN_SEATS.every((s) => documentedSeats.find((d) => d.name === s.name)?.kind === s.kind))
 check('seats.md has no seat the host does not declare',
   documentedSeats.every((d) => PLUGIN_SEATS.some((s) => s.name === d.name)))
-const staleSeatCount = /23 seats/.test(seatsMd) && PLUGIN_SEATS.length === 23
-check('seats.md count sentence matches (23 seats)', staleSeatCount)
+const staleSeatCount = /21 seats/.test(seatsMd) && PLUGIN_SEATS.length === 21
+check('seats.md count sentence matches (21 seats)', staleSeatCount)
 
 // ── capabilities: capabilities.md table ↔ schema keys ───────────────────────
 
@@ -150,7 +150,7 @@ const capsDoc = readFileSync(join(SKILL, 'references', 'capabilities.md'), 'utf8
 const BRIDGE_MEMBERS = [
   'require', 'host.call', 'registerTool', 'registerService', 'registerIpcChannel',
   'registerRetrieval', 'onLifecycle', 'onBeforeAgentStart', 'onAgentSettled',
-  'emitAgentEvent', 'askRaise', 'createChildSession',
+  'emitAgentEvent', 'createChildSession',
 ]
 check(
   `backend-ports.md documents every bridge member (${BRIDGE_MEMBERS.length})`,
@@ -245,7 +245,7 @@ check(
 }
 check(
   'backend-ports.md documents capability owner resolution',
-  portsDoc.includes('Capability owner resolution') && portsDoc.includes('selfImprove') && portsDoc.includes('slug order'),
+  portsDoc.includes('Capability owner resolution') && portsDoc.includes('knowledge') && portsDoc.includes('slug order'),
 )
 check(
   'backend-ports.md documents the single connection owner rule',

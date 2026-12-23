@@ -85,7 +85,6 @@ export type HostBridge = {
   // running host loop to the pack: all resolve the CURRENT run, so a call with
   // no active run is a no-op (emit) or a clear throw (ask/child).
   emitAgentEvent(event: AgentEvent): void
-  askRaise(payload: unknown): Promise<unknown>
   createChildSession(opts: unknown): Promise<unknown>
   onBeforeAgentStart(fn: PackBeforeAgentStartHook): void
   onAgentSettled(fn: PackAgentSettledHook): void
@@ -255,23 +254,12 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //   ensureSessionDir  — materialize the session dir an extension writes into
 //   setPluginConfig   — persist pack config from an extension (slug-bound)
 //   getPluginConfig   — read the pack's own config from an extension (slug-bound)
-//   askRaise          — HITL prompt from an extension: the host raises through
-//                       the SAME askUserUi pending registry the ask_user_question
-//                       tool uses (no second HITL path) and returns the answer.
-//                       Needed only by the sandbox worker seat; the in-process
-//                       seat calls raiseAskUser directly. Slug-bound like the
-//                       config services; a missing run context rejects clearly.
-//   memoryOps         — cross-pack store seam (evolution → whatever pack owns
-//                       the memory store); the host only routes by service name.
-//   refineOnce        — cross-pack auto-refine seam (memory pack's N-turn review
-//                       → evolution pack's reviewAutoRefine gate + one refine
-//                       pass); host routes by service name and supplies the
-//                       LLM completion (packs have no LLM port).
-//   completeOnce      — the pack LLM port itself: builds the same one-shot
-//                       completion bridge as refineOnce (current model from
-//                       settings, same auth resolution) and answers with plain
-//                       text. Used by the memory pack's learn loop, which must
-//                       not touch ctx.modelRegistry (the pinned pi's
+//   memoryOps         — cross-pack store seam; the host routes to its own
+//                       memory store executor.
+//   completeOnce      — the pack LLM port: one-shot completion bridge (current
+//                       model from settings, same auth resolution) answering
+//                       with plain text. Used by the memory learn loop, which
+//                       must not touch ctx.modelRegistry (the pinned pi's
 //                       ModelRegistry has no `complete`).
 //   modelStoreChanged — cache-refresh + renderer-notify seam for the models
 //                       pack: it owns settings.json/auth.json/models.json, the
@@ -299,12 +287,6 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //                       the OS-encrypted credential store (slug-bound; a pack can
 //                       never read a key back out).
 //   providerKeyStatus — "does my provider have a key?" boolean only (slug-bound).
-//   providerOAuthLogin  — run the BUILTIN OAuth flow for the caller's provider:
-//                       `plugin_<slug>` for a normal pack, or a builtin id when an
-//                       enabled pack adopts it (provider.json.providerId).
-//                       Cancellable from the card via providerOAuthCancel.
-//   providerOAuthLogout — drop that credential + refresh every model list.
-//   providerOAuthCancel — abort the in-flight login (for the card's Cancel button).
 // The list stays minimal, but it is not closed: a shipped pack with a concrete
 // need (setSessionTitle, for the agent-bot channel titles) adds a reviewed
 // entry rather than hiding the write inside the pack.
@@ -316,22 +298,17 @@ type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<u
 // #166: saveProviderKey / providerKeyStatus — the models pack no longer writes
 // agent/auth.json plaintext; the host owns the OS-level sealed store. Two names
 // (not three) keeps the surface minimal: removal rides on clear:true.
-// provider-plugin-split: providerOAuthLogin / providerOAuthLogout /
-// providerOAuthCancel — a provider pack's card drives the BUILTIN OAuth flow
-// (`rt.login`/`rt.logout`) through the host; the interaction reuses the existing
-// modelAuth:event / modelAuth:prompt window channels. The pack never sees a token.
-// saveProviderKey / providerKeyStatus / providerOAuth* are SLUG-BOUND: a pack may
-// only touch `plugin_<its own slug>` (and a builtin id only when an enabled pack
-// adopts it via provider.json.providerId).
+// saveProviderKey / providerKeyStatus are SLUG-BOUND: a pack may only touch
+// `plugin_<its own slug>`.
 // The allowlist stays ONE LINE per name on purpose: packPiExtensions.selfcheck's
 // S14 assertions match `HOST_SERVICE_ALLOWLIST[^\n]*'<name>'`.
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus', 'providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'memoryOps', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──
 //
-// `completeOnce` / `refineOnce` are the only SINGLE-SHOT LLM services, so they
-// are the only ones guarded here. `agentRun` and `invokePluginTool` also spend
+// `completeOnce` is the only SINGLE-SHOT LLM service, so it is the one guarded
+// here. `agentRun` and `invokePluginTool` also spend
 // model time, but they are deliberately NOT capped: the automation scheduler
 // legitimately fires several agent jobs at once, and a per-pack in-flight cap
 // would turn scheduled work into "busy" errors. Enabled packs already run
@@ -363,7 +340,7 @@ export const MAX_LLM_HOST_INFLIGHT_PER_PACK = 4
  * itself has no cancellation path, so it may still finish in the background.
  */
 export const LLM_HOST_CALL_TIMEOUT_MS = 600_000
-const LLM_HOST_SERVICES: ReadonlySet<string> = new Set(['completeOnce', 'refineOnce'])
+const LLM_HOST_SERVICES: ReadonlySet<string> = new Set(['completeOnce'])
 const llmHostInflight = new Map<string, number>()
 
 /** Test seam: shrink the LLM host deadline so a selfcheck can observe it. */
@@ -577,16 +554,6 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
       ctx.emit(event)
     },
 
-    async askRaise(payload) {
-      // HITL through the SAME askUserUi pending registry every ask surface uses
-      // (no second path). A missing run context rejects with the same family of
-      // message raiseAskUser already produces — never a hang.
-      const ctx = getAgentToolRunContext()
-      const sessionId = ctx?.sessionId ?? getCurrentAgentSessionId() ?? undefined
-      const { raiseAskUser } = await import('../agent/askUserUi')
-      const { answer } = await raiseAskUser(payload, sessionId)
-      return answer
-    },
 
     createChildSession(opts) {
       const ctx = getAgentToolRunContext()

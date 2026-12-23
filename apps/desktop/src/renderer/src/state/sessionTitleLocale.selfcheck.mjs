@@ -10,8 +10,8 @@
  *   On a ja / ko / ru / ar / vi / es / zh-hant UI every unsent `+` row still read
  *   the English `New chat`. `makeSession()` (state/SessionContext.tsx) baked
  *   `t(loadSettings().locale, 'nav.newSession')` on the FIRST render — before the
- *   plugin locale packs' `hostLocales` overlays are registered — so the zh/en base
- *   value was frozen into the row and the overlay could never win.
+ *   plugin locale overlays / built-in locale dictionaries were registered — so the
+ *   zh/en base value was frozen into the row and the locale value could never win.
  *
  * WHAT THIS GATE LOCKS
  *   1. `makeSession()` (sliced VERBATIM out of the shipped SessionContext.tsx and
@@ -19,10 +19,12 @@
  *      is baked, and the retired `task.defaultTitle` wording ("新建任务"/"New Task")
  *      is nowhere near it.
  *   2. `resolveSessionTitle()` (sliced verbatim out of layout/LeftSidebar.tsx) is
- *      driven against the REAL `t()` and the REAL, ON-DISK
- *      apps/desktop/resources/plugins/locale-XX/hostLocales.json files: for each pack
- *      the render-time resolver must return that pack's own `nav.newSession`
- *      value. The pack list comes from readdir, NOT a hardcoded 7-name array.
+ *      driven against the REAL `t()` and the REAL, ON-DISK built-in
+ *      apps/desktop/src/renderer/src/i18n/locales/<code>.json files: for each built-in
+ *      locale the render-time resolver must return that dictionary's own
+ *      `nav.newSession` value without any overlay registration. The list comes from
+ *      readdir, NOT a hardcoded 7-name array; runtime overlays still override and
+ *      resetLocaleOverlays() restores the built-ins.
  *   3. A real (persisted / renamed / first-message) title always wins verbatim —
  *      the fix must not relabel history rows.
  *   4. Source wiring: LeftSidebar projects the row list through
@@ -44,12 +46,12 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DESKTOP = join(HERE, '..', '..', '..', '..') // state → src → renderer → src → desktop
-const PLUGINS = join(DESKTOP, 'resources', 'plugins')
+const LOCALES = join(DESKTOP, 'src', 'renderer', 'src', 'i18n', 'locales')
 
 const ctxSrc = readFileSync(join(HERE, 'SessionContext.tsx'), 'utf8').replace(/\r\n/g, '\n')
 const sidebarSrc = readFileSync(join(HERE, '..', 'layout', 'LeftSidebar.tsx'), 'utf8').replace(/\r\n/g, '\n')
 
-const { t, registerLocaleStrings, resetLocaleOverlays, MESSAGE_KEYS } = await import(
+const { t, registerLocaleStrings, resetLocaleOverlays, listLocales, MESSAGE_KEYS } = await import(
   '../i18n/i18n.ts'
 )
 
@@ -167,57 +169,62 @@ check('resolveSessionTitle: null / undefined / non-string degrade to the pending
   assert.equal(resolveSessionTitle(/** @type {any} */ (42), 'en'), 'New chat')
 })
 
-// ── 3. the REAL locale packs, read off disk (no second copy of the list) ─────
-const packDirs = readdirSync(PLUGINS)
-  .filter((d) => d.startsWith('locale-') && existsSync(join(PLUGINS, d, 'hostLocales.json')))
+// ── 3. the REAL built-in locale dictionaries, read off disk (no second copy) ──
+const BUILTIN_NINE = ['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+const localeFiles = readdirSync(LOCALES)
+  .filter((d) => d.endsWith('.json') && existsSync(join(LOCALES, d)))
   .sort()
 
-check('at least the 7 shipped locale packs are on disk (readdir, not a hardcoded list)', () => {
-  assert.ok(packDirs.length >= 7, `found ${packDirs.length}: ${packDirs.join(',')}`)
+check('at least the 7 non-zh/en built-in locale dictionaries are on disk (readdir, not a hardcoded list)', () => {
+  assert.ok(localeFiles.length >= 7, `found ${localeFiles.length}: ${localeFiles.join(',')}`)
+})
+check('listLocales exposes all 9 built-in locales before any overlay registration', () => {
+  resetLocaleOverlays()
+  assert.deepEqual(listLocales(), BUILTIN_NINE)
 })
 
-// Every pack is loaded through the LIVE overlay path (registerLocaleStrings), the
-// same call pluginUiLoader makes at runtime — so this asserts the real lookup
-// chain (overlay first, then base dict), not a paraphrase of it.
 const packValues = []
-for (const dir of packDirs) {
-  const code = dir.slice('locale-'.length)
-  const json = JSON.parse(readFileSync(join(PLUGINS, dir, 'hostLocales.json'), 'utf8'))
-  const body = json[code] ?? Object.values(json)[0] ?? {}
-  packValues.push({ code, dir, value: body['nav.newSession'] })
+for (const file of localeFiles) {
+  const code = file.replace(/\.json$/, '')
+  const body = JSON.parse(readFileSync(join(LOCALES, file), 'utf8'))
+  packValues.push({ code, file, value: body['nav.newSession'] })
 }
 resetLocaleOverlays()
-for (const { code, value } of packValues) {
-  if (typeof value === 'string' && value.length > 0) registerLocaleStrings(code, { 'nav.newSession': value })
-}
 
-for (const { code, dir, value } of packValues) {
-  check(`${dir}: the pack really ships nav.newSession (plan premise)`, () => {
-    assert.equal(typeof value, 'string', `${dir}/hostLocales.json has no ${code}.nav.newSession`)
+for (const { code, file, value } of packValues) {
+  check(`${file}: the built-in locale really ships nav.newSession (plan premise)`, () => {
+    assert.equal(typeof value, 'string', `built-in ${file} has no ${code}.nav.newSession`)
     assert.ok(value.length > 0, 'value must not be empty')
   })
-  check(`${code}: render-time resolver returns that pack's OWN value, not "New chat"`, () => {
+  check(`${code}: render-time resolver returns that built-in dictionary's OWN value, not "New chat"`, () => {
     const resolved = resolveSessionTitle('', code)
     assert.equal(resolved, value, `${code} resolved to ${JSON.stringify(resolved)}, expected ${JSON.stringify(value)}`)
-    assert.notEqual(resolved, 'New chat', 'the English fallback leaked through the overlay')
+    if (code !== 'en') assert.notEqual(resolved, 'New chat', 'the English fallback leaked through the built-in dictionary')
   })
-  check(`${code}: the key is whitelisted (MESSAGE_KEYS) so registration is not dropped`, () => {
+  check(`${code}: the key is whitelisted (MESSAGE_KEYS) and t() resolves directly without overlays`, () => {
     assert.equal(MESSAGE_KEYS.has('nav.newSession'), true)
-    assert.equal(t(code, 'nav.newSession'), value, 't() must read the registered overlay')
+    assert.equal(t(code, 'nav.newSession'), value, 't() must read the built-in dictionary without registration')
   })
 }
 
 check('the ja value is exactly the 新規チャット the plan measured', () => {
   const ja = packValues.find((p) => p.code === 'ja')
-  assert.ok(ja, 'locale-ja must exist')
+  assert.ok(ja, 'built-in ja dictionary must exist')
   assert.equal(ja.value, '新規チャット')
   assert.equal(resolveSessionTitle('', 'ja'), '新規チャット')
 })
 
-check('with NO overlays registered (the old bootstrap state) the resolver is English — '
-  + 'which is exactly why it must not run at create time', () => {
+check('runtime overlays still override built-in keys and resetLocaleOverlays restores the 9 built-ins', () => {
   resetLocaleOverlays()
-  assert.equal(resolveSessionTitle('', 'ja'), 'New chat')
+  registerLocaleStrings('fr', { 'nav.newSession': 'Nouvelle discussion' })
+  assert.ok(listLocales().includes('fr'), 'third-party overlay locale registered')
+  assert.equal(resolveSessionTitle('', 'fr'), 'Nouvelle discussion')
+  registerLocaleStrings('ja', { 'nav.newSession': 'オーバーレイ' })
+  assert.equal(resolveSessionTitle('', 'ja'), 'オーバーレイ', 'runtime overlay overrides built-in ja key')
+  resetLocaleOverlays()
+  assert.deepEqual(listLocales(), BUILTIN_NINE)
+  assert.equal(resolveSessionTitle('', 'ja'), '新規チャット', 'reset restores the built-in ja value')
+  assert.equal(resolveSessionTitle('', 'fr'), 'New chat', 'removed third-party overlay falls back to en')
 })
 
 // ── 4. source wiring ────────────────────────────────────────────────────────

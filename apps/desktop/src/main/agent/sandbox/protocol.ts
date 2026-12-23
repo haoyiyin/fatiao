@@ -52,8 +52,7 @@ export type HostToWorker =
       credential?: { providerId: string; type: 'api_key'; key: string }
       /** OAuth bridge for signed-in providers (main→worker pass-through). */
       oauthBridge?: WorkerOAuthBridge
-      agentMemory: boolean
-      agentSelfImprove: boolean
+      agentMemory?: boolean
       /**
        * #183: this run's trigger turn is hidden — the worker must report the pi
        * session ENTRY id of the run's first user message (`hiddenTurn` frame) so
@@ -81,6 +80,17 @@ export type HostToWorker =
       skillPaths?: string[]
       /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
       botId?: string
+      /** Resolved per-bot subagent config for the host-owned subagent tools (#117). */
+      subagentConfig?: {
+        maxConcurrent: number
+        presets: Array<{
+          name: string
+          prompt: string
+          description?: string
+          maxTurns?: number
+          timeoutMs?: number
+        }>
+      }
       /** Fingerprint of toolParameters for session reuse freshness (slice-2). */
       toolParametersHash?: string
     }
@@ -108,6 +118,8 @@ export type HostToWorker =
       secrets?: string[]
       error?: string
     }
+  // #117: host-side reply to the worker's ask_user_raise HITL frame.
+  | { type: 'ask_user_raise_result'; requestId: string; ok: boolean; answer?: unknown; error?: string }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
@@ -140,6 +152,8 @@ export type WorkerToHost =
   // allowlist); the reply is host_call_result above. Fail-closed host side.
   | { type: 'host_call'; requestId: string; slug: string; name: string; args?: unknown }
   | { type: 'resolve_bash_credentials'; requestId: string; credentialIds: string[] }
+  // #117: native worker-side ask_question raises HITL through the host.
+  | { type: 'ask_user_raise'; requestId: string; payload: unknown }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

@@ -70,8 +70,8 @@ check('plugins.mcp.* copy is gone from i18n.ts (no key, no zh/en value)', () => 
 })
 
 for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-  check(`locale-${code}/hostLocales.json carries no plugins.mcp.* key`, () => {
-    const src = readFileSync(join(appRoot, 'resources/plugins/locale-' + code + '/hostLocales.json'), 'utf8')
+  check(`built-in ${code}.json carries no plugins.mcp.* key`, () => {
+    const src = readFileSync(join(renderer, 'i18n/locales/' + code + '.json'), 'utf8')
     assert.equal((src.match(/plugins\.mcp/g) || []).length, 0, `${code} still carries plugins.mcp`)
   })
 }

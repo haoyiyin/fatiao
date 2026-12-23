@@ -621,8 +621,16 @@ function ok(v, msg) { assert.ok(v, msg) }
     'agentIpc must not keep a private copy of the sentinel literal — shared owns it',
   )
   ok(
-    /const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG/.test(agentIpcSrc),
-    'the live hold must be SCOPED to the proactive caller (dropping every assistant row would eat real answers)',
+    /const holdSilentReply = allowSilentReply === true \|\| callerSlug === REACTION_CALLER_SLUG/.test(agentIpcSrc),
+    'the live hold is scoped via the generic allowSilentReply flag (or the reaction caller), never to every assistant row',
+  )
+  ok(
+    !/PROACTIVE_CALLER_SLUG/.test(agentIpcSrc),
+    'the live hold no longer keys on the removed PROACTIVE_CALLER_SLUG constant',
+  )
+  ok(
+    !/const holdSilentReply = true/.test(agentIpcSrc),
+    'the live hold is never unconditionally true for ordinary runs',
   )
   ok(
     /if \(heldReplyIsSilent\(events\)\) return/.test(agentIpcSrc),

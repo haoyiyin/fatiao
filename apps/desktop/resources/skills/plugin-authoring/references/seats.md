@@ -1,6 +1,6 @@
 # Seats — where a plugin may draw UI
 
-23 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
+21 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
 `SlotHost.tsx`. Registering an undeclared name throws (`validateClientJs` fails the dry-run), and
 `plugin.list` returns the live list with `where` labels for humans.
 
@@ -29,8 +29,6 @@ ctx.slots.register({ name: 'conversation.input.dock', id: 'my-row', order: 30, r
 | `conversation.composer.dock` | list | below the composer | same as `conversation.input.dock` |
 | `shell.nav.item` | list | left-nav item | `{ onMainViewChange, mainView, collapsed, preventSidebarFocus }` |
 | `shell.main.knowledge` | single | knowledge page | *(none)* — taken by the knowledge pack |
-| `shell.main.automation` | single | automation page | *(none)* — taken by the automation pack |
-| `shell.main.evolution` | single | evolution page (inside Settings) | *(none)* |
 | `shell.main.plugin` | list | **generic plugin page** — one per plugin (see below) | *(none)*; filtered by `id` (= slug) |
 | `shell.output` | single | right workspace page | *(none)* — declared, **not wired** by the host today |
 | `shell.output.header` | list | workspace header | *(none)* — not wired |
@@ -56,7 +54,7 @@ occupant needs the live session, publish it from a seat that does receive it (`c
 is mounted on both the chat page and the new-task page) through a module-level store plus a
 `CustomEvent`, and have the header subscribe. Do not read React context that is not handed to you.
 
-## Standalone pages (the automation pattern)
+## Standalone pages
 
 `shell.main.plugin` is the generic full page: register an occupant there, then
 
@@ -81,11 +79,10 @@ the host's generic screen (pin switch + description), and the real UI belongs on
 your nav item** (`fatiao:open-plugin-page` carries `detail.pluginId`; there is no cross-plugin tab
 strip). The nav item also receives `pluginPageId` in its owner props: highlight yourself only when
 `mainView === 'plugin' && pluginPageId === '<slug>'`, or every plugin that has a page lights up at
-once. Never register `shell.main.knowledge` / `shell.main.automation` / `shell.main.evolution` —
-those belong to their packs.
+once. Never register `shell.main.knowledge` — it belongs to the knowledge pack.
 
-`shell.main.plugin` is generic, but `shell.main.knowledge` / `shell.main.automation` /
-`shell.main.evolution` are owned by their packs — never register those.
+`shell.main.plugin` is generic, but `shell.main.knowledge`
+is owned by the knowledge pack — never register it.
 
 ## Pins and gating
 
@@ -101,6 +98,6 @@ those belong to their packs.
 
 1. Run `plugin.list`, look at `seats` (name + where + aliases) and `unopened`.
 2. Match the user's words against `where`/`aliases`; pick the closest **open** seat.
-3. No match → ask once (`plugin_ask_question`) with 2–3 nearest `where` labels plus "no UI for now".
+3. No match → ask once (`ask_question`) with 2–3 nearest `where` labels plus "no UI for now".
    Never invent a seat name, never claim a location the host does not have, never draw a fake floating
    panel (`position: fixed`).

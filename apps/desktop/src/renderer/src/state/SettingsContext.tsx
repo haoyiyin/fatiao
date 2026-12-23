@@ -12,6 +12,7 @@ interface SettingsContextValue {
   setTheme: (theme: ThemeMode) => void
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
+  setCompletionChime: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
   setLastPermissionMode: (mode: SessionPermissionMode) => void
 }
@@ -162,6 +163,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const setCompletionChime = useCallback((on: boolean) => {
+    setSettings((prev) => {
+      const next = { ...prev, completionChime: on }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
   const setLastChatModel = useCallback((model: LastChatModel | null) => {
     setSettings((prev) => {
       const next = { ...prev, lastChatModel: model }
@@ -187,9 +196,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setTheme,
         setLocale,
         setAgentSandbox,
+        setCompletionChime,
         setLastChatModel,
         setLastPermissionMode,
-      }), [settings, effectiveTheme, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setLastChatModel, setLastPermissionMode])}
+      }), [settings, effectiveTheme, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setCompletionChime, setLastChatModel, setLastPermissionMode])}
     >
       {children}
     </SettingsContext.Provider>

@@ -24,6 +24,15 @@ type Pending = {
 
 const pending = new Map<string, Pending>()
 
+// Worker→host HITL ask frames (ask_user_raise) use their own pending table so
+// they never collide with pack host_call requestIds.
+type PendingAsk = {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout> | null
+}
+const pendingAsk = new Map<string, PendingAsk>()
+
 /** Emit a worker→host frame. Installed by agentWorker (owns stdout). */
 let sendFrame: ((msg: unknown) => void) | null = null
 
@@ -31,7 +40,7 @@ let sendFrame: ((msg: unknown) => void) | null = null
 const HOST_CALL_TIMEOUT_MS = 60_000
 
 /**
- * HITL (`askRaise`) awaits a HUMAN, not the host: 60 s is far below the time a
+ * HITL (the ask_question worker→host frame) awaits a HUMAN, not the host: 60 s is far below the time a
  * user takes to answer, and HEAD allowed 600 s for the ask tool. The ask call
  * opts into this budget explicitly (FIX 4) — never raise the generic default.
  */
@@ -39,7 +48,7 @@ export const HOST_CALL_ASK_TIMEOUT_MS = 600_000
 
 /**
  * Long-horizon LLM passes a worker pack can trigger through hostCall
- * (`completeOnce` for the memory learn loop, `refineOnce` for auto-refine).
+ * (`completeOnce` for the memory learn loop).
  * These are not "stuck host" cases — the host is actively running a model — so
  * they share the 600 s ask budget instead of the generic 60 s ceiling (a slow
  * model otherwise made pack-side learning silently degrade).
@@ -54,9 +63,7 @@ export const HOST_CALL_LLM_TIMEOUT_MS = 600_000
  * that `makeWorkerHostCall` actually consults the map.
  */
 export const HOST_CALL_SERVICE_TIMEOUT_MS: Record<string, number> = {
-  askRaise: HOST_CALL_ASK_TIMEOUT_MS,
   completeOnce: HOST_CALL_LLM_TIMEOUT_MS,
-  refineOnce: HOST_CALL_LLM_TIMEOUT_MS,
 }
 
 /** Explicit per-call override > per-service budget > generic default. */
@@ -79,6 +86,11 @@ export function rejectAllWorkerHostCalls(reason: string): void {
     p.reject(new Error(reason))
   }
   pending.clear()
+  for (const [, p] of pendingAsk) {
+    if (p.timer) clearTimeout(p.timer)
+    p.reject(new Error(reason))
+  }
+  pendingAsk.clear()
 }
 
 /**
@@ -148,4 +160,51 @@ export function resolveWorkerHostCall(msg: {
 /** Test/teardown helper: number of in-flight host calls. */
 export function pendingWorkerHostCallCount(): number {
   return pending.size
+}
+
+/**
+ * Sends the internal ask_user_raise HITL frame to the host and waits for the
+ * host's ask_user_raise_result. The host owns the shared askUserUi pending
+ * registry; the worker only forwards the payload and the long human-wait budget.
+ */
+export function askUserRaiseOnHost(
+  payload: unknown,
+  timeoutMs: number = HOST_CALL_ASK_TIMEOUT_MS,
+): Promise<unknown> {
+  if (!sendFrame) return Promise.reject(new Error('[sandbox.worker] ask host bridge unavailable'))
+  const requestId = randomUUID()
+  return new Promise<unknown>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingAsk.delete(requestId)
+      reject(new Error(`[sandbox.worker] ask_user_raise timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    pendingAsk.set(requestId, { resolve, reject, timer })
+    try {
+      sendFrame?.({ type: 'ask_user_raise', requestId, payload })
+    } catch (err) {
+      pendingAsk.delete(requestId)
+      clearTimeout(timer)
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
+  })
+}
+
+export function resolveWorkerAskUserRaise(msg: {
+  requestId: string
+  ok: boolean
+  answer?: unknown
+  error?: string
+}): void {
+  const p = pendingAsk.get(msg.requestId)
+  if (!p) return
+  pendingAsk.delete(msg.requestId)
+  if (p.timer) clearTimeout(p.timer)
+  if (msg.ok) p.resolve(msg.answer)
+  else p.reject(new Error(msg.error || 'ask_user_raise failed'))
+}
+
+/** Test/teardown helper: number of in-flight ask_user_raise frames. */
+export function pendingWorkerAskCount(): number {
+  return pendingAsk.size
 }

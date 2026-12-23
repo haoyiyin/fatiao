@@ -204,8 +204,11 @@ export function cancelAgentRun(
   const aborted = runRegistry.abortRun(sessionId)
   endApprovalRunContext(sessionId)
   endVaultPromptRunContext(sessionId)
-  // Child draining is pack-owned: the run's abort settles the parent pi session,
-  // which fires the subagent pack's `agent_settled` hook (cancelAndDrain).
+  // Host-owned subagents (#117): cancel directly through the in-process seat's
+  // registry (the worker seat cancels its own children on abort).
+  void import('./agent/piSession')
+    .then((m) => m.cancelDirectSubagents(sessionId, 'cancelled'))
+    .catch(() => {})
   return aborted ? { ok: true } : { ok: true, value: { alreadyIdle: true } }
 }
 
@@ -263,14 +266,12 @@ function runNoticeTitle(sessionId: string, fallbackGoal: string): string {
 }
 
 /**
- * #183 — proactive's silence sentinel. The literal lives in ONE place
+ * #183 — silent-reply sentinel. The literal lives in ONE place
  * (`@fatiao/shared` → `SILENT_REPLY_MARKER`) and the predicate in ONE place
  * (`isSilentReplyText`), because TWO paths must agree: the projection drops such a
  * row on reload, and the live event path (below) must drop it before the renderer
- * ever sees it. The proactive pack cannot import shared (plain JS over the
- * bridge), so it hardcodes the same literal and both selfchecks compare them.
+ * ever sees it. Callers opt in through the generic `allowSilentReply` flag.
  */
-const PROACTIVE_CALLER_SLUG = 'proactive'
 /**
  * #8 — the user tapped a reaction on an agent message. The trigger turn is
  * hidden, the run is unattended, and a conversation-closing tapback is allowed
@@ -338,7 +339,7 @@ export function registerAgentIpc(
     const Schema = z.object({
       requestId: z.string().min(1),
       // string | boolean | null (cancel)
-      value: z.union([z.string(), z.boolean(), z.null()]).optional(),
+      value: z.union([z.string(), z.array(z.string()), z.boolean(), z.null()]).optional(),
     })
     const parsed = Schema.safeParse(params)
     if (!parsed.success) {
@@ -418,6 +419,8 @@ export function registerAgentIpc(
     botId?: string,
     /** #284 — structured mentions from composer (@bot routing). */
     mentions?: Array<{ botId: string; name?: string }>,
+    /** Generic opt-in for silent-reply handling (e.g. proactive, reaction). */
+    allowSilentReply?: boolean,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; warnings?: string[] }> {
     // #249 — the run's bot, resolved once here: explicit → session index → id shape
     // → `default`. Everything below (session materialization, beginRun, the cascade)
@@ -643,7 +646,7 @@ export function registerAgentIpc(
      * Scoped to the proactive caller: an ordinary run that ends with no assistant
      * text keeps its behaviour (the notice below still fires).
      */
-    const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG || callerSlug === REACTION_CALLER_SLUG
+    const holdSilentReply = allowSilentReply === true || callerSlug === REACTION_CALLER_SLUG
     const heldReply: AgentEvent[] = []
     // A reaction run may still produce thinking before it decides to stay
     // silent. Hold it next to the text so a `SILENT` answer emits NEITHER.
@@ -778,7 +781,7 @@ export function registerAgentIpc(
                 // legitimately ends with no assistant text still tells the user.
                 // Only on a SUCCESSFUL run: a failed run with no assistant text is
                 // still the user's only signal that the job died.
-                silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
+                silent: ok && allowSilentReply === true && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
               })
               .then((r) => {
                 // QA-1028 #6: surface the notifier's verdict — `delivered:false` /
@@ -804,10 +807,7 @@ export function registerAgentIpc(
           heldReply.push(event)
           return
         }
-        if (
-          (callerSlug === PROACTIVE_CALLER_SLUG && event.kind === 'assistant_thinking') ||
-          (callerSlug === REACTION_CALLER_SLUG && event.kind === 'assistant_thinking')
-        ) {
+        if (holdSilentReply && event.kind === 'assistant_thinking') {
           heldThinking.push(event)
           return
         }
@@ -1068,7 +1068,7 @@ export function registerAgentIpc(
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId, item.mentions)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId, item.mentions, item.allowSilentReply)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -1105,6 +1105,8 @@ export function registerAgentIpc(
     botId?: string,
     /** #284 Lane A — structured mention targets for single-chat A2A routing. */
     mentions?: Array<{ botId: string; name?: string }>,
+    /** Generic opt-in for silent-reply handling. */
+    allowSilentReply?: boolean,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
     // #249 — a bot mid-cascade refuses NEW work before anything is queued or run.
     // `assertBotAcceptingRuns` is the same guard the cascade raises for the whole
@@ -1144,6 +1146,7 @@ export function registerAgentIpc(
           ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
           botId: runBotId,
           ...(mentions !== undefined ? { mentions } : {}),
+          ...(allowSilentReply === true ? { allowSilentReply } : {}),
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -1356,7 +1359,7 @@ export function registerAgentIpc(
         ts: Date.now(),
       })
     } else {
-      const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)
+      const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions, allowSilentReply)
       if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
         deferredPending = enqueueAwait()
       } else {
@@ -1378,7 +1381,7 @@ export function registerAgentIpc(
     return { ok: false, message: 'submit did not produce a result' }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId, allowSilentReply }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -1396,6 +1399,8 @@ export function registerAgentIpc(
       hiddenUserTurn,
       // #249: pack-started runs carry the bot they run for.
       botId,
+      undefined,
+      allowSilentReply,
     )
   })
 

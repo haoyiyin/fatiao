@@ -56,6 +56,9 @@ registerHooks({
         shortCircuit: true,
       }
     }
+    if (url.startsWith('data:text/javascript,')) {
+      return { format: 'module', source: decodeURIComponent(url.slice('data:text/javascript,'.length)), shortCircuit: true }
+    }
     return nextLoad(url, context)
   },
 })
@@ -132,7 +135,6 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS includes knowledge (#31 workshop-only)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has proactive (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('proactive'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits automation (bundled, auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('automation'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))
@@ -181,6 +183,9 @@ try {
       check('catalog has skills.web-search 3811817455 (bundled skill)', realCat !== null && realCat.skills['web-search'] === '3811817455')
       check('plan from real catalog includes web-search skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'web-search' && p.itemId === '3811817455'))
       check('plan from real catalog must NOT include agents (pack retired in #251)', realPlan.every((p) => p.slug !== 'agents'))
+      check('catalog has NO plugins.memory (host capability since #118)', realCat !== null && !('memory' in realCat.plugins))
+      check('catalog has NO plugins.automation (host capability since #118)', realCat !== null && !('automation' in realCat.plugins))
+      check('plan from real catalog must NOT include memory/automation (host capabilities)', realPlan.every((p) => p.slug !== 'memory' && p.slug !== 'automation'))
       // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
       // subscription is what carries updates to an installed user, so the workshop item must stay
       // byte-identical to resources/plugins/agent-phone (re-upload whenever the bundled pack changes).

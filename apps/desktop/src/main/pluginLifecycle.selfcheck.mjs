@@ -167,16 +167,18 @@ check(
 
 // ── f. i18n overlay semantics (pure node, via hooks) ──
 check(
-  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en']),
-  'f. baseline listLocales = [zh, en]',
+  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']),
+  'f. baseline listLocales = 9 built-in locales',
 )
 registerLocaleStrings('ja', { greeting: 'こんにちは' })
 check(listLocales().includes('ja'), "f. registerLocaleStrings('ja') → listLocales includes ja")
 check(t('ja', 'greeting') === 'こんにちは', "f. t('ja','greeting') = こんにちは")
+registerLocaleStrings('fr', { greeting: 'Bonjour' })
+check(listLocales().includes('fr'), "f. registerLocaleStrings('fr') → listLocales includes fr")
 resetLocaleOverlays()
 check(
-  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en']),
-  'f. resetLocaleOverlays() → listLocales back to [zh, en]',
+  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en', 'zh-hant', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']),
+  'f. resetLocaleOverlays() → listLocales back to the 9 built-ins',
 )
 
 // ── h. stale / invalid dirs stay removable (「清单无效」 rows) ──

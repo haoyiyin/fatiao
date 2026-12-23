@@ -8915,3 +8915,191 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 8px;
 }
+/* ── Native composer dock cards (ask / todo / subagent) ── */
+.ft-ask-dock-card,
+.ft-todo-dock,
+.ft-subagent-dock {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text);
+  font-size: 12px;
+}
+.ft-ask-dock-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-ask-dock-title {
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ft-ask-dock-message {
+  color: var(--ft-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ft-ask-dock-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.ft-ask-dock-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+.ft-ask-dock-option:hover {
+  border-color: var(--ft-primary);
+  background: var(--ft-bg-hover);
+}
+.ft-ask-dock-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ft-ask-dock-option-label {
+  color: var(--ft-text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.ft-ask-dock-option-desc {
+  color: var(--ft-text-secondary);
+  overflow-wrap: anywhere;
+}
+.ft-ask-dock-option-preview {
+  margin: 0;
+  max-height: 96px;
+  overflow: auto;
+  padding: 4px 6px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-code);
+  color: var(--ft-text-secondary);
+  font-family: var(--ft-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+.ft-ask-dock-other {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-ask-dock-other-toggle {
+  align-self: flex-start;
+  color: var(--ft-text-secondary);
+}
+.ft-ask-dock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-todo-dock,
+.ft-subagent-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-todo-dock-header,
+.ft-subagent-dock-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ft-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.ft-todo-dock-list {
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.ft-todo-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--ft-text);
+  cursor: pointer;
+}
+.ft-todo-dock-row--done {
+  opacity: 0.55;
+}
+.ft-todo-dock-status,
+.ft-subagent-dock-status {
+  margin-inline-end: 0;
+}
+.ft-todo-dock-subject {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ft-todo-dock-active-form {
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+}
+.ft-todo-dock-blocked {
+  color: var(--ft-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.ft-todo-dock-remove {
+  color: var(--ft-text-muted);
+  padding: 0 4px;
+  min-width: 0;
+  height: auto;
+}
+.ft-subagent-dock-agents {
+  max-height: 160px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-subagent-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ft-text);
+}
+.ft-subagent-dock-name {
+  flex: 0 0 120px;
+  width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ft-subagent-dock-activity {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ft-text-secondary);
+}
