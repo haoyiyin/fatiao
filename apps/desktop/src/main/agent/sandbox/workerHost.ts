@@ -874,22 +874,6 @@ function makeEntry(
       return
     }
 
-    // #183: durable hidden trigger turn. The worker only reports the pi entry id;
-    // the ui-events writer (jail + seq) is HOST-owned, so no second copy of that
-    // file format exists. Above the run guard: the frame can land after a terminal
-    // frame and must still be honoured.
-    if (msg.type === 'hiddenTurn') {
-      const sessionId = entry.sessionId
-      void import('../../session/uiEvents')
-        .then(({ appendUiEvent }) =>
-          appendUiEvent(sessionId, 'msg', msg.entryId, { __entryId: msg.entryId, hidden: true }),
-        )
-        .catch((err) =>
-          appendDiag(entry.dr, { phase: 'sandbox.hiddenTurn', sessionId, error: String(err) }),
-        )
-      return
-    }
-
     if (msg.type === 'resolve_bash_credentials') {
       // Channel B: resolve vault credentials host-side. The worker never sends a
       // bot id; it is derived from this host run/session. The env/secrets travel
@@ -936,6 +920,22 @@ function makeEntry(
           })
         }
       })()
+      return
+    }
+
+    // #183: durable hidden trigger turn. The worker only reports the pi entry id;
+    // the ui-events writer (jail + seq) is HOST-owned, so no second copy of that
+    // file format exists. Above the run guard: the frame can land after a terminal
+    // frame and must still be honoured.
+    if (msg.type === 'hiddenTurn') {
+      const sessionId = entry.sessionId
+      void import('../../session/uiEvents')
+        .then(({ appendUiEvent }) =>
+          appendUiEvent(sessionId, 'msg', msg.entryId, { __entryId: msg.entryId, hidden: true }),
+        )
+        .catch((err) =>
+          appendDiag(entry.dr, { phase: 'sandbox.hiddenTurn', sessionId, error: String(err) }),
+        )
       return
     }
 
