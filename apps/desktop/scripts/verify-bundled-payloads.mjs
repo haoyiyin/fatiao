@@ -39,7 +39,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
 
 const argDir = process.argv.indexOf('--dir')
-const root = argDir >= 0 ? process.argv[argDir + 1] : join(REPO, 'apps', 'desktop', 'resources', 'plugins')
+const root = argDir >= 0 ? resolve(process.argv[argDir + 1]) : join(REPO, 'apps', 'desktop', 'resources', 'plugins')
 const argPlatformIdx = process.argv.indexOf('--platform')
 const argPlatform = argPlatformIdx >= 0 ? process.argv[argPlatformIdx + 1] : process.env.FATIAO_OFFICE_PLATFORM
 
@@ -334,6 +334,7 @@ async function checkOffice(platform) {
  * said npm-missing forever. Windows payloads have no links; callers skip them.
  */
 function badSymlinks(root, rel = '', out = []) {
+  const absRoot = resolve(root)
   for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
     const r = rel ? `${rel}/${e.name}` : e.name
     const p = join(root, r)
@@ -350,7 +351,7 @@ function badSymlinks(root, rel = '', out = []) {
         continue
       }
       const resolved = resolve(dirname(p), target)
-      const inside = resolved === root || resolved.startsWith(root.endsWith(sep) ? root : root + sep)
+      const inside = resolved === absRoot || resolved.startsWith(absRoot.endsWith(sep) ? absRoot : absRoot + sep)
       if (!inside) out.push(`${r}: escapes tree → ${target}`)
       else if (!existsSync(resolved)) out.push(`${r}: dangling → ${target}`)
     } else if (e.isDirectory()) {
