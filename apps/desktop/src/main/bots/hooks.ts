@@ -83,6 +83,17 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
       /* best-effort: session deletion never fails on OAuth teardown */
     }
     try {
+      // Terminate this session's pooled sandbox worker BEFORE deleting its
+      // folder. An idle worker keeps the bot's SQLite memory handles
+      // (`memory/sessions.db*`) open, which makes Windows `rmSync` fail EBUSY
+      // and leaves the bot half-deleted. Best-effort + dynamic import so
+      // plain-node harnesses stay isolated from the worker graph.
+      const { dispose } = await import('../agent/sandbox/workerHost')
+      dispose(sessionId)
+    } catch {
+      /* best-effort: no pooled worker or worker host unavailable in harnesses */
+    }
+    try {
       const result = deleteSessionDir(sessionId, main ? sessionId : undefined, {
         allowMainChat: main,
         tombstone: !main,
