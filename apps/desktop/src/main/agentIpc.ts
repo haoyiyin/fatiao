@@ -40,6 +40,12 @@ import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
 import { beginApprovalRunContext, endApprovalRunContext, respondToApproval, setApprovalWindowGetter } from './agent/approvalUi'
 import {
+  beginVaultPromptRunContext,
+  endVaultPromptRunContext,
+  respondToVaultPrompt,
+  setVaultPromptWindowGetter,
+} from './bots/credentials/vaultPromptUi'
+import {
   KICKOFF_DEADLINE_MS,
   shouldKeepWaitingKickoff,
   kickoffBackoffMs,
@@ -197,6 +203,7 @@ export function cancelAgentRun(
   skipDrain.add(sessionId)
   const aborted = runRegistry.abortRun(sessionId)
   endApprovalRunContext(sessionId)
+  endVaultPromptRunContext(sessionId)
   // Child draining is pack-owned: the run's abort settles the parent pi session,
   // which fires the subagent pack's `agent_settled` hook (cancelAndDrain).
   return aborted ? { ok: true } : { ok: true, value: { alreadyIdle: true } }
@@ -322,6 +329,7 @@ export function registerAgentIpc(
     .catch(() => {})
   setAskUserWindowGetter(getMainWindow)
   setApprovalWindowGetter(getMainWindow)
+  setVaultPromptWindowGetter(getMainWindow)
 
   ipcMain.handle('agent:answer', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
@@ -360,6 +368,32 @@ export function registerAgentIpc(
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
     return respondToApproval(parsed.data)
+  })
+
+  ipcMain.handle('agent:vaultPromptRespond', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const Schema = z.union([
+      z
+        .object({
+          requestId: z.string().min(1),
+          action: z.literal('save'),
+          input: z.record(z.string(), z.unknown()),
+        })
+        .strict(),
+      z
+        .object({
+          requestId: z.string().min(1),
+          action: z.literal('cancel'),
+        })
+        .strict(),
+    ])
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    return respondToVaultPrompt(parsed.data as Parameters<typeof respondToVaultPrompt>[0])
   })
 
   // ── Core execution: run a single goal (beginRun → execute → finishRun) ──
@@ -855,6 +889,7 @@ export function registerAgentIpc(
 
           beginAskUserRunContext(sessionId, handle.runId, emit)
           beginApprovalRunContext(sessionId, handle.runId, emit)
+          beginVaultPromptRunContext(sessionId, handle.runId, emit)
           try {
             // Configured MCP tools are registered asynchronously (boot / save /
             // refresh). Both seats snapshot the registry inside the dispatch
@@ -934,6 +969,7 @@ export function registerAgentIpc(
             // and abort all settle), and the sandboxed worker drains inside
             endAskUserRunContext(sessionId)
             endApprovalRunContext(sessionId)
+            endVaultPromptRunContext(sessionId)
           }
         }
 

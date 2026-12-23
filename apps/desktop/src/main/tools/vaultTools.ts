@@ -24,7 +24,8 @@ import {
   resolveBotCredentialForUse,
   searchBotCredentials,
 } from '../bots/credentials/store'
-import type { BotApiKeyMetadata } from '../bots/credentials/types'
+import type { BotApiKeyMetadata, BotCredentialMetadata } from '../bots/credentials/types'
+import { requestVaultCredentialPrompt } from '../bots/credentials/vaultPromptUi'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_TIMEOUT_MS = 120_000
@@ -81,6 +82,24 @@ const HttpRequestSchema = z
     headers: z.record(z.string(), z.string()).optional(),
     body: z.string().max(1024 * 1024).optional(),
     timeoutMs: z.number().int().min(1).max(MAX_TIMEOUT_MS).optional(),
+  })
+  .strict()
+
+const RequestCredentialSchema = z
+  .object({
+    mode: z.enum(['create', 'update']).optional(),
+    credentialId: z.string().min(1).optional(),
+    kind: z.enum(['login', 'api_key']),
+    label: z.string().max(120).optional(),
+    domains: z.array(z.string()).optional(),
+    allowedDomains: z.array(z.string()).optional(),
+    username: z.string().max(256).optional(),
+    authScheme: z.enum(['bearer', 'header', 'basic']).optional(),
+    headerName: z.string().max(128).optional(),
+    envVarName: z.string().max(128).optional(),
+    allowBashEnv: z.boolean().optional(),
+    notes: z.string().max(500).optional(),
+    reason: z.string().max(500).optional(),
   })
   .strict()
 
@@ -397,6 +416,114 @@ async function vaultHttpRequest(args: unknown): Promise<Observation> {
   return executeVaultHttpRequest(parsed.data)
 }
 
+async function vaultRequestCredential(args: unknown): Promise<Observation> {
+  const parsed = RequestCredentialSchema.safeParse(args)
+  if (!parsed.success) return fail(parsed.error.issues.map((i) => i.message).join('; '))
+  const root = dataRoot()
+  if (!root) return fail('FATIAO_DATA_ROOT is not set')
+  let sessionId: string | null = null
+  try {
+    sessionId = getCurrentAgentSessionId()
+  } catch {
+    sessionId = null
+  }
+  if (!sessionId) return fail('No active agent session context')
+  const botId = resolveActiveVaultBotId()
+  const req = parsed.data
+  const effectiveMode: 'create' | 'update' =
+    req.mode ?? (req.credentialId ? 'update' : 'create')
+
+  let existing: BotCredentialMetadata | undefined
+  if (effectiveMode === 'update' || req.credentialId) {
+    if (!req.credentialId) return fail('credentialId is required when mode is update')
+    try {
+      existing = listBotCredentials(root, botId).find((item) => item.id === req.credentialId)
+    } catch (error) {
+      return fail(failureMessage(error))
+    }
+    if (!existing) return fail('Bot credential not found in the active bot vault')
+    if (existing.kind !== req.kind) {
+      return fail('Credential kind does not match the existing entry')
+    }
+  }
+
+  let opts: Parameters<typeof requestVaultCredentialPrompt>[0]
+  if (existing) {
+    if (existing.kind === 'login') {
+      opts = {
+        sessionId,
+        botId,
+        dataRoot: root,
+        mode: 'update',
+        kind: 'login',
+        credentialId: existing.id,
+        existingLabel: existing.label,
+        label: req.label ?? existing.label,
+        domains: req.domains ?? existing.domains,
+        username: req.username ?? existing.username,
+        notes: req.notes ?? existing.notes,
+        ...(req.reason !== undefined ? { reason: req.reason } : {}),
+      }
+    } else {
+      opts = {
+        sessionId,
+        botId,
+        dataRoot: root,
+        mode: 'update',
+        kind: 'api_key',
+        credentialId: existing.id,
+        existingLabel: existing.label,
+        label: req.label ?? existing.label,
+        allowedDomains: req.allowedDomains ?? existing.allowedDomains,
+        authScheme: req.authScheme ?? existing.authScheme,
+        ...((req.headerName ?? existing.headerName) !== undefined
+          ? { headerName: req.headerName ?? existing.headerName }
+          : {}),
+        ...((req.envVarName ?? existing.envVarName) !== undefined
+          ? { envVarName: req.envVarName ?? existing.envVarName }
+          : {}),
+        allowBashEnv: req.allowBashEnv ?? existing.allowBashEnv,
+        ...((req.notes ?? existing.notes) !== undefined
+          ? { notes: req.notes ?? existing.notes }
+          : {}),
+        ...(req.reason !== undefined ? { reason: req.reason } : {}),
+      }
+    }
+  } else {
+    opts = {
+      sessionId,
+      botId,
+      dataRoot: root,
+      mode: 'create',
+      kind: req.kind,
+      ...(req.label !== undefined ? { label: req.label } : {}),
+      ...(req.domains !== undefined ? { domains: req.domains } : {}),
+      ...(req.allowedDomains !== undefined ? { allowedDomains: req.allowedDomains } : {}),
+      ...(req.username !== undefined ? { username: req.username } : {}),
+      ...(req.authScheme !== undefined ? { authScheme: req.authScheme } : {}),
+      ...(req.headerName !== undefined ? { headerName: req.headerName } : {}),
+      ...(req.envVarName !== undefined ? { envVarName: req.envVarName } : {}),
+      ...(req.allowBashEnv !== undefined ? { allowBashEnv: req.allowBashEnv } : {}),
+      ...(req.notes !== undefined ? { notes: req.notes } : {}),
+      ...(req.reason !== undefined ? { reason: req.reason } : {}),
+    }
+  }
+
+  const result = await requestVaultCredentialPrompt(opts)
+  if (!result.ok) {
+    if (result.error) return fail(result.error)
+    if (result.cancelled) return fail('Credential prompt cancelled by user')
+    return fail(result.message ?? 'Credential prompt failed')
+  }
+  return {
+    ok: true,
+    value: {
+      action: result.action,
+      credential: result.credential,
+    },
+  }
+}
+
 export const VAULT_TOOLS: ToolDef[] = [
   {
     name: 'vault.list',
@@ -418,6 +545,13 @@ export const VAULT_TOOLS: ToolDef[] = [
       'Make an HTTP request to a domain allowed by one of the current bot’s api_key credentials. The host injects the credential’s auth header, re-checks allowed domains on every redirect, and redacts the secret from the response.',
     schema: HttpRequestSchema,
     fn: vaultHttpRequest,
+  },
+  {
+    name: 'vault.requestCredential',
+    description:
+      'Ask the user to add or update a credential in the current bot’s encrypted vault via an in-chat prompt. Only non-secret metadata is returned; secrets never enter the chat or transcripts.',
+    schema: RequestCredentialSchema,
+    fn: vaultRequestCredential,
   },
 ]
 

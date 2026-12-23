@@ -32,7 +32,9 @@ import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { stdinSupportsDrain } from './sandboxStdin'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, ensureLowLabel, handleHostToolCall } from './hostRunner'
-import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots } from '../../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots, sessionBotId } from '../../session/store'
+import { resolveBotId } from '../../session/paths'
+import { resolveBotBashCredentials } from '../../bots/credentials/store'
 import { DEFAULT_BOT_ID } from '../../bots/types'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
@@ -47,6 +49,7 @@ import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
 import { runWithAskUserContext } from '../askUserUi'
+import { HOST_CALL_ASK_TIMEOUT_MS } from './workerPackPi'
 
 /**
  * PORT B: writes a generic frame back to the worker (no backpressure retry —
@@ -135,6 +138,8 @@ interface RunContext {
   sessionId: string
   runId: string
   dr: string
+  /** Owner bot resolved host-side for this run (never supplied by the worker). */
+  botId: string
   signal: AbortSignal
   onEvent: (e: AgentEvent) => void
   settled: boolean
@@ -885,6 +890,55 @@ function makeEntry(
       return
     }
 
+    if (msg.type === 'resolve_bash_credentials') {
+      // Channel B: resolve vault credentials host-side. The worker never sends a
+      // bot id; it is derived from this host run/session. The env/secrets travel
+      // only in the in-memory pipe reply and are NEVER logged to appendDiag.
+      void (async () => {
+        const requestId = msg.requestId
+        try {
+          if (!c || c.settled) {
+            writeWorkerFrame(entry, {
+              type: 'resolve_bash_credentials_result',
+              requestId,
+              ok: false,
+              error: 'no active run for credential resolution',
+            })
+            return
+          }
+          const credentialIds = Array.isArray(msg.credentialIds)
+            ? msg.credentialIds.filter((id): id is string => typeof id === 'string')
+            : []
+          const botId = c.botId || resolveBotId(undefined, sessionBotId(c.sessionId), c.sessionId)
+          const resolved = resolveBotBashCredentials(c.dr, botId, credentialIds)
+          if (resolved.ok) {
+            writeWorkerFrame(entry, {
+              type: 'resolve_bash_credentials_result',
+              requestId,
+              ok: true,
+              env: resolved.env,
+              secrets: resolved.secrets,
+            })
+          } else {
+            writeWorkerFrame(entry, {
+              type: 'resolve_bash_credentials_result',
+              requestId,
+              ok: false,
+              error: resolved.error,
+            })
+          }
+        } catch (err) {
+          writeWorkerFrame(entry, {
+            type: 'resolve_bash_credentials_result',
+            requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      })()
+      return
+    }
+
     if (!c || c.settled) return
 
     // API-safe bridged set — worker-emitted events for these are stripped
@@ -1100,7 +1154,8 @@ function makeEntry(
       (msg as { type: string }).type !== 'queueUpdate' &&
       (msg as { type: string }).type !== 'userMessage' &&
       (msg as { type: string }).type !== 'subagents_cancelled' &&
-      (msg as { type: string }).type !== 'host_call'
+      (msg as { type: string }).type !== 'host_call' &&
+      (msg as { type: string }).type !== 'resolve_bash_credentials'
     ) {
       const unknownType = (msg as { type: string }).type
       appendDiag(c.dr, { phase: 'sandbox.unknownFrame', type: unknownType })
@@ -1216,6 +1271,9 @@ function runOnEntry(
       if (def?.description) toolDescriptions[apiName] = def.description
       if (def?.timeoutMs != null) toolTimeouts[apiName] = def.timeoutMs
     }
+    // vault.requestCredential waits on a real human typing a secret — same
+    // long HITL budget as the ask tool, not the generic 60s host-call ceiling.
+    toolTimeouts['vault_requestCredential'] = HOST_CALL_ASK_TIMEOUT_MS
 
     const toolParametersHash = hashToolParameters(toolParameters)
     // The worker may write outside the cwd: its pi transcripts live in the
@@ -1290,6 +1348,7 @@ function runOnEntry(
       sessionId,
       runId,
       dr,
+      botId: resolveBotId(opts.botId, sessionBotId(sessionId), sessionId),
       signal,
       onEvent,
       settled: false,

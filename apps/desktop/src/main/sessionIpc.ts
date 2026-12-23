@@ -34,6 +34,7 @@ import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
 import { endApprovalRunContext } from './agent/approvalUi'
+import { endVaultPromptRunContext } from './bots/credentials/vaultPromptUi'
 import { resolveTranscriptDir } from './agent/piSessionStore'
 import {
   ingestSessionFiles,
@@ -475,6 +476,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       endApprovalRunContext(sessionId)
+      endVaultPromptRunContext(sessionId)
       try {
         await import('./agent/sandbox/workerHost').then((m) => m.dispose(sessionId))
       } catch {

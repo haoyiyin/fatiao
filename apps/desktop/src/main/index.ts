@@ -23,6 +23,7 @@ import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
+import { registerVaultTools } from './tools/vaultTools'
 import { registerCustomModelTools } from './agent/customModels/tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
@@ -975,6 +976,7 @@ function bootstrap(): void {
     registerSkillTools()
     registerPluginTools()
     registerArtifactImportTools()
+    registerVaultTools()
     // models-* agent tools (custom model CRUD): host-owned since the `models`
     // pack was removed (2026-10-27) — same boot slot the other static host
     // tool groups are registered in.

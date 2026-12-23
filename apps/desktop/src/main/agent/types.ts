@@ -109,6 +109,36 @@ export interface ApprovalResolvedView {
   reason?: string
 }
 
+/** In-chat HITL credential add/update request (zero secret fields). */
+export interface VaultPromptRequestView {
+  requestId: string
+  botId: string
+  mode: 'create' | 'update'
+  kind: 'login' | 'api_key'
+  credentialId?: string
+  existingLabel?: string
+  label?: string
+  domains?: string[]
+  allowedDomains?: string[]
+  username?: string
+  authScheme?: 'bearer' | 'header' | 'basic'
+  headerName?: string
+  envVarName?: string
+  allowBashEnv?: boolean
+  notes?: string
+  reason?: string
+}
+
+/** Resolution of an in-chat vault prompt (zero secret bytes). */
+export interface VaultPromptResolvedView {
+  requestId: string
+  outcome: 'saved' | 'cancelled'
+  action?: 'created' | 'updated'
+  credentialId?: string
+  label?: string
+  kind?: 'login' | 'api_key'
+}
+
 export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
@@ -133,6 +163,8 @@ export type AgentEventKind =
   | 'retry_reset'
   | 'approval_request'
   | 'approval_resolved'
+  | 'vault_prompt'
+  | 'vault_prompt_resolved'
 
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -253,4 +285,7 @@ export type AgentEvent = {
   /** Blocking host approval card request / resolution payloads. */
   approvalRequest?: ApprovalRequestView
   approvalResolved?: ApprovalResolvedView
+  /** In-chat HITL credential prompt request / resolution payloads. */
+  vaultPrompt?: VaultPromptRequestView
+  vaultPromptResolved?: VaultPromptResolvedView
 }
