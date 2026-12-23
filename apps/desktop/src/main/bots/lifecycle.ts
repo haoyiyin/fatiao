@@ -28,6 +28,7 @@
 import { existsSync, rmSync } from 'node:fs'
 import { DEFAULT_BOT_ID, type DeleteBotResult } from './types'
 import { botDir, getBot, removeBotRecord } from './store'
+import { purgeBotCredentials } from './credentials/store'
 
 export interface DeleteBotDeps {
   cancelRuns: (botId: string) => Promise<void> | void
@@ -35,6 +36,8 @@ export interface DeleteBotDeps {
   disconnectChannels: (botId: string) => Promise<void> | void
   deleteSessions: (botId: string) => Promise<void> | void
   cleanupSearchAndArtifacts: (botId: string) => Promise<void> | void
+  /** Optional seam: defaults to purging the bot's encrypted credential vault. */
+  purgeCredentials?: (botId: string) => Promise<void> | void
 }
 
 /** Deterministic step names — the order below is the spec, never re-shuffle it. */
@@ -46,6 +49,7 @@ export const DELETE_BOT_STEPS = [
   'disconnect-channels',
   'delete-sessions',
   'cleanup-search-artifacts',
+  'purge-credentials',
   'remove-bot-dir',
   'remove-bot-record',
 ] as const
@@ -184,6 +188,12 @@ export async function deleteBot(
     // Step 6b. Sweep search rows and artifact cards.
     await deps.cleanupSearchAndArtifacts(botId)
     done('cleanup-search-artifacts')
+
+    // Step 6b-bis. Remove the encrypted credential vault (+ temp files) before
+    // the directory disappears, so no sealed secret survives a deleted bot.
+    if (deps.purgeCredentials) await deps.purgeCredentials(botId)
+    else purgeBotCredentials(dataRoot, botId)
+    done('purge-credentials')
 
     // Step 6c. The directory, then the record. Never the other way round: an id
     // is only discovered from `bots.json`, so a record-less folder is an orphan
