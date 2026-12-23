@@ -143,6 +143,43 @@
       }
     },
     {
+      "name": "browser.fillCredential",
+      "description": "Fill a stored login credential into the current browser page without exposing the password to the model. The host verifies the active page URL against the credential's allowlisted domains first; secrets never appear in the return value or errors. 当需要用已保存的登录凭据填写当前页面登录表单时使用（仅限凭据允许的域名，绝不返回密码）/ Use to fill a saved login credential into the active login page (allowed domains only; never returns the password).",
+      "kind": "desktop",
+      "target": "browser.fillCredential",
+      "risk": "input",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "credentialId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "usernameSelector": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passwordSelector": {
+            "type": "string",
+            "minLength": 1
+          },
+          "usernameRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passwordRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "submit": {
+            "type": "boolean"
+          }
+        },
+        "required": ["credentialId"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "browser.click",
       "description": "Click an element in the browser page by CSS selector. 当需要在页面上点击某个元素（如按钮、链接）时使用 / Use when you need to click an element (e.g. button, link) on the page.",
       "kind": "desktop",

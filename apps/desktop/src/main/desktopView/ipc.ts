@@ -262,6 +262,10 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
       containerHost()
       return containerDesktop!.exec(botId, argv, opts)
     },
+    execWithStdin: (botId, argv, stdinData, opts) => {
+      containerHost()
+      return containerDesktop!.execWithStdin(botId, argv, stdinData, opts)
+    },
     copyFrom: (botId, containerPath, hostDestPath) => {
       containerHost()
       return containerDesktop!.copyFrom(botId, containerPath, hostDestPath)

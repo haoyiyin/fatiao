@@ -55,7 +55,7 @@ const PACKS = [
     expected: [
       'browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState',
       'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click',
-      'browser.type', 'browser.listSiteTools', 'browser.callSiteTool',
+      'browser.type', 'browser.fillCredential', 'browser.listSiteTools', 'browser.callSiteTool',
     ],
   },
   { slug: 'web', expected: ['web.fetch', 'web.search'] },
@@ -173,8 +173,8 @@ check('host executor clipboardNotifyTools.ts is deleted',
 check('browser: open/read/screenshot/getState/listSiteTools risk network',
   ['browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
     .every((n) => riskOf('browser', n) === 'network'))
-check('browser: back/forward/reload/close/click/type/callSiteTool risk input',
-  ['browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click', 'browser.type', 'browser.callSiteTool']
+check('browser: back/forward/reload/close/click/type/fillCredential/callSiteTool risk input',
+  ['browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click', 'browser.type', 'browser.fillCredential', 'browser.callSiteTool']
     .every((n) => riskOf('browser', n) === 'input'))
 // browser.close (issue #152) is the pack's only close capability: it must stay a
 // risk:input desktop declaration with an optional tabId and no extra properties,
