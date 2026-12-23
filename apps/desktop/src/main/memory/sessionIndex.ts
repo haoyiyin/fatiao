@@ -1,6 +1,6 @@
 // Session FTS index: lazy walk dataRoot/sessions/**/transcripts/*, parse
 // JSONL/JSON messages, upsert into sessions + messages + message_fts.
-// Host-owned port of resources/plugins/memory/sessionIndex.js.
+// Host-owned port of the legacy memory pack sessionIndex.js.
 // The DB lives in the bot's memory data dir; the session tree lives under the
 // bot's session root (`sessionRootForBot`). The legacy `pi-sessions` name is
 // scanned too, so history written before the rename stays searchable.

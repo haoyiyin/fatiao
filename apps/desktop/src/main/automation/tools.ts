@@ -1,7 +1,7 @@
 // tools.ts — agent-facing `job` handler + host `automation.job` tool registration.
 //
 // Faithful TypeScript port of the agent-facing tool section of
-// apps/desktop/resources/plugins/automation/backend.js + tools.json.
+// the legacy automation pack backend.js + tools.json.
 
 import { z } from 'zod'
 import type { Observation, ToolDef } from '../tools/types'

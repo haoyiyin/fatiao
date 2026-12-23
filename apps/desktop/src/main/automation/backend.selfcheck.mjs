@@ -1,7 +1,7 @@
 // automation/backend.selfcheck.mjs — the automation pack's 15s tick, AFTER #177.
 //
 // Run: node --import tsx apps/desktop/src/main/automation/backend.selfcheck.mjs
-// Ported from resources/plugins/automation/backend.selfcheck.mjs to the host runtime.
+// Ported from legacy automation pack backend.selfcheck.mjs to the host runtime.
 //
 // WHY THIS FILE CHANGED DIRECTION (issue #177, user item 3 「删掉主动消息 proactive
 // 这个功能。但是其中的通知功能保留下来。」):

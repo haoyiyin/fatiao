@@ -78,6 +78,7 @@ import { runWithAskUserContext } from './askUserUi'
 // arms/cancels it here; every decision lives in that module.
 import { armIdleCompaction, cancelIdleCompaction, abortIdleCompactionAndWait } from './idleCompaction'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
+import { createHostMemoryExtension } from '../memory/index'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
 import { ASK_QUESTION_TOOL_NAME, createHostAskExtension } from './hostAskTool'
 import { TODO_TOOL_NAME, createHostTodoExtension } from './todo/tool'
@@ -406,8 +407,6 @@ export async function runPiGoal(
     })
   }
 
-  // ── gate: native memory (tools + policy appendix + learn hooks) ──
-  const agentMemoryWanted = capabilityEnabled(dataRoot, 'memory')
   // Agent-seat run context: agent-seat pack tools execute in THIS seat, so the
   // host publishes the run's identity + emitter + child factory for them. A
   // sandbox run has no main-side context on purpose (its tools run in the
@@ -460,7 +459,16 @@ export async function runPiGoal(
   // Capability gates drive the active-tool list the host composes. Each
   // capability's tools + prompt contribution are pack-owned (`extension.js`);
   // a pack that ships no extension contributes nothing (fail-closed).
-  if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
+  factories.push(
+    await createHostMemoryExtension({
+      dataRoot,
+      botId: opts.botId,
+      sessionId,
+      completeOnce: async (args) => callHostService('completeOnce', args, 'memory'),
+      refineOnce: async (args) => callHostService('refineOnce', args, 'memory'),
+      log: (...args) => console.warn('[memory]', ...args),
+    }),
+  )
   const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
   // Generic hook key: no capability gate — a pack that ships no agentHooks
@@ -702,7 +710,7 @@ export async function runPiGoal(
     model: llm.model,
     bridgedToolCount: bridgedToolNames.length,
     bridgedToolNames,
-    agentMemory: agentMemoryWanted,
+    agentMemory: true,
     agentSelfImprove: selfImproveWanted,
     selfImproveOn: selfImproveWanted,
     hasConfiguredAuth: hasConfiguredAuthVal,
@@ -1096,7 +1104,7 @@ export async function runPiGoal(
     ASK_QUESTION_TOOL_NAME,
     TODO_TOOL_NAME,
     ...SUBAGENT_TOOL_NAMES,
-    ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
+    ...MEMORY_TOOL_NAMES,
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
 

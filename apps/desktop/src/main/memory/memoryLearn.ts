@@ -1,5 +1,5 @@
 // Memory auto-learn loop: correction detect, background review, flush, consolidate.
-// Host-owned port of resources/plugins/memory/memoryLearn.js.
+// Host-owned port of the legacy memory pack memoryLearn.js.
 // The caller injects the LLM call (`completeSimple`) and the optional
 // cross-pack `refineOnce` seam (`hostCall`).
 

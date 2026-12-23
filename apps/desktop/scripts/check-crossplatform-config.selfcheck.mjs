@@ -220,7 +220,6 @@ const IN_REPO_WORKSHOP_ONLY = ['knowledge', 'proactive']
 const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
   'agent-phone',
-  'automation',
   'computer-use',
   'evolution',
   'locale-ar',
@@ -230,7 +229,6 @@ const EXPECTED_BUNDLED = [
   'locale-ru',
   'locale-vi',
   'locale-zh-hant',
-  'memory',
   'provider-anthropic',
   'provider-azure',
   'provider-deepseek',

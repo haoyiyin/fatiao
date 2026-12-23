@@ -52,7 +52,7 @@ export type HostToWorker =
       credential?: { providerId: string; type: 'api_key'; key: string }
       /** OAuth bridge for signed-in providers (main→worker pass-through). */
       oauthBridge?: WorkerOAuthBridge
-      agentMemory: boolean
+      agentMemory?: boolean
       agentSelfImprove: boolean
       /**
        * #183: this run's trigger turn is hidden — the worker must report the pi

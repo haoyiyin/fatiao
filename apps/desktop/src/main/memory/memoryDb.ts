@@ -1,5 +1,5 @@
 // SQLite FTS database for memory & session search.
-// Host-owned port of resources/plugins/memory/memoryDb.js.
+// Host-owned port of the legacy memory pack memoryDb.js.
 // The host supplies (or lazily loads) the better-sqlite3 constructor via
 // setMemoryDatabase(); when absent every caller soft-fails.
 

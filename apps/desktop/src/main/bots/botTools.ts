@@ -35,9 +35,8 @@
 // graph nor the selfcheck pays for them.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import type { Observation, ToolDef } from '../tools/types'
 import { register } from '../tools/registry'
@@ -67,6 +66,20 @@ import {
   updateBot,
 } from './store'
 import { DEFAULT_BOT_ID, assertSafeBotId, type BotRecord, type DeleteBotResult } from './types'
+import {
+  addHostBotMemory,
+  addMemoryEntry,
+  hostMemoryDirForBot,
+  listHostBotMemory,
+  listMemoryEntries,
+  removeHostBotMemory,
+  removeMemoryEntry,
+  replaceHostBotMemory,
+  replaceMemoryEntry,
+  rewriteMemoryTarget,
+  scanMemoryContent,
+} from '../memory/index'
+import { createHostBotCronPort } from '../automation/index'
 
 export { E_BOT_DEFAULT_IMMUTABLE, E_BOT_NOT_FOUND }
 
@@ -466,68 +479,6 @@ async function defaultDeleteBot(dataRoot: string, botId: string): Promise<Delete
   return cascadeDeleteBot(dataRoot, botId, deps)
 }
 
-async function callAutomation(name: string, args: unknown): Promise<unknown> {
-  const { invokePluginService } = await import('../plugins/hostBridge')
-  return invokePluginService('automation', name, args)
-}
-
-function cronJobView(raw: unknown): BotCronJobView | null {
-  if (!raw || typeof raw !== 'object') return null
-  const row = raw as Record<string, unknown>
-  if (typeof row.id !== 'string') return null
-  const botId = typeof row.botId === 'string' && row.botId ? row.botId : DEFAULT_BOT_ID
-  const targetSession = row.targetSession === 'new' ? 'new' : row.targetSession === 'main' ? 'main' : undefined
-  return {
-    id: row.id,
-    botId,
-    ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
-    ...(typeof row.goal === 'string' ? { goal: row.goal } : {}),
-    ...(targetSession ? { targetSession } : {}),
-    ...(row.schedule !== undefined ? { schedule: row.schedule } : {}),
-    enabled: row.enabled === true,
-    lastRunAt: typeof row.lastRunAt === 'number' ? row.lastRunAt : null,
-    lastStatus: typeof row.lastStatus === 'string' ? row.lastStatus : null,
-  }
-}
-
-/** Host-created cron rows belong to the pack that fires them. */
-const HOST_CRON_OWNER_SLUG = 'automation'
-
-const automationCronPort: BotCronPort = {
-  async list(botId) {
-    const rows = await callAutomation('listPluginJobs', { botId })
-    if (!Array.isArray(rows)) return []
-    const out: BotCronJobView[] = []
-    for (const raw of rows) {
-      const view = cronJobView(raw)
-      if (view && view.botId === botId) out.push(view)
-    }
-    return out
-  },
-  async get(id) {
-    return cronJobView(await callAutomation('getPluginJob', { id }))
-  },
-  async create(input) {
-    const job = await callAutomation('upsertPluginJob', { kind: 'agent', pluginSlug: HOST_CRON_OWNER_SLUG, ...input })
-    const view = cronJobView(job)
-    if (!view) throw new BotToolError(E_BOT_TOOL_FAILED, 'the automation pack returned no job row')
-    return view
-  },
-  async update(id, patch) {
-    return cronJobView(await callAutomation('patchPluginJob', { id, patch }))
-  },
-  async setEnabled(id, enabled) {
-    return cronJobView(await callAutomation('setJobEnabled', { id, enabled }))
-  },
-  async trigger(id) {
-    return callAutomation('runJobNow', { id })
-  },
-  async remove(id) {
-    const result = await callAutomation('removePluginJob', { id })
-    return result === true
-  },
-}
-
 /** Rebuild one channel row from an EXPLICIT field list — never a spread. */
 function channelSummary(raw: unknown): BotChannelSummary {
   const row = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -567,6 +518,8 @@ const managerChannelsPort: BotChannelsPort = {
     return stripSecrets(result)
   },
 }
+
+const automationCronPort: BotCronPort = createHostBotCronPort()
 
 function cronPort(): BotCronPort {
   return ports.cron ?? automationCronPort
@@ -804,63 +757,17 @@ async function mutate<T>(
   }
 }
 
-// ── Memory pack (the pack owns the store; the host never re-implements it) ───
-
-interface MemoryPackModules {
-  addMemoryEntry: (dir: string, target: MemoryTarget, content: string, opts?: unknown) => { ok: boolean; reason?: string; message?: string }
-  listMemoryEntries: (dir: string) => { entries: { target: MemoryTarget; content: string; preview: string }[]; counts: Record<MemoryTarget, number> }
-  removeMemoryEntry: (dir: string, target: MemoryTarget, content: string) => { removed: boolean }
-  replaceMemoryEntry: (dir: string, target: MemoryTarget, content: string, newText: string) => unknown
-  rewriteMemoryTarget: (dir: string, target: MemoryTarget, entries: string[]) => number
-  scanMemoryContent: (text: string) => { ok: boolean; reason?: string }
-}
-
-const packModuleCache = new Map<string, Promise<MemoryPackModules>>()
-
-function packRootCandidates(): string[] {
-  const out: string[] = []
-  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath
-  if (typeof resourcesPath === 'string' && resourcesPath) out.push(join(resourcesPath, 'plugins'))
-  // Dev checkout: the pack ships at `apps/desktop/resources/plugins`, and a run
-  // may start from that directory, the repo root or a built `out/main`.
-  let cur = resolve(process.cwd())
-  for (let i = 0; i < 6; i += 1) {
-    out.push(join(cur, 'resources', 'plugins'))
-    out.push(join(cur, 'apps', 'desktop', 'resources', 'plugins'))
-    const parent = resolve(cur, '..')
-    if (parent === cur) break
-    cur = parent
-  }
-  return out
-}
-
-async function memoryPack(dataRoot: string): Promise<MemoryPackModules> {
-  const installed = join(dataRoot, 'agent', 'plugins', 'memory')
-  const candidates = [installed, ...packRootCandidates().map((root) => join(root, 'memory'))]
-  const dir = candidates.find((candidate) => existsSync(join(candidate, 'memoryStore.js')))
-  if (!dir) throw new BotToolError(E_BOT_PACK_MISSING, 'the memory pack is not installed in this data root')
-  let pending = packModuleCache.get(dir)
-  if (!pending) {
-    pending = (async () => {
-      const store = (await import(pathToFileURL(join(dir, 'memoryStore.js')).href)) as Record<string, unknown>
-      const scanner = (await import(pathToFileURL(join(dir, 'contentScanner.js')).href)) as Record<string, unknown>
-      return { ...store, scanMemoryContent: scanner.scanMemoryContent } as unknown as MemoryPackModules
-    })()
-    packModuleCache.set(dir, pending)
-  }
-  return pending
-}
+// ── Memory (host-owned store) ───────────────────────────────────────────────
 
 /**
- * The bot's memory directory. Mirrors `memoryStore.js#memoryDirForBot`:
- * `default` keeps the pack's pre-#250 data dir, every other bot owns
+ * The bot's memory directory: `default` keeps the legacy
+ * `<dataRoot>/agent/plugins/memory/data` partition, every other bot owns
  * `<dataRoot>/bots/<id>/memory`. A botId becomes a path in exactly two places —
  * here and `botMemoryDir` — and both validate it.
  */
 export function botMemoryStoreDir(dataRoot: string, botId: string): string {
   const id = assertSafeBotId(botId)
-  if (id === DEFAULT_BOT_ID) return join(resolve(dataRoot), 'agent', 'plugins', 'memory', 'data')
-  return botMemoryDir(dataRoot, id)
+  return hostMemoryDirForBot(dataRoot, id)
 }
 
 function memoryTarget(value: unknown): MemoryTarget {
@@ -871,11 +778,11 @@ function memoryTarget(value: unknown): MemoryTarget {
   return value as MemoryTarget
 }
 
-function assertMemoryContent(pack: MemoryPackModules, text: unknown, field: string): string {
+function assertMemoryContent(text: unknown, field: string): string {
   if (typeof text !== 'string' || text.trim() === '') {
     throw new BotToolError(E_BOT_TOOL_INVALID, `${field} must be a non-empty string`)
   }
-  const verdict = pack.scanMemoryContent(text)
+  const verdict = scanMemoryContent(text)
   if (!verdict.ok) {
     throw new BotToolError(E_BOT_MEMORY_REJECTED, `${field} refused by the memory scanner: ${verdict.reason ?? 'unsafe content'}`)
   }
@@ -1239,13 +1146,12 @@ async function opSkills(ctx: BotToolCtx, args: z.infer<typeof SkillsArgsSchema>)
 
 async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>): Promise<unknown> {
   const bot = await requireBot(ctx.dataRoot, args.botId)
-  const pack = await memoryPack(ctx.dataRoot)
   const dir = botMemoryStoreDir(ctx.dataRoot, bot.id)
   const target = memoryTarget(args.target)
   const action = args.action
 
   if (action === 'list') {
-    const listed = pack.listMemoryEntries(dir)
+    const listed = listMemoryEntries(dir)
     return {
       botId: bot.id,
       dir,
@@ -1254,7 +1160,7 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
     }
   }
   if (action === 'add') {
-    const content = assertMemoryContent(pack, args.content, 'content')
+    const content = assertMemoryContent(args.content, 'content')
     await mutate(
       ctx,
       {
@@ -1265,16 +1171,16 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         kind: 'memory',
       },
       () => {
-        const result = pack.addMemoryEntry(dir, target, content, { metadata: { created: new Date().toISOString() } })
+        const result = addMemoryEntry(dir, target, content, { metadata: { created: new Date().toISOString() } })
         if (!result.ok) throw new BotToolError(E_BOT_MEMORY_REJECTED, result.message ?? 'memory entry refused')
         return result
       },
     )
-    return { botId: bot.id, target, added: true, counts: pack.listMemoryEntries(dir).counts }
+    return { botId: bot.id, target, added: true, counts: listMemoryEntries(dir).counts }
   }
   if (action === 'update') {
-    const oldText = assertMemoryContent(pack, args.oldText, 'oldText')
-    const newText = assertMemoryContent(pack, args.newText, 'newText')
+    const oldText = assertMemoryContent(args.oldText, 'oldText')
+    const newText = assertMemoryContent(args.newText, 'newText')
     await mutate(
       ctx,
       {
@@ -1285,15 +1191,12 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         kind: 'memory',
       },
       () => {
-        // A missing entry must fail BEFORE the audit line says outcome:'ok'.
-        const result = pack.replaceMemoryEntry(dir, target, oldText, newText)
-        if (result && typeof result === 'object' && (result as { ok?: boolean }).ok === false) {
-          throw new BotToolError(E_BOT_MEMORY_REJECTED, (result as { message?: string }).message ?? 'memory entry refused')
-        }
+        const result = replaceHostBotMemory(ctx.dataRoot, bot.id, target, oldText, newText)
+        if (!result.replaced) throw new BotToolError(E_BOT_MEMORY_REJECTED, 'memory entry refused')
         return result
       },
     )
-    return { botId: bot.id, target, updated: true, counts: pack.listMemoryEntries(dir).counts }
+    return { botId: bot.id, target, updated: true, counts: listMemoryEntries(dir).counts }
   }
   if (action === 'delete') {
     const content = requireArg(args.content, 'content')
@@ -1307,15 +1210,15 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         kind: 'memory',
       },
       () => {
-        const result = pack.removeMemoryEntry(dir, target, content)
+        const result = removeMemoryEntry(dir, target, content)
         if (!result.removed) throw new BotToolError(E_BOT_NOT_FOUND, 'memory entry not found')
         return result
       },
     )
-    return { botId: bot.id, target, removed: true, counts: pack.listMemoryEntries(dir).counts }
+    return { botId: bot.id, target, removed: true, counts: listMemoryEntries(dir).counts }
   }
   if (action === 'clear') {
-    const before = pack.listMemoryEntries(dir)
+    const before = listMemoryEntries(dir)
     const victims = args.target === undefined ? [...BOT_MEMORY_TARGETS] : [target]
     const total = victims.reduce((sum, item) => sum + (before.counts[item] ?? 0), 0)
     const cleared = await mutate(
@@ -1336,14 +1239,13 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         })
         const counts: Record<string, number> = {}
         for (const item of victims) {
-          // `rewriteMemoryTarget` returns what is LEFT; report what was removed.
-          const remaining = pack.rewriteMemoryTarget(dir, item, [])
+          const remaining = rewriteMemoryTarget(dir, item, [])
           counts[item] = Math.max(0, (before.counts[item] ?? 0) - remaining)
         }
         return counts
       },
     )
-    return { botId: bot.id, cleared, counts: pack.listMemoryEntries(dir).counts }
+    return { botId: bot.id, cleared, counts: listMemoryEntries(dir).counts }
   }
   return unknownAction('bot.memory', action)
 }
@@ -1356,8 +1258,15 @@ export interface BotMemoryUiSnapshot {
 
 export async function listBotMemoryForUi(dataRoot: string, botId: string): Promise<BotMemoryUiSnapshot> {
   const id = assertSafeBotId(botId)
-  const pack = await memoryPack(dataRoot)
-  return pack.listMemoryEntries(botMemoryStoreDir(dataRoot, id))
+  const listed = listHostBotMemory(dataRoot, id)
+  return {
+    entries: listed.entries.map((entry) => ({
+      target: entry.target as MemoryTarget,
+      content: entry.content,
+      preview: entry.preview,
+    })),
+    counts: listed.counts,
+  }
 }
 
 export async function addBotMemoryForUi(
@@ -1367,16 +1276,12 @@ export async function addBotMemoryForUi(
   content: string,
 ): Promise<{ counts: Record<string, number> }> {
   const id = assertSafeBotId(botId)
-  const pack = await memoryPack(dataRoot)
-  const dir = botMemoryStoreDir(dataRoot, id)
-  const text = assertMemoryContent(pack, content, 'content')
-  const result = await pack.addMemoryEntry(dir, memoryTarget(target), text, {
-    metadata: { created: new Date().toISOString() },
-  })
+  const text = assertMemoryContent(content, 'content')
+  const result = addHostBotMemory(dataRoot, id, memoryTarget(target), text)
   if (!result.ok) {
     throw new BotToolError(E_BOT_MEMORY_REJECTED, result.message ?? result.reason ?? 'memory entry refused')
   }
-  return { counts: pack.listMemoryEntries(dir).counts }
+  return { counts: listHostBotMemory(dataRoot, id).counts }
 }
 
 export async function removeBotMemoryForUi(
@@ -1386,10 +1291,8 @@ export async function removeBotMemoryForUi(
   content: string,
 ): Promise<{ removed: boolean; counts: Record<string, number> }> {
   const id = assertSafeBotId(botId)
-  const pack = await memoryPack(dataRoot)
-  const dir = botMemoryStoreDir(dataRoot, id)
-  const removed = pack.removeMemoryEntry(dir, memoryTarget(target), content)
-  return { removed: removed.removed === true, counts: pack.listMemoryEntries(dir).counts }
+  const removed = removeHostBotMemory(dataRoot, id, memoryTarget(target), content)
+  return { removed: removed.removed === true, counts: listHostBotMemory(dataRoot, id).counts }
 }
 
 // ── Cron ────────────────────────────────────────────────────────────────────

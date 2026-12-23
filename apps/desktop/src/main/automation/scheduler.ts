@@ -1,6 +1,6 @@
 // scheduler.ts — host-owned due engine, fire logic, 15s tick and guide helpers.
 //
-// Faithful TypeScript port of PART 2 of apps/desktop/resources/plugins/automation/
+// Faithful TypeScript port of PART 2 of the legacy automation pack 
 // backend.js. No Electron imports.
 
 import { readFileSync } from 'node:fs'

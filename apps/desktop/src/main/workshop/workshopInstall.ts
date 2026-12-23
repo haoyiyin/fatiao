@@ -58,12 +58,8 @@ import {
   removePlugin,
 } from '../pluginsStore'
 import { pluginProviderId } from '../pluginProviders'
-import {
-  DEFAULT_BOT_ID,
-  assertSafeBotId,
-  isHostIntegratedPlugin,
-  type BotRecord,
-} from '../bots/types'
+import { DEFAULT_BOT_ID, assertSafeBotId, type BotRecord } from '../bots/types'
+import { RETIRED_BUNDLED_SLUGS } from '../seedPlugins'
 import { createBot, getBot, updateBot, isReservedBotId, botSkillsDir } from '../bots/store'
 import { sanitizeBotAvatar, sanitizeBotDefaultModel, BOT_PACKAGE_MARKER, BOT_PACKAGE_VERSION, redactBotText, type BotWorkshopManifest } from './workshopPublish'
 
@@ -530,7 +526,7 @@ export function derivePackageSlug(
 
 /**
  * Validate a bot package before import: reject symlinks anywhere in tree,
- * verify version === 1, safe name/avatar/slugs, reject host-integrated plugins.
+ * verify version === 1, safe name/avatar/slugs, reject retired host-integrated plugins.
  */
 function validateBotPackage(packageRoot: string, existingBotId?: string): void {
   // Reject symlinks anywhere in the staged tree
@@ -594,14 +590,14 @@ function validateBotPackage(packageRoot: string, existingBotId?: string): void {
     throw new WorkshopError('E_WORKSHOP_INVALID', 'enabledSkills must be an array')
   }
 
-  // Plugin slugs: must be safe, not host-integrated
+  // Plugin slugs: must be safe and not a retired host-integrated pack.
   if (Array.isArray(manifest.enabledPlugins)) {
     for (const slug of manifest.enabledPlugins) {
       if (typeof slug !== 'string' || !isSafePluginSlug(slug)) {
         throw new WorkshopError('E_WORKSHOP_INVALID', `invalid plugin slug: ${JSON.stringify(slug)}`)
       }
-      if (isHostIntegratedPlugin(slug)) {
-        throw new WorkshopError('E_WORKSHOP_INVALID', `host-integrated plugin not allowed in bot: ${slug}`)
+      if (RETIRED_BUNDLED_SLUGS.has(slug)) {
+        throw new WorkshopError('E_WORKSHOP_INVALID', `retired host-integrated plugin not allowed in bot: ${slug}`)
       }
     }
   } else {
@@ -853,6 +849,13 @@ async function installWorkshopItemInner(
       'E_WORKSHOP_INVALID',
       'workshop item directory name is not a safe slug',
     )
+  }
+
+  // Retired host-integrated packs (memory/automation + the #117 host folds)
+  // must never be reinstalled from the workshop: the host owns those
+  // capabilities and a lingering Steam item must not resurrect a dead pack.
+  if (!isSkill && RETIRED_BUNDLED_SLUGS.has(slug)) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `plugin '${slug}' is retired and cannot be installed from the workshop`)
   }
 
   // Deliberate install from the workshop panel clears the user's uninstall
@@ -1238,6 +1241,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
       if (!packageRoot) continue
       const slug = derivePackageSlug(packageRoot, info.folder, marker, isSkill)
       if (!slug) continue
+      if (!isSkill && RETIRED_BUNDLED_SLUGS.has(slug)) continue
       // Tombstone guarantee (see function doc): never import or re-record a
       // slug the user uninstalled.
       if (isSkill ? tombstonedSkills.has(slug) : tombstonedPlugins.has(slug)) continue

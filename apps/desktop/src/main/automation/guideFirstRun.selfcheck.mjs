@@ -2,7 +2,7 @@
 // (#186-2 → #275).
 //
 // Run: node --import tsx apps/desktop/src/main/automation/guideFirstRun.selfcheck.mjs
-// Ported from resources/plugins/automation/guideFirstRun.selfcheck.mjs.
+// Ported from legacy automation pack guideFirstRun.selfcheck.mjs.
 //
 // WHY: #186-2 armed a one-shot guide run ~90s after boot on a BRAND-NEW profile (the
 // main chat had never held a user message). #275 retired it: the pack no longer

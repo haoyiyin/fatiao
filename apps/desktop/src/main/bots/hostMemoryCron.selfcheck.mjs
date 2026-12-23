@@ -1,8 +1,8 @@
 // hostMemoryCron.selfcheck.mjs — #266 gate for the host-owned Memory/Schedule.
 //
 // Proves four things the lane can regress independently:
-//   (1) the retired UI packs never reach the rail/plugin list;
-//   (2) per-bot memory add/list/remove uses the pack store and keeps `default`
+//   (1) the retired UI packs are gone and retirement keeps them out of the rail/plugin list;
+//   (2) per-bot memory add/list/remove uses the host store and keeps `default`
 //       on the legacy `agent/plugins/memory/data` partition;
 //   (3) per-bot cron list/update/remove preserves the legacy no-`botId` row as
 //       `default` and refuses another bot's job;
@@ -11,7 +11,7 @@
 // Run: node --import tsx apps/desktop/src/main/bots/hostMemoryCron.selfcheck.mjs
 
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -41,10 +41,8 @@ const viewSrc = read(join(HERE, '..', '..', 'renderer', 'src', 'bots', 'BotConfi
 // ── (1) retired UI packs are host capabilities, not rail/pack rows ──────────
 {
   for (const slug of ['memory', 'automation']) {
-    await check(`${slug}: manifest declares no ui brick and no shell pin`, () => {
-      const manifest = JSON.parse(read(join(PACKS, slug, 'plugin.json')))
-      assert.ok(!Array.isArray(manifest.bricks) || !manifest.bricks.includes('ui'), `${slug} still declares bricks:ui`)
-      assert.equal(manifest.pins ?? null, null, `${slug} still pins a chrome seat`)
+    await check(`${slug}: legacy resource pack directory is gone`, () => {
+      assert.equal(existsSync(join(PACKS, slug)), false, `${slug} still ships under resources/plugins`)
     })
   }
 
@@ -57,28 +55,31 @@ const viewSrc = read(join(HERE, '..', '..', 'renderer', 'src', 'bots', 'BotConfi
       writeFileSync(join(dir, 'ui', 'client.js'), client)
     }
     for (const slug of ['memory', 'automation']) {
-      put(slug, JSON.parse(read(join(PACKS, slug, 'plugin.json'))), read(join(PACKS, slug, 'ui', 'client.js')))
-      if (existsSync(join(PACKS, slug, 'tools.json'))) {
-        copyFileSync(join(PACKS, slug, 'tools.json'), join(fixture, 'agent', 'plugins', slug, 'tools.json'))
-      }
+      put(
+        slug,
+        { id: slug, name: slug, version: '1.0.0', api: 2, bricks: ['ui'] },
+        "return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'legacy' }, () => null); return () => {} }",
+      )
     }
     put(
       'weather',
       { id: 'weather', name: 'Weather', version: '1.0.0', api: 2, bricks: ['ui'] },
       "return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'weather' }, () => null); return () => {} }",
     )
+    const { retireBundledSlugs } = await import('../seedPlugins.ts')
+    retireBundledSlugs(fixture)
 
     const { listEnabledPluginUi } = await import('../pluginsStore.ts')
     const { listAllPlugins } = await import('../pluginHost/registry.ts')
 
-    await check('listEnabledPluginUi drops memory/automation but keeps an ordinary UI pack', () => {
+    await check('listEnabledPluginUi keeps ordinary UI and drops retired memory/automation', () => {
       const slugs = listEnabledPluginUi(fixture).map((row) => row.slug)
-      assert.ok(!slugs.includes('memory'), 'memory UI would load again')
-      assert.ok(!slugs.includes('automation'), 'automation UI would load again')
-      assert.ok(slugs.includes('weather'), 'filter is over-broad: weather disappeared')
+      assert.ok(!slugs.includes('memory'), 'retired memory UI would load again')
+      assert.ok(!slugs.includes('automation'), 'retired automation UI would load again')
+      assert.ok(slugs.includes('weather'), 'ordinary UI pack disappeared')
     })
 
-    await check('plugins:list (listAllPlugins) hides memory/automation from Marketplace + bot tabs', () => {
+    await check('plugins:list (listAllPlugins) hides retired memory/automation from Marketplace + bot tabs', () => {
       const slugs = listAllPlugins(fixture).map((row) => row.slug)
       assert.ok(!slugs.includes('memory'))
       assert.ok(!slugs.includes('automation'))
@@ -92,20 +93,14 @@ const viewSrc = read(join(HERE, '..', '..', 'renderer', 'src', 'bots', 'BotConfi
 // ── (2)+(3) per-bot stores, including legacy `default` rows ─────────────────
 const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-hostmc-'))
 const legacyMemoryDir = join(dataRoot, 'agent', 'plugins', 'memory', 'data')
-const packRoot = join(dataRoot, 'agent', 'plugins', 'memory')
 mkdirSync(legacyMemoryDir, { recursive: true })
-// The host loader expects the installable pack beside the data dir.
-for (const file of ['memoryStore.js', 'contentScanner.js', 'memoryDb.js', 'memoryIndex.js']) {
-  if (existsSync(join(PACKS, 'memory', file))) copyFileSync(join(PACKS, 'memory', file), join(packRoot, file))
-}
 
 let automationDispose = null
 try {
-  // Real pack stores, no Electron.
-  const memoryStore = await import(pathToFileURL(join(PACKS, 'memory', 'memoryStore.js')).href)
-  const memoryDir = (botId) => memoryStore.memoryDirForBot(dataRoot, botId, legacyMemoryDir)
+  // Real host stores, no Electron.
+  const memoryStore = await import('../memory/memoryStore.ts')
 
-  const automation = await import(pathToFileURL(join(PACKS, 'automation', 'backend.js')).href)
+  const automation = await import('../automation/index.ts')
   const services = new Map()
   automationDispose = automation.register({
     slug: 'automation',

@@ -431,10 +431,11 @@ export async function computeWorkerIdentity(
       // skills store unavailable — treat as no enabled skills
     }
   }
-  let agentMemory = true
+  // Host memory is always-on (the legacy memory pack is retired); keep the
+  // field in the pool identity so older identities cannot collide.
+  const agentMemory = true
   let agentSelfImprove = true
   try {
-    agentMemory = capabilityEnabled(dr, 'memory')
     // FIX 14: the capability gate is the ONLY SoR (the same one piSession.ts
     // uses for the inproc seat). getMainSettings().agentSelfImprove is a
     // leftover from when the host owned the feature, and reading it here made
@@ -1275,7 +1276,7 @@ function runOnEntry(
         return credential ? { credential } : {}
       })(),
       ...(args.oauthBridge ? { oauthBridge: args.oauthBridge } : {}),
-      agentMemory: capabilityEnabled(dr, 'memory'),
+      agentMemory: true,
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       transcriptDir,
       roots: [

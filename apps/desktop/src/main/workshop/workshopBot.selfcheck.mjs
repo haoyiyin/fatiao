@@ -71,7 +71,7 @@ const { listSkills, importSkillDir, skillsRoot } = await import('../skillsStore.
 const { listPlugins, pluginsRoot, setPluginDisabledKey } = await import('../pluginsStore.ts')
 const { DEFAULT_BOT_ID, assertSafeBotId } = await import('../bots/types.ts')
 const { createBot, getBot, listBots } = await import('../bots/store.ts')
-const { isHostIntegratedPlugin, isSafeSlug: isSafePluginSlug } = await import('../pluginsStore.ts')
+const { isSafeSlug: isSafePluginSlug } = await import('../pluginsStore.ts')
 
 const TEMP_BASE = mkdtempSync(join(TMPDIR(), 'fatiao-workshop-bot-'))
 
@@ -275,7 +275,7 @@ try {
     // Assert enabledSkills contains the skill
     check(manifest.enabledSkills.includes('demo-skill'), 'enabledSkills includes demo-skill')
 
-    // Assert enabledPlugins excludes host-integrated memory/automation
+    // Assert enabledPlugins excludes retired memory/automation
     check(!manifest.enabledPlugins.includes('memory'), 'enabledPlugins excludes memory')
     check(!manifest.enabledPlugins.includes('automation'), 'enabledPlugins excludes automation')
     // Third-party plugin should be included

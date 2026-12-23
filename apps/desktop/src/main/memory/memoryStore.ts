@@ -1,5 +1,5 @@
 // Markdown memory store (USER.md / MEMORY.md / failures.md) + atomic writes.
-// Host-owned port of resources/plugins/memory/memoryStore.js.
+// Host-owned port of the legacy memory pack memoryStore.js.
 //
 // Zero-migration disk compatibility:
 //   default bot  -> <dataRoot>/agent/plugins/memory/data

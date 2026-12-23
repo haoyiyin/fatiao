@@ -1,5 +1,5 @@
 // FTS5 memory index: upsert, delete, search.
-// Host-owned port of resources/plugins/memory/memoryIndex.js.
+// Host-owned port of the legacy memory pack memoryIndex.js.
 // Null db → soft fail.
 
 import { openMemoryDb } from './memoryDb.js'

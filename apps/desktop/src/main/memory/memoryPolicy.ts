@@ -1,5 +1,5 @@
 // Compact policy text injected into the system prompt when memory is enabled.
-// Host-owned port of resources/plugins/memory/memoryPolicy.js.
+// Host-owned port of the legacy memory pack memoryPolicy.js.
 
 export const MEMORY_POLICY_COMPACT = [
   '## Memory (Auto-Learn)',

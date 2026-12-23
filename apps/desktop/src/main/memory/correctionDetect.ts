@@ -1,5 +1,5 @@
 // Lightweight correction detector: two-pass filter on user text.
-// Host-owned port of resources/plugins/memory/correctionDetect.js (pure sync, no deps).
+// Host-owned port of the legacy memory pack correctionDetect.js (pure sync, no deps).
 
 const SUPPRESS_PATTERNS = [
   /```[\s\S]*```/,

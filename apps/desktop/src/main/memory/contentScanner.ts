@@ -1,5 +1,5 @@
 // Content scanner for memory entries: blocks prompt-injection and secret patterns.
-// Host-owned port of resources/plugins/memory/contentScanner.js (pure sync, no deps).
+// Host-owned port of the legacy memory pack contentScanner.js (pure sync, no deps).
 
 const INJECTION_PATTERNS: { pattern: RegExp; label: string }[] = [
   {

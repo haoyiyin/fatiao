@@ -1,7 +1,7 @@
 // automation/botIsolation.selfcheck.mjs — cron jobs belong to exactly ONE bot (#250).
 //
 // Run: node --import tsx apps/desktop/src/main/automation/botIsolation.selfcheck.mjs
-// Ported from resources/plugins/automation/botIsolation.selfcheck.mjs.
+// Ported from legacy automation pack botIsolation.selfcheck.mjs.
 //
 // WHY: #249 gave every bot its own main chat (`main_<botId>`), model, soul,
 // memory and skills. The automation pack's job store was still one global list:

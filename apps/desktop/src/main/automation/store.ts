@@ -1,6 +1,6 @@
 // store.ts — host-owned job store for scheduled automations.
 //
-// Faithful TypeScript port of apps/desktop/resources/plugins/automation/backend.js
+// Faithful TypeScript port of the legacy automation pack backend.js
 // (PART 1: job store, validation, bot ownership, UI-facing ops). Preserves the
 // on-disk `<dataRoot>/pluginJobs.json` format `{ version: 1, items }` byte-for-byte,
 // including legacy rows without `botId` (normalised to `default` on read).

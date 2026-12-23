@@ -158,7 +158,6 @@ export default function AppShell(): JSX.Element {
   const outputVisible = isOpened && (hasActiveTask || !!activeArtifactTabId)
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
-  const automationTaken = useSlotHasOccupant('shell.main.automation')
   const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
   const pluginPageTaken = useSlotHasOccupant('shell.main.plugin')
   // `shell.main.plugin` is a LIST seat: every pack that ships a full page has its
@@ -681,12 +680,6 @@ export default function AppShell(): JSX.Element {
               dispatch({ type: 'session/setActiveBot', botId })
             }}
           />
-        ) : mainView === 'automation' ? (
-          automationTaken ? (
-            <HostSlotOutlet name="shell.main.automation" />
-          ) : (
-            <Empty description={t(settings.locale, 'shell.automationDisabled')} style={{ marginTop: 64 }} />
-          )
         ) : mainView === 'plugin' ? (
           pluginPageTaken ? (
             // One page at a time: the pack's nav item selects its own page via

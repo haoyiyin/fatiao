@@ -14,6 +14,7 @@ import { deleteSessionDir, listIndexEntries, sessionBotIdOf } from '../session/s
 import { isMainChatId, mainChatId } from '../session/paths'
 import { deleteSessionAssets } from '../artifact/store'
 import { DEFAULT_BOT_ID } from './types'
+import { stopAndRemoveHostBotJobs } from '../automation/index'
 
 /**
  * Data root injected at registration (`registerBotsIpc`). No hook reads it since
@@ -124,8 +125,7 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
  */
 export async function stopCronJobs(botId: string): Promise<void> {
   try {
-    const { invokePluginService } = await import('../plugins/hostBridge')
-    const result = await invokePluginService('automation', 'stopAndRemoveBotJobs', { botId })
+    const result = stopAndRemoveHostBotJobs(botId)
     if (result && result.removed > 0) {
       console.log('[bots] removed', result.removed, 'cron job(s) of', botId)
     }

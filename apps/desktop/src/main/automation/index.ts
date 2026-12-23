@@ -1,6 +1,6 @@
 // index.ts — host-owned automation / schedule runtime entry point.
 //
-// Replaces apps/desktop/resources/plugins/automation/backend.js with pure host
+// Replaces the legacy automation pack backend.js with pure host
 // TypeScript modules. Zero static Electron imports so every selfcheck runs under
 // `node --import tsx`. Exposes both the clean host DI seam
 // (`configureHostAutomation` / `startHostAutomation` / `stopHostAutomation`)
@@ -219,7 +219,7 @@ interface LegacyBridge {
 /**
  * Legacy `register(bridge)` entry point (same services/tool/lifecycle contract
  * the old pack backend exposed). Kept so ported selfchecks and existing host
- * wiring keep working without depending on resources/plugins/automation/.
+ * wiring keep working without depending on the legacy automation pack .
  */
 export function register(bridge: LegacyBridge): () => void {
   const slug = typeof bridge.slug === 'string' && bridge.slug ? bridge.slug : 'automation'

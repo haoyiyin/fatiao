@@ -2,7 +2,7 @@
 // Plain-node selfcheck: automation.job's documented flat schema and the port's
 // historical {job:{schedule:{intervalMs}}} payload normalise to one shape.
 // Run: node --import tsx apps/desktop/src/main/automation/upsertShape.selfcheck.mjs
-// Ported from resources/plugins/automation/upsertShape.selfcheck.mjs.
+// Ported from legacy automation pack upsertShape.selfcheck.mjs.
 import assert from 'node:assert/strict'
 const { normalizeUpsertJobInput } = await import('./index.ts')
 

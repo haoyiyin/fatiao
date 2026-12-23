@@ -1,5 +1,5 @@
 // Host memory extension: native memory tools + policy appendix + learn hooks.
-// Host-owned port of resources/plugins/memory/extension.js.
+// Host-owned port of the legacy memory pack extension.js.
 
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'

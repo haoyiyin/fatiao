@@ -1,7 +1,7 @@
 // automation/guideSeed.selfcheck.mjs — the RETIRED default guide job (#183 → #275).
 //
 // Run: node --import tsx apps/desktop/src/main/automation/guideSeed.selfcheck.mjs
-// Ported from resources/plugins/automation/guideSeed.selfcheck.mjs.
+// Ported from legacy automation pack guideSeed.selfcheck.mjs.
 //
 // WHY: #183 shipped a built-in "Getting started" automation row
 // (`automation-guide-default`, daily 21:00, enabled) seeded once per install into
