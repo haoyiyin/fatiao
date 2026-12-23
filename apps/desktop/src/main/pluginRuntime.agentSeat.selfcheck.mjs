@@ -283,10 +283,10 @@ function check(name, cond, detail) {
     check('agent-seat object result JSON wraps', obj.ok && obj.value === '{"ok":true}')
     const undef = await invoke('undefined', { id: 's1' })
     check('agent-seat undefined result wraps as ok', undef.ok && undef.value === 'ok')
-    endAgentToolRunContext('s1', 'r1')
-    const ask = await invoke('ask', { id: 's1' })
-    const child = await invoke('child', { id: 's1' })
+    const ask = await invoke('ask', { id: 's1', runId: 'r1' })
     check('pack backend ctx no longer exposes askRaise', ask.ok && ask.value === 'undefined')
+    endAgentToolRunContext('s1', 'r1')
+    const child = await invoke('child', { id: 's1' })
     check('invoke createChildSession fails closed without run ctx', !child.ok && /active matching run context/.test(child.message))
   } finally {
     rmSync(dr, { recursive: true, force: true })

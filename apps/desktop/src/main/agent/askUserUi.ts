@@ -124,14 +124,9 @@ export function answerAskUser(
   } else {
     p.resolve(value)
   }
-  const traceText = cancelled
-    ? '已取消'
-    : isArray
-      ? value.join(', ')
-      : String(value)
   // Stream-trace row via the request-scoped emitter (captured on the pending
   // prompt) so it survives even if the run context was already torn down.
-  p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: traceText })
+  p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: cancelled ? '已取消' : isArray ? value.join(', ') : String(value) })
   return { ok: true, sessionId }
 }
 

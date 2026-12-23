@@ -146,24 +146,25 @@ try {
   // f. Negative last: a family declaration whose name has NO registry def must
   //    make the assert throw and name the missing tool. This proves the assert
   //    covers the declaration-driven half of the bridged set, not only the
-  //    registry half.
-  const packDir = join(tmpWithFamily, 'agent', 'plugins', 'file')
+  //    registry half. #117: file/browser are host-core tools now, so use the
+  //    active `web` family capability from familyTools.FAMILY_ORDER.
+  const packDir = join(tmpWithFamily, 'agent', 'plugins', 'web')
   mkdirSync(packDir, { recursive: true })
   writeFileSync(
     join(packDir, 'plugin.json'),
-    JSON.stringify({ id: 'file', name: 'file', version: '1.0.0', api: 2, bricks: ['i18n', 'tools'], capabilities: { file: true } }),
+    JSON.stringify({ id: 'web', name: 'web', version: '1.0.0', api: 2, bricks: ['i18n', 'tools'], capabilities: { web: true } }),
   )
   writeFileSync(
     join(packDir, 'tools.json'),
     JSON.stringify({
       tools: [
         {
-          name: 'file.search',
+          name: 'web.unregisteredProbe',
           description: 'declared but not registered in this process',
           kind: 'desktop',
-          target: 'file.search',
+          target: 'web.unregisteredProbe',
           parameters: { type: 'object', properties: {} },
-          risk: 'none',
+          risk: 'network',
         },
       ],
     }),
@@ -175,8 +176,8 @@ try {
     familyErr = e instanceof Error ? e.message : String(e)
   }
   check(
-    'assertBridgedRegistryComplete throws for a declared family name with no def (names file.search)',
-    /file\.search/.test(familyErr),
+    'assertBridgedRegistryComplete throws for a declared family name with no def (names web.unregisteredProbe)',
+    /web\.unregisteredProbe/.test(familyErr),
   )
 
   // ── g. #177 source contract: proactive is UNHOOKED, not just unregistered ──
