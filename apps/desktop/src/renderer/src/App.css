@@ -8811,8 +8811,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   padding: 12px;
   margin-bottom: 8px;
   max-height: min(60vh, 480px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   background: var(--ft-bg-elevated);
   border: var(--ft-border-strong);
   border-radius: var(--ft-radius-md);
@@ -8821,6 +8820,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  flex-shrink: 0;
 }
 .ft-vault-prompt-icon {
   color: var(--ft-primary);
@@ -8861,6 +8861,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-vault-prompt-reason {
   font-size: 12px;
   color: var(--ft-text-secondary);
+  flex-shrink: 0;
 }
 .ft-vault-prompt-notice {
   display: flex;
@@ -8871,6 +8872,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-radius: var(--ft-radius-sm);
   color: var(--ft-text-secondary);
   font-size: 12px;
+  flex-shrink: 0;
 }
 .ft-vault-prompt-notice-icon {
   color: var(--ft-ok);
@@ -8880,6 +8882,12 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 2px;
 }
 .ft-vault-prompt-field {
   display: flex;
@@ -8912,11 +8920,13 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-vault-prompt-alert {
   border-radius: var(--ft-radius-sm);
+  flex-shrink: 0;
 }
 .ft-vault-prompt-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 /* ── Native composer dock cards (ask / todo / subagent) ── */
 .ft-ask-dock-card,

@@ -179,7 +179,14 @@ check('vault prompt CSS stays on semantic --ft tokens with no hex or shadows', (
   const rule = css.match(/\.ft-vault-prompt-card\s*\{([^}]*)\}/)
   assert.ok(rule, 'vault prompt rule missing')
   assert.match(rule[1], /(?:^|;|\s)max-height\s*:/, 'vault prompt CSS must bound max-height')
-  assert.match(rule[1], /(?:^|;|\s)overflow-y\s*:\s*auto\b/, 'vault prompt CSS must allow vertical scrolling when bounded')
+  assert.match(rule[1], /(?:^|;|\s)overflow\s*:\s*hidden\b/, 'vault prompt CSS must hide overflow so head/actions stay pinned')
+  const fieldsRule = css.match(/\.ft-vault-prompt-fields\s*\{([^}]*)\}/)
+  assert.ok(fieldsRule, 'vault prompt fields rule missing')
+  assert.match(fieldsRule[1], /(?:^|;|\s)overflow-y\s*:\s*auto\b/, 'fields must scroll vertically when bounded')
+  assert.match(fieldsRule[1], /(?:^|;|\s)min-height\s*:\s*0\b/, 'fields must shrink inside the flex card')
+  const actionsRule = css.match(/\.ft-vault-prompt-actions\s*\{([^}]*)\}/)
+  assert.ok(actionsRule, 'vault prompt actions rule missing')
+  assert.match(actionsRule[1], /(?:^|;|\s)flex-shrink\s*:\s*0\b/, 'actions must stay pinned and not shrink')
 })
 
 check('rehydrate restores an unresolved vault_prompt from replayed events', () => {
