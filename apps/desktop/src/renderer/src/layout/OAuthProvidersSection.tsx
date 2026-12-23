@@ -16,6 +16,7 @@ import {
   sharingLimitBoundsForProvider,
   sharingMasterState,
   sharingProviderState,
+  type SharingProviderDisplayStateView,
 } from './FatiaoSharingModal'
 import SteamBonusBanner from './SteamBonusBanner'
 export { sharingLimitBoundsForProvider } from './FatiaoSharingModal'
@@ -106,11 +107,6 @@ function findSharingProvider(
   return status?.providers.find((p) => p.providerId === providerId)
 }
 
-function isChatgptDowngraded(status: FatiaoSharingStatusSnapshot | null): boolean {
-  const item = findSharingProvider(status, 'chatgpt-api')
-  return item?.downgrade?.downgraded === true || status?.chatgptDowngrade?.downgraded === true
-}
-
 function parseProbeCooldownUntil(raw?: string): number | null {
   if (!raw) return null
   const ms = Date.parse(raw)
@@ -180,6 +176,22 @@ export function formatSharingAutoPauseNotice(
       return null
     default:
       return null
+  }
+}
+
+export function sharingProviderStateLabel(
+  locale: string,
+  providerState: SharingProviderDisplayStateView,
+): string {
+  switch (providerState) {
+    case 'on':
+      return t(locale, 'oauth.sharing.statusOn')
+    case 'cooling_down':
+      return t(locale, 'oauth.sharing.statusCoolingDown')
+    case 'downgraded':
+      return t(locale, 'oauth.sharing.statusDowngraded')
+    case 'paused':
+      return t(locale, 'oauth.sharing.statusPaused')
   }
 }
 
@@ -849,13 +861,12 @@ export function OAuthProvidersSection(
   const handleSharingProviderToggle = useCallback(async (providerId: string) => {
     if (busyProviderIds[providerId]) return
     if (!isSharingEligibleProvider(providerId)) return
-    if (providerId === 'chatgpt-api' && isChatgptDowngraded(sharingStatus)) return
     if (typeof window.api.modelAuthSharingSetProviderPaused !== 'function') return
-    const currentlyOn = sharingProviderState(sharingStatus, providerId) === 'on'
+    const switchOn = sharingProviderState(sharingStatus, providerId) !== 'paused'
     setBusyProviderIds(prev => ({ ...prev, [providerId]: true }))
     setSharingError(null)
     try {
-      const raw = await window.api.modelAuthSharingSetProviderPaused(providerId, currentlyOn)
+      const raw = await window.api.modelAuthSharingSetProviderPaused(providerId, switchOn)
       const outer = raw as { ok?: boolean; message?: string; error?: string } | null
       const snapshot = normalizeSharingSnapshot(raw)
       if (outer?.ok === false) {
@@ -1856,12 +1867,13 @@ export function OAuthProvidersSection(
             const timeLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000)) : 0
             const providerSharingItem = findSharingProvider(sharingStatus, row.id!)
             const sharingEligible = isSharingEligibleProvider(row.id!)
+            const providerState = sharingProviderState(sharingStatus, row.id!)
             const limitBounds = sharingLimitBoundsForProvider(row.id!, sharingStatus)
             const isChatgptRow = row.id === 'chatgpt-api'
             const chatgptDowngrade = isChatgptRow
               ? (providerSharingItem?.downgrade ?? sharingStatus?.chatgptDowngrade)
               : undefined
-            const chatgptLocked = isChatgptRow && chatgptDowngrade?.downgraded === true
+            const chatgptDowngraded = isChatgptRow && chatgptDowngrade?.downgraded === true
             const probeCooldownUntilMs = isChatgptRow
               ? parseProbeCooldownUntil(chatgptDowngrade?.probeCooldownUntil)
               : null
@@ -1943,7 +1955,7 @@ export function OAuthProvidersSection(
                   </div>
                 </div>
                 {sharingEligible && providerSharingItem?.autoPauseReason && (() => {
-                  if (chatgptLocked) return null
+                  if (providerState === 'on' || providerState === 'downgraded') return null
                   const notice = formatSharingAutoPauseNotice(locale, providerSharingItem.autoPauseReason, providerSharingItem.autoResumeAt)
                   if (!notice) return null
                   const tone = sharingAutoPauseTone(providerSharingItem.autoPauseReason)
@@ -1958,7 +1970,7 @@ export function OAuthProvidersSection(
                     </div>
                   )
                 })()}
-                {chatgptLocked && (
+                {chatgptDowngraded && (
                   <div className="ft-chatgpt-downgrade-notice" data-ft-chatgpt-downgrade-notice="1" role="alert">
                     {chatgptDowngrade?.requestedModel && chatgptDowngrade?.actualModel && chatgptDowngrade.actualModel !== chatgptDowngrade.requestedModel
                       ? t(locale, 'oauth.chatgpt.downgradeNotice', {
@@ -2034,7 +2046,6 @@ export function OAuthProvidersSection(
                 </div>
                 <div className="ft-oauth-row-actions">
                   {sharingEligible && (() => {
-                    const providerState = sharingProviderState(sharingStatus, row.id!)
                     const defaults = defaultSharingLimitsForProvider(row.id)
                     const currentMaxConcurrency =
                       typeof providerSharingItem?.maxConcurrency === 'number' && Number.isFinite(providerSharingItem.maxConcurrency)
@@ -2052,21 +2063,18 @@ export function OAuthProvidersSection(
                             className={`ft-sharing-badge ft-sharing-badge--${providerState}`}
                             data-ft-sharing-provider-state={providerState}
                           >
-                            {providerState === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+                            {sharingProviderStateLabel(locale, providerState)}
                           </span>
                           <button
                             type="button"
                             role="switch"
-                            aria-checked={providerState === 'on'}
-                            aria-disabled={chatgptLocked ? true : undefined}
+                            aria-checked={providerState !== 'paused'}
                             aria-label={t(locale, 'oauth.sharing.providerToggleAria', { name: row.displayName })}
                             className="ft-sharing-provider-toggle"
                             data-ft-sharing-provider-toggle={row.id!}
-                            data-ft-sharing-locked={chatgptLocked ? 'downgrade' : undefined}
-                            disabled={chatgptLocked || Boolean(busyProviderIds[row.id!]) || typeof window.api.modelAuthSharingSetProviderPaused !== 'function'}
+                            disabled={Boolean(busyProviderIds[row.id!]) || typeof window.api.modelAuthSharingSetProviderPaused !== 'function'}
                             onClick={(e) => {
                               e.stopPropagation()
-                              if (chatgptLocked) return
                               void handleSharingProviderToggle(row.id!)
                             }}
                           >
@@ -2192,7 +2200,7 @@ export function OAuthProvidersSection(
                     <button
                       type="button"
                       className={
-                        chatgptLocked
+                        chatgptDowngraded
                           ? 'ft-oauth-btn ft-oauth-btn-primary ft-chatgpt-recheck-btn ft-chatgpt-recheck-btn--prominent'
                           : 'ft-oauth-btn ft-oauth-btn-ghost ft-chatgpt-recheck-btn ft-chatgpt-recheck-btn--compact'
                       }

@@ -332,6 +332,7 @@ interface DesktopViewContainerStatus {
 
 
 type SharingDisplayState = 'on' | 'paused'
+type SharingProviderDisplayState = 'on' | 'paused' | 'cooling_down' | 'downgraded'
 
 interface ChatgptDowngradeStatus {
   downgraded: boolean
@@ -349,7 +350,7 @@ interface FatiaoSharingProviderItem {
   providerId: string
   displayName: string
   signedIn: boolean
-  state: SharingDisplayState
+  state: SharingProviderDisplayState
   paused: boolean
   matchedModelCount: number
   matchedModels: string[]

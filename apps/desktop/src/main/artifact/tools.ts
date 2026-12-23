@@ -37,7 +37,7 @@ import { appendDiag } from '../agent/agentDiag'
 
 // ── Image content validation ──
 
-const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg']
 
 function validateImageContent(content: { path?: string; dataUrl?: string }, sessionId: string): void {
   if (content.dataUrl !== undefined) {
@@ -180,7 +180,7 @@ export function csvRowCapWarning(
 ): string {
   return `[${UPLOAD_WARN_CSV_ROWS}] ${uploadWarning(UPLOAD_WARN_CSV_ROWS, { name, rows, limit }).message}`
 }
-const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
+const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'])
 const PREVIEW_INLINE_LIMIT = 512 * 1024
 
 // `${sessionId}|${relFromCwd}` → { id, hash }，路径 + 内容指纹去重：内容相同复用旧卡，内容变则新建卡保留历史。
@@ -556,6 +556,12 @@ async function buildImportedContent(
       if (entry) return entry
     }
   }
+  // Explicit file-delivery request (issue #108): non-Office files become plain `file` cards
+  // instead of being auto-converted to document/html/image/spreadsheet. Office sources keep their
+  // existing conversion/preview road below (`.wps` is not an Office conversion ext).
+  if (preferFile && !isOfficeExt(ext)) {
+    return fileFallback(relFromCwd, sessionId, sessionCwd)
+  }
   if (ext === '.md' || ext === '.mdx') {
     let markdown: string
     try {
@@ -841,10 +847,6 @@ async function buildImportedContent(
       if (engineFailure) return { ...card, warnings: [`[${engineFailure.code}] ${engineFailure.message}`] }
       return warnings.length ? { ...card, warnings } : card
     }
-  }
-  if (preferFile) {
-    // Non-office preferFile: file card (preview only for office types above)
-    return fileFallback(relFromCwd, sessionId, sessionCwd)
   }
   return fileFallback(relFromCwd, sessionId, sessionCwd)
 }

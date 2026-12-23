@@ -235,6 +235,7 @@ const {
   isValidBscAddress,
   isValidPayoutTxHash,
   normalizeChatgptDowngrade,
+  normalizeProviderDisplayState,
   normalizeSharingSnapshot,
   parseUsdToUnits,
   sharingMasterState,
@@ -376,6 +377,25 @@ try {
   check('provider state: paused provider paused', sharingProviderState(norm, 'omp-pass') === 'paused')
   check('provider state: unknown provider follows master on', sharingProviderState(norm, 'deepseek-oauth') === 'on')
   check('provider state: master off forces paused', sharingProviderState(bareNorm, 'google-antigravity-acp') === 'paused')
+  check('normalizeProviderDisplayState recognizes all four provider states',
+    normalizeProviderDisplayState('on', false) === 'on' &&
+      normalizeProviderDisplayState('paused', true) === 'paused' &&
+      normalizeProviderDisplayState('cooling_down', false) === 'cooling_down' &&
+      normalizeProviderDisplayState('downgraded', false) === 'downgraded' &&
+      normalizeProviderDisplayState('bogus', true) === 'on' &&
+      normalizeProviderDisplayState(undefined, false) === 'paused')
+  const standbyNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'cooling_down', paused: false },
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'downgraded', paused: false },
+    ],
+  }))
+  check('normalizeSharingSnapshot preserves cooling_down and downgraded provider states',
+    standbyNorm?.providers.find((p) => p.providerId === 'deepseek-oauth')?.state === 'cooling_down' &&
+      standbyNorm?.providers.find((p) => p.providerId === 'kimi-oauth')?.state === 'downgraded' &&
+      sharingProviderState(standbyNorm, 'deepseek-oauth') === 'cooling_down' &&
+      sharingProviderState(standbyNorm, 'kimi-oauth') === 'downgraded',
+    JSON.stringify(standbyNorm?.providers))
 
   // ── i18n parity for sharing keys ─────────────────────────────────────────
   console.log('\n[3] i18n parity')
@@ -385,8 +405,16 @@ try {
     const missing = sharingKeys.filter((k) => !t(loc, k) || t(loc, k) === k)
     check(`all sharing keys present in ${loc}`, missing.length === 0, missing.slice(0, 3).join(','))
   }
-  check('zh status labels are exactly 开启/暂停', t('zh', 'oauth.sharing.statusOn') === '开启' && t('zh', 'oauth.sharing.statusPaused') === '暂停')
-  check('en status labels are exactly On/Paused', t('en', 'oauth.sharing.statusOn') === 'On' && t('en', 'oauth.sharing.statusPaused') === 'Paused')
+  check('zh status labels are exactly 开启/暂停/额度冷却中/降智中',
+    t('zh', 'oauth.sharing.statusOn') === '开启' &&
+      t('zh', 'oauth.sharing.statusPaused') === '暂停' &&
+      t('zh', 'oauth.sharing.statusCoolingDown') === '额度冷却中' &&
+      t('zh', 'oauth.sharing.statusDowngraded') === '降智中')
+  check('en status labels are exactly On/Paused/Quota cooling down/Downgraded',
+    t('en', 'oauth.sharing.statusOn') === 'On' &&
+      t('en', 'oauth.sharing.statusPaused') === 'Paused' &&
+      t('en', 'oauth.sharing.statusCoolingDown') === 'Quota cooling down' &&
+      t('en', 'oauth.sharing.statusDowngraded') === 'Downgraded')
   for (const loc of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
     const packPath = join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json')
     const pack = JSON.parse(readFileSync(packPath, 'utf8'))[loc]
@@ -394,7 +422,27 @@ try {
     check(`all sharing keys present in locale-${loc} pack`, missing.length === 0, missing.slice(0, 3).join(','))
   }
   const zhHant = JSON.parse(readFileSync(join(HERE, '..', '..', '..', '..', 'resources', 'plugins', 'locale-zh-hant', 'hostLocales.json'), 'utf8'))['zh-hant']
-  check('zh-hant status labels are 開啟/暫停', zhHant['oauth.sharing.statusOn'] === '開啟' && zhHant['oauth.sharing.statusPaused'] === '暫停')
+  check('zh-hant status labels are 開啟/暫停/額度冷卻中/降智中',
+    zhHant['oauth.sharing.statusOn'] === '開啟' &&
+      zhHant['oauth.sharing.statusPaused'] === '暫停' &&
+      zhHant['oauth.sharing.statusCoolingDown'] === '額度冷卻中' &&
+      zhHant['oauth.sharing.statusDowngraded'] === '降智中')
+  const statusLabelExpectations = {
+    ar: ['تهدئة الحصة', 'منخفض الجودة'],
+    es: ['Cuota en enfriamiento', 'Degradado'],
+    ja: ['クォータ冷却中', 'ダウングレード中'],
+    ko: ['할당량 쿨다운 중', '다운그레이드됨'],
+    ru: ['Ожидание квоты', 'Понижен'],
+    vi: ['Hạn mức đang hồi', 'Đang bị hạ cấp'],
+    'zh-hant': ['額度冷卻中', '降智中'],
+  }
+  for (const [loc, [cooling, downgraded]] of Object.entries(statusLabelExpectations)) {
+    const packPath = join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json')
+    const pack = JSON.parse(readFileSync(packPath, 'utf8'))[loc]
+    check(`locale-${loc} status standby labels are exact`,
+      pack['oauth.sharing.statusCoolingDown'] === cooling && pack['oauth.sharing.statusDowngraded'] === downgraded,
+      JSON.stringify([pack['oauth.sharing.statusCoolingDown'], pack['oauth.sharing.statusDowngraded']]))
+  }
 
   // ── withdraw tab ─────────────────────────────────────────────────────────
   console.log('\n[4] withdraw tab')
@@ -939,8 +987,8 @@ try {
       },
     ],
   }))
-  check('sharingProviderState forces paused for downgraded chatgpt-api even when master is on',
-    sharingProviderState(downgradedActiveMaster, 'chatgpt-api') === 'paused',
+  check('sharingProviderState returns downgraded for downgraded chatgpt-api when master is on and not paused',
+    sharingProviderState(downgradedActiveMaster, 'chatgpt-api') === 'downgraded',
     sharingProviderState(downgradedActiveMaster, 'chatgpt-api'))
   const downgradedTopLevel = normalizeSharingSnapshot(baseSnapshot({
     enabled: true,
@@ -950,9 +998,35 @@ try {
       { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, paused: false, state: 'on' },
     ],
   }))
-  check('sharingProviderState forces paused for top-level chatgptDowngrade too',
-    sharingProviderState(downgradedTopLevel, 'chatgpt-api') === 'paused',
+  check('sharingProviderState returns downgraded for top-level chatgptDowngrade too',
+    sharingProviderState(downgradedTopLevel, 'chatgpt-api') === 'downgraded',
     sharingProviderState(downgradedTopLevel, 'chatgpt-api'))
+  const downgradedManualPause = normalizeSharingSnapshot(baseSnapshot({
+    enabled: true,
+    state: 'on',
+    providers: [
+      {
+        providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, paused: true, state: 'downgraded',
+        matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade: { downgraded: true },
+      },
+    ],
+  }))
+  check('sharingProviderState keeps manually paused downgraded chatgpt-api as paused',
+    sharingProviderState(downgradedManualPause, 'chatgpt-api') === 'paused',
+    sharingProviderState(downgradedManualPause, 'chatgpt-api'))
+  const downgradedMasterOff = normalizeSharingSnapshot(baseSnapshot({
+    enabled: false,
+    state: 'paused',
+    providers: [
+      {
+        providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, paused: false, state: 'downgraded',
+        matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade: { downgraded: true },
+      },
+    ],
+  }))
+  check('sharingProviderState keeps downgraded chatgpt-api paused when master is off',
+    sharingProviderState(downgradedMasterOff, 'chatgpt-api') === 'paused',
+    sharingProviderState(downgradedMasterOff, 'chatgpt-api'))
   const allOnMaster = normalizeSharingSnapshot(baseSnapshot({ enabled: true, state: 'on' }))
   check('sharingProviderState forces paused for non-eligible nous-portal and github-copilot',
     sharingProviderState(allOnMaster, 'nous-portal') === 'paused'

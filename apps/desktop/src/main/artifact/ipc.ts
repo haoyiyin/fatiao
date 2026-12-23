@@ -492,6 +492,28 @@ export function getArtifactChangeNotifier(): ((change: { artifactId: string; ses
 
 // ── IPC registration ──
 
+/** Map a lowercase-without-dot image extension to its safe MIME type (issue #108). */
+export function imageMimeForExt(ext: string): string | null {
+  const e = ext.toLowerCase().replace(/^\./, '')
+  switch (e) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg'
+    case 'svg':
+      return 'image/svg+xml'
+    case 'png':
+      return 'image/png'
+    case 'gif':
+      return 'image/gif'
+    case 'webp':
+      return 'image/webp'
+    case 'bmp':
+      return 'image/bmp'
+    default:
+      return null
+  }
+}
+
 export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   setMainWindowGetter(getWin)
   getMainWindow = getWin
@@ -744,8 +766,22 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         try {
           const slidesEntry = [doc.sourcePath, doc.content.path].some((p) => typeof p === 'string' && /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(p.replace(/\\/g, '/')))
           if (!slidesEntry) {
+            const fileExt = extname(doc.content.path).toLowerCase()
+            const imageMime = imageMimeForExt(fileExt)
+            if (imageMime) {
+              // Safe image/SVG file-card preview (issue #108): read-path only, never persisted.
+              // Renderer paints it strictly via <img>, never raw <svg> DOM injection.
+              const abs = resolveFileArtifactAbs(doc)
+              const MAX_IMG = 12 * 1024 * 1024
+              if (statSync(abs).size <= MAX_IMG) {
+                const thumbDataUrl = `data:${imageMime};base64,${readFileSync(abs).toString('base64')}`
+                return success({ ...doc, content: { ...doc.content, thumbDataUrl } })
+              }
+              // Over-cap image (incl. SVG): never fall through to XML source text preview.
+              return success(doc)
+            }
             const abs = resolveFileArtifactAbs(doc)
-            const previewText = readTextPreview(abs, extname(doc.content.path).toLowerCase())
+            const previewText = readTextPreview(abs, fileExt)
             if (previewText) return success({ ...doc, content: { ...doc.content, previewText } })
           }
         } catch { /* missing/unreadable file → skeleton */ }
@@ -992,8 +1028,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const size = statSync(abs).size
       if (size > MAX_IMG) return failure('图片过大，无法预览。', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
       const ext = extname(abs).toLowerCase().replace('.', '')
-      const mime = ext === 'jpg' ? 'jpeg' : ext
-      const dataUrl = `data:image/${mime};base64,${readFileSync(abs).toString('base64')}`
+      const mime = imageMimeForExt(ext) ?? (ext === 'jpg' ? 'image/jpeg' : `image/${ext}`)
+      const dataUrl = `data:${mime};base64,${readFileSync(abs).toString('base64')}`
       return success({ dataUrl })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

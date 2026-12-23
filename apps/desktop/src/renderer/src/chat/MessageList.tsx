@@ -22,7 +22,7 @@ import ArtifactChatCard from './ArtifactChatCard'
 import { buildTurnProcessLayout, derivePreFirstTokenHint, shouldShowPreFirstTokenPending } from './turnProcessRailModel'
 import { TurnProcessRail } from './TurnProcessRail'
 import type { Session, KBTextSegment } from '../types/session'
-import { messageCardIds } from '../state/sessionHistory'
+import { messageCardIds, uniqueArtifactIds } from '../state/sessionHistory'
 import {
   clearMessageJump,
   messageDataSelector,
@@ -379,7 +379,7 @@ export default function MessageList({
   // assistant (same turnId, else same runId) so they render between thinking
   // and the answer — after the run ends they stay visible with the bubble.
   // #293: build turn process rail layout (pure function, view-level grouping)
-  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds } = buildTurnProcessLayout(displayMessages, isRunning)
+  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds, hoistedArtifactIdsByAssistantId, trailingArtifactIds } = buildTurnProcessLayout(displayMessages, isRunning)
 
   const toolsByAssistantId = new Map<string, typeof transcript>()
   const nestedToolIds = new Set<string>()
@@ -726,7 +726,10 @@ export default function MessageList({
       ))}
       {paintMessages.map((m, i) => {
           // Artifact cards for this row (assistant artifactIds; deduped by role).
-          const cardIds = messageCardIds(m)
+          // Hoisted ids come from consumed intermediate empty assistant rows in
+          // the same rail segment, so import/create/update cards never disappear.
+          const hoistedIds = m.role === 'assistant' ? hoistedArtifactIdsByAssistantId.get(m.id) : undefined
+          const cardIds = hoistedIds && hoistedIds.length > 0 ? uniqueArtifactIds([...hoistedIds, ...messageCardIds(m)]) : messageCardIds(m)
           return (
           // #203：分隔条与消息是兄弟节点，外面这层 Fragment 只为了把 key 挂到
           // 数组项上（map 返回的元素必须有 key），里面的 Fragment 保持原样。
@@ -810,6 +813,23 @@ export default function MessageList({
               <TurnProcessRail key={trailingActiveRail.turnKey} group={trailingActiveRail} />
             </div>
           </div>
+        </div>
+      )}
+      {trailingArtifactIds.length > 0 && (
+        <div className="ft-artifact-card-group">
+          {trailingArtifactIds.map((aid) => {
+            const a = active?.artifacts.find((x) => x.id === aid)
+            if (!a) return null
+            return (
+              <ArtifactChatCard
+                key={a.id}
+                artifact={a}
+                onOpen={() =>
+                  dispatch({ type: 'ui/selectArtifact', sessionId: active!.id, artifactId: a.id })
+                }
+              />
+            )
+          })}
         </div>
       )}
       {showPending && (

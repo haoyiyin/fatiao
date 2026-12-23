@@ -13,8 +13,10 @@
 import assert from 'node:assert/strict'
 import {
   MAX_AUTO_RESUME_HORIZON_MS,
+  NO_RESET_QUOTA_RETRY_MS,
   classifyUpstreamRejectionBody,
   evaluateSharingQuotaAvailability,
+  isHardSharingPauseReason,
   sharingErrorPrefixForReason,
 } from './quotaPolicy.ts'
 
@@ -370,5 +372,13 @@ eq(sharingErrorPrefixForReason('insufficient_balance'), 'E_SHARING_INSUFFICIENT_
 eq(sharingErrorPrefixForReason('plan_expired'), 'E_SHARING_PLAN_EXPIRED')
 eq(sharingErrorPrefixForReason('account_banned'), 'E_SHARING_ACCOUNT_BANNED')
 eq(sharingErrorPrefixForReason('quota_unavailable'), 'E_SHARING_QUOTA_UNAVAILABLE')
+
+// ── #109 standby policy: hard pause reasons vs recoverable quota_exhausted ──
+eq(NO_RESET_QUOTA_RETRY_MS, 30 * 60 * 1000, 'no-reset background recheck default is 30 minutes')
+eq(isHardSharingPauseReason('insufficient_balance'), true)
+eq(isHardSharingPauseReason('plan_expired'), true)
+eq(isHardSharingPauseReason('account_banned'), true)
+eq(isHardSharingPauseReason('quota_unavailable'), true)
+eq(isHardSharingPauseReason('quota_exhausted'), false, 'quota_exhausted is recoverable standby, not hard pause')
 
 console.log(`quotaPolicy.selfcheck: ${n} assertions passed`)

@@ -232,12 +232,14 @@ function sanitizeSharingProviderAutoPause(raw: unknown): Record<string, Provider
     if (!pausedAt) continue
     const rawAutoResumeAt = sanitizeSharingIsoTimestamp(entry.autoResumeAt)
     const autoResumeAt = reason === 'quota_exhausted' ? rawAutoResumeAt : undefined
-    const autoResumeEligible =
-      entry.autoResumeEligible === true && reason === 'quota_exhausted' && autoResumeAt !== undefined
+    const rawNextCheckAt = sanitizeSharingIsoTimestamp(entry.nextCheckAt)
+    const nextCheckAt = reason === 'quota_exhausted' ? rawNextCheckAt : undefined
+    const autoResumeEligible = entry.autoResumeEligible === true && reason === 'quota_exhausted'
     out[providerId] = {
       reason,
       pausedAt,
       ...(autoResumeAt ? { autoResumeAt } : {}),
+      ...(nextCheckAt ? { nextCheckAt } : {}),
       autoResumeEligible,
     }
   }

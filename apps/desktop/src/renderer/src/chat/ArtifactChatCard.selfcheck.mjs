@@ -11,9 +11,10 @@
  */
 import { readFileSync, writeFileSync, mkdirSync, rmSync, mkdtempSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
+import { registerHooks } from 'node:module'
 import { createJiti } from 'jiti'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -79,6 +80,24 @@ function checkCard(s) {
   if (!s.includes("raw['thumbDataUrl']")) {
     fails.push('artifact:changed handler does not look for thumbDataUrl')
   }
+  if (!/data-ft-artifact-save=\{artifact\.id\}/.test(s)) {
+    fails.push('missing quick Save As button (data-ft-artifact-save)')
+  }
+  if (!/data-ft-artifact-ext=\{fileExt\}/.test(s)) {
+    fails.push('missing file-extension badge (data-ft-artifact-ext)')
+  }
+  if (!s.includes('artifactSaveFile') || !s.includes('artifactExport')) {
+    fails.push('quick Save As is not wired to artifactSaveFile/artifactExport')
+  }
+  if (!s.includes("t(locale, 'artifact.action.saveAs')")) {
+    fails.push('quick Save As does not reuse artifact.action.saveAs')
+  }
+  if (!s.includes('htmlSource?.sourcePath ?? artifact.title')) {
+    fails.push('file extension badge does not derive from sourcePath/title')
+  }
+  if (!s.includes('useSettings') || !/return settings\?\.locale \|\| 'zh'/.test(s)) {
+    fails.push('card locale does not read settings with zh fallback')
+  }
   return fails
 }
 
@@ -129,6 +148,15 @@ function checkIpc(s) {
   }
   if (!/content: \{ \.\.\.doc\.content, previewText \}/.test(s)) {
     fails.push('artifact:get does not attach previewText to the returned content')
+  }
+  if (!/imageMimeForExt/.test(s)) {
+    fails.push('artifact:getImage missing image MIME helper')
+  }
+  if (!/case 'svg':\s*\n\s*return 'image\/svg\+xml'/.test(s)) {
+    fails.push('image MIME helper does not map svg -> image/svg+xml')
+  }
+  if (!/thumbDataUrl/.test(s)) {
+    fails.push('artifact:get missing read-path thumbDataUrl for image file cards')
   }
   return fails
 }
@@ -254,6 +282,101 @@ try {
   assert(isSlidesEntryPath(sourcePath) === true, 'renderer isSlidesEntryPath accepts the imported sourcePath')
 } finally {
   rmSync(root, { recursive: true, force: true })
+}
+
+// ── Issue #108 behavioral: IPC image MIME + file-card thumbDataUrl, no previewText fallback ──
+{
+  const stubDir = mkdtempSync(join(tmpdir(), 'fatiao-lane-108-electron-'))
+  const root2 = mkdtempSync(join(tmpdir(), 'fatiao-lane-108-ipc-'))
+  try {
+    const STUB = join(stubDir, 'electronStub.mjs')
+    writeFileSync(
+      STUB,
+      `
+globalThis.__fatiaoIpcHandlers = new Map();
+export const app={getPath:()=>'/tmp',getAppPath:()=>'/tmp',getVersion:()=>'0',isPackaged:false,on:()=>{},once:()=>{},whenReady:()=>Promise.resolve(),quit:()=>{}};
+export const ipcMain={handle:(ch,fn)=>{globalThis.__fatiaoIpcHandlers.set(ch,fn)},on:()=>{},removeHandler:()=>{}};
+export const ipcRenderer={on:()=>{},invoke:async()=>{}};
+export const dialog={showOpenDialog:async()=>({canceled:true}),showSaveDialog:async()=>({canceled:true})};
+export const shell={openExternal:async()=>{},openPath:async()=>''};
+export const BrowserWindow={getAllWindows:()=>[],fromWebContents:()=>null};
+export const session={defaultSession:{}};
+export default {app,ipcMain,dialog,shell,BrowserWindow,session};
+`,
+      'utf8',
+    )
+    const worktreeShared = join(here, '../../../../../../packages/shared/src/index.ts')
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === 'electron') return nextResolve(pathToFileURL(STUB).href, context)
+        if (specifier === '@fatiao/shared') return nextResolve(pathToFileURL(worktreeShared).href, context)
+        return nextResolve(specifier, context)
+      },
+    })
+    process.env.FATIAO_DATA_ROOT = root2
+    setArtifactDataRoot(root2)
+    setSessionsDataRoot(root2)
+    const sid = 'sess_lane_108_ipc'
+    const cwd2 = join(root2, 'sessions', '20261008', '090000')
+    mkdirSync(cwd2, { recursive: true })
+    mkdirSync(join(root2, 'sessions'), { recursive: true })
+    writeFileSync(
+      join(root2, 'sessions', 'index.json'),
+      JSON.stringify({
+        version: 1,
+        items: [
+          {
+            sessionId: sid,
+            relativeDir: '20261008/090000',
+            createdDate: '20261008',
+            folderName: '090000',
+            createdAt: Date.now(),
+          },
+        ],
+      }),
+    )
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
+    const svgPath = join(cwd2, 'vector.svg')
+    writeFileSync(svgPath, svgText)
+
+    const imgMeta = await importSessionCwdFile({ absPath: svgPath, sessionCwd: cwd2, sessionId: sid })
+    assert(imgMeta && imgMeta.format === 'image', '108: svg default import is image')
+    const fileMeta = await importSessionCwdFile({ absPath: svgPath, sessionCwd: cwd2, sessionId: sid, preferFile: true })
+    assert(fileMeta && fileMeta.format === 'file', '108: svg preferFile import is file')
+
+    // Native tsx import of the real ipc.ts (stubbed electron) exercises the actual handlers.
+    const nativeStore = await import(pathToFileURL(join(artifactDir, 'store.ts')).href)
+    const nativeSession = await import(pathToFileURL(join(artifactDir, '../session/store.ts')).href)
+    nativeStore.setArtifactDataRoot(root2)
+    nativeSession.setSessionsDataRoot(root2)
+    const ipcMod = await import(pathToFileURL(join(artifactDir, 'ipc.ts')).href + '?fresh=108')
+    const fakeWin = { webContents: { id: 1, mainFrame: { frameTreeNodeId: 1 } }, isDestroyed: () => false }
+    ipcMod.registerArtifactIpc(() => fakeWin)
+    const handlers = globalThis.__fatiaoIpcHandlers
+    const getImage = handlers.get('artifact:getImage')
+    const getArtifact = handlers.get('artifact:get')
+    assert(typeof getImage === 'function' && typeof getArtifact === 'function', '108: artifact ipc handlers registered')
+
+    const imgRes = await getImage({ sender: fakeWin.webContents }, { id: imgMeta.id })
+    assert(imgRes && imgRes.ok === true, '108: artifact:getImage ok for svg')
+    const expectedDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgText).toString('base64')}`
+    assert(imgRes.value?.dataUrl === expectedDataUrl, '108: artifact:getImage maps svg -> image/svg+xml data URL')
+
+    const getRes = await getArtifact({ sender: fakeWin.webContents }, { id: fileMeta.id })
+    assert(getRes && getRes.ok === true, '108: artifact:get ok for svg file card')
+    assert(
+      getRes.value?.content?.thumbDataUrl === expectedDataUrl,
+      '108: artifact:get attaches data:image/svg+xml thumbDataUrl to file card',
+    )
+    assert(
+      getRes.value?.content?.previewText === undefined,
+      '108: svg file card must not fall back to XML previewText',
+    )
+  } finally {
+    delete globalThis.__fatiaoIpcHandlers
+    rmSync(root2, { recursive: true, force: true })
+    rmSync(stubDir, { recursive: true, force: true })
+  }
 }
 
 function sha256Of(p) {

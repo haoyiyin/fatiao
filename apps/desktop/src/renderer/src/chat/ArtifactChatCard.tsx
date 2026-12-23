@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react'
-import type { CSSProperties, KeyboardEvent } from 'react'
+import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react'
 import type { Artifact } from '../types/session'
-import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined, FilePdfOutlined } from '@ant-design/icons'
+import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined, FilePdfOutlined, DownloadOutlined } from '@ant-design/icons'
 import { displayArtifactTitle, formatOf } from '../output/formats'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
 import { toEditorContent } from '../output/artifactContent'
 const PdfThumb = lazy(() => import('../output/pdf/PdfViewer').then((m) => ({ default: m.PdfThumb })))
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
@@ -66,7 +68,30 @@ function htmlThumbText(content: unknown): string {
   return ''
 }
 
+/** Locale for card chrome; falls back to zh if a standalone render has no SettingsProvider. */
+function useSafeLocale(): string {
+  try {
+    const { settings } = useSettings()
+    return settings?.locale || 'zh'
+  } catch {
+    return 'zh'
+  }
+}
+
+/** Uppercase file-extension badge (1–8 alphanumerics after the final dot; dotfiles excluded). */
+function fileExtLabel(source: string | undefined, fallbackTitle: string): string {
+  const raw = (source ?? fallbackTitle ?? '').trim()
+  const base = raw.split(/[\\/]/).pop() ?? ''
+  if (!base || base.startsWith('.')) return ''
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return ''
+  const ext = base.slice(dot + 1)
+  if (!/^[A-Za-z0-9]{1,8}$/.test(ext)) return ''
+  return ext.toUpperCase()
+}
+
 export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardProps): JSX.Element {
+  const locale = useSafeLocale()
   const [htmlSource, setHtmlSource] = useState<HtmlThumbSource | null>(null)
   const [srcDoc, setSrcDoc] = useState<string | null>(null)
   const [inView, setInView] = useState(false)
@@ -280,10 +305,29 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     }
   }
 
+  const showSaveAction =
+    artifact.format === 'file' || artifact.format === 'office' || artifact.format === 'image'
+  const saveLabel = t(locale, 'artifact.action.saveAs')
+  const fileExt =
+    artifact.format === 'file' ? fileExtLabel(htmlSource?.sourcePath ?? artifact.title, artifact.title) : ''
+  const onSaveClick = (e: MouseEvent<HTMLButtonElement>): void => {
+    e.stopPropagation()
+    e.preventDefault()
+    if (artifact.format === 'image') {
+      void window.api?.artifactExport?.({ id: artifact.id })
+    } else {
+      void window.api?.artifactSaveFile?.({ id: artifact.id })
+    }
+  }
+  const onSaveKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    e.stopPropagation()
+  }
+
   return (
     <div
       ref={rootRef}
       className="ft-artifact-card"
+      data-ft-has-save={showSaveAction ? '1' : undefined}
       role="button"
       tabIndex={0}
       aria-label={displayTitle}
@@ -352,6 +396,24 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       ) : (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb--skeleton" aria-hidden="true" />
       )}
+      {fileExt ? (
+        <span className="ft-artifact-card-ext" data-ft-artifact-ext={fileExt}>
+          {fileExt}
+        </span>
+      ) : null}
+      {showSaveAction ? (
+        <button
+          type="button"
+          className="ft-artifact-card-save"
+          data-ft-artifact-save={artifact.id}
+          aria-label={saveLabel}
+          title={saveLabel}
+          onClick={onSaveClick}
+          onKeyDown={onSaveKeyDown}
+        >
+          <DownloadOutlined />
+        </button>
+      ) : null}
       <span className="ft-artifact-card-name">{displayTitle}</span>
     </div>
   )

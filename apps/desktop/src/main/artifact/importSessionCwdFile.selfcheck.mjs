@@ -118,6 +118,43 @@ try {
   const tall = await card('tall.csv')
   assert(tall && tall.format === 'file', `2001-row csv → file (got ${tall && tall.format})`)
 
+  // ── Issue #108: SVG image preview + preferFile:true delivery ──
+  {
+    const SVG_SRC =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="#f00"/></svg>'
+    write('vector.svg', SVG_SRC)
+    const svgDefault = await card('vector.svg')
+    assert(svgDefault && svgDefault.format === 'image', `svg default → image (got ${svgDefault && svgDefault.format})`)
+    const svgFile = await importSessionCwdFile({
+      absPath: join(cwd, 'vector.svg'),
+      sessionCwd: cwd,
+      sessionId,
+      preferFile: true,
+    })
+    assert(svgFile && svgFile.format === 'file', `svg preferFile:true → file (got ${svgFile && svgFile.format})`)
+    assert(svgDefault && svgFile && svgFile.id !== svgDefault.id, 'svg preferFile yields distinct card hash (image vs file)')
+    const svgBack = await card('vector.svg')
+    assert(svgBack && svgBack.format === 'image', `svg toggle back → image (got ${svgBack && svgBack.format})`)
+
+    write('page.html', '<h1>hi</h1>')
+    const htmlDefault = await card('page.html')
+    assert(htmlDefault && htmlDefault.format === 'html', `html default → html (got ${htmlDefault && htmlDefault.format})`)
+    const htmlFile = await importSessionCwdFile({
+      absPath: join(cwd, 'page.html'),
+      sessionCwd: cwd,
+      sessionId,
+      preferFile: true,
+    })
+    assert(htmlFile && htmlFile.format === 'file', `html preferFile:true → file (got ${htmlFile && htmlFile.format})`)
+    const mdFile = await importSessionCwdFile({
+      absPath: join(cwd, 'note.md'),
+      sessionCwd: cwd,
+      sessionId,
+      preferFile: true,
+    })
+    assert(mdFile && mdFile.format === 'file', `md preferFile:true → file (got ${mdFile && mdFile.format})`)
+  }
+
   // ── Slides project entry: title = project folder name; thumbnail degrades without electron ──
   {
     mkdirSync(join(cwd, 'wangba-deck', 'slides', 'inv'), { recursive: true })
