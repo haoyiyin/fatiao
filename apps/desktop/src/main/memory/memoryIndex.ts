@@ -2,7 +2,7 @@
 // Host-owned port of the legacy memory pack memoryIndex.js.
 // Null db → soft fail.
 
-import { openMemoryDb } from './memoryDb.js'
+import { openMemoryDb } from './memoryDb'
 
 // Inlined from memoryStore to avoid circular dependency.
 function stripMetadata(text: string): string {

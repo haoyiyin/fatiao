@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { scanMemoryContent } from './contentScanner.js'
+import { scanMemoryContent } from './contentScanner'
 import {
   stripMetadata,
   addMemoryEntry,
@@ -17,13 +17,13 @@ import {
   memoryDirForBot,
   sessionRootForBot,
   resolveBotId,
-} from './memoryStore.js'
-import { upsertMemory, deleteMemory, searchMemories } from './memoryIndex.js'
-import { searchSessions } from './sessionIndex.js'
-import { setMemoryDatabase } from './memoryDb.js'
-import { buildMemoryPolicyAppendix } from './memoryPolicy.js'
-import { onUserMessage, onAssistantTurnEnd, runEndLearn, resetMemoryLearn, type LearnDeps } from './memoryLearn.js'
-import { enqueueLlmCall, isBusyAfterRetry } from './llmQueue.js'
+} from './memoryStore'
+import { upsertMemory, deleteMemory, searchMemories } from './memoryIndex'
+import { searchSessions } from './sessionIndex'
+import { setMemoryDatabase } from './memoryDb'
+import { buildMemoryPolicyAppendix } from './memoryPolicy'
+import { onUserMessage, onAssistantTurnEnd, runEndLearn, resetMemoryLearn, type LearnDeps } from './memoryLearn'
+import { enqueueLlmCall, isBusyAfterRetry } from './llmQueue'
 
 export const MEMORY_TOOL_NAMES = ['memory', 'memory_search', 'session_search'] as const
 

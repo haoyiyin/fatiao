@@ -9,7 +9,7 @@
 import { join, resolve, relative, isAbsolute } from 'node:path'
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, rmSync } from 'node:fs'
 
-import { closeMemoryDb } from './memoryDb.js'
+import { closeMemoryDb } from './memoryDb'
 
 export const ENTRY_DELIMITER = '\n§\n'
 

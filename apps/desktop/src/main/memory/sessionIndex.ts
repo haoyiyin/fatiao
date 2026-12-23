@@ -7,7 +7,7 @@
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
-import { openMemoryDb } from './memoryDb.js'
+import { openMemoryDb } from './memoryDb'
 
 function sanitizeFtsQuery(query: string): string {
   let cleaned = query

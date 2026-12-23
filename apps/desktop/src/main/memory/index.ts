@@ -3,16 +3,16 @@
 // session search, extension factory and UI-facing helpers so host callers can
 // drop the `memory` plugin pack entirely in Lane 118-C.
 
-export * from './contentScanner.js'
-export * from './correctionDetect.js'
-export * from './llmQueue.js'
-export * from './memoryDb.js'
-export * from './memoryIndex.js'
-export * from './memoryStore.js'
-export * from './memoryPolicy.js'
-export * from './memoryLearn.js'
-export * from './sessionIndex.js'
-export * from './extension.js'
+export * from './contentScanner'
+export * from './correctionDetect'
+export * from './llmQueue'
+export * from './memoryDb'
+export * from './memoryIndex'
+export * from './memoryStore'
+export * from './memoryPolicy'
+export * from './memoryLearn'
+export * from './sessionIndex'
+export * from './extension'
 
 import { join } from 'node:path'
 import {
@@ -26,8 +26,8 @@ import {
   type AddMemoryEntryResult,
   type ListMemoryEntriesResult,
   type MemoryTarget,
-} from './memoryStore.js'
-import { createMemoryOpsExecutor, type MemoryOp, type MemoryOpsExecutor } from './memoryLearn.js'
+} from './memoryStore'
+import { createMemoryOpsExecutor, type MemoryOp, type MemoryOpsExecutor } from './memoryLearn'
 
 const MEMORY_TARGETS: readonly MemoryTarget[] = ['user', 'memory', 'failure']
 

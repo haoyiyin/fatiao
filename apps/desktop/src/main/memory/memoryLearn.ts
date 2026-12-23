@@ -3,8 +3,8 @@
 // The caller injects the LLM call (`completeSimple`) and the optional
 // cross-pack `refineOnce` seam (`hostCall`).
 
-import { scanMemoryContent } from './contentScanner.js'
-import { detectCorrection, type CorrectionMatch } from './correctionDetect.js'
+import { scanMemoryContent } from './contentScanner'
+import { detectCorrection, type CorrectionMatch } from './correctionDetect'
 import {
   addMemoryEntry,
   removeMemoryEntry,
@@ -17,14 +17,14 @@ import {
   atomicWriteTarget,
   parseEntries,
   type MemoryTarget,
-} from './memoryStore.js'
-import { upsertMemory, deleteMemory } from './memoryIndex.js'
-import { openMemoryDb } from './memoryDb.js'
-import { ensureSessionIndex } from './sessionIndex.js'
+} from './memoryStore'
+import { upsertMemory, deleteMemory } from './memoryIndex'
+import { openMemoryDb } from './memoryDb'
+import { ensureSessionIndex } from './sessionIndex'
 import { createHash } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { isBusyAfterRetry } from './llmQueue.js'
+import { isBusyAfterRetry } from './llmQueue'
 
 export const DEFAULT_REVIEW_INTERVAL = 10
 export const DEFAULT_FLUSH_MIN_TURNS = 6
