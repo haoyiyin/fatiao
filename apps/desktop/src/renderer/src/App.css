@@ -8706,3 +8706,212 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-approval-settings-actions {
   min-height: 24px;
 }
+
+/* Issue #120 — Bot Config ▸ Credentials + in-chat vault prompt card. */
+.ft-credentials-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.ft-credentials-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ft-credentials-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ft-text);
+}
+.ft-credentials-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ft-credential-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--ft-bg-surface);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+}
+.ft-credential-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-credential-label {
+  color: var(--ft-text);
+  font-size: 13px;
+}
+.ft-credential-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ft-credential-tag {
+  margin-inline-end: 0;
+  background: var(--ft-bg-muted);
+  border: var(--ft-border);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+}
+.ft-credential-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-credential-secret {
+  color: var(--ft-text);
+  font-family: var(--ft-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.ft-credential-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  background: var(--ft-ok-bg);
+  color: var(--ft-ok);
+  border-radius: var(--ft-radius-sm);
+  font-size: 11px;
+}
+.ft-credential-notes {
+  color: var(--ft-text-muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.ft-credential-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ft-credential-form {
+  display: flex;
+  flex-direction: column;
+}
+.ft-vault-prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 8px;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-md);
+}
+.ft-vault-prompt-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ft-vault-prompt-icon {
+  color: var(--ft-primary);
+  font-size: 16px;
+  margin-top: 2px;
+}
+.ft-vault-prompt-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.ft-vault-prompt-title {
+  color: var(--ft-text);
+  font-size: 13px;
+}
+.ft-vault-prompt-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ft-vault-prompt-tag {
+  margin-inline-end: 0;
+  background: var(--ft-bg-muted);
+  border: var(--ft-border);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+}
+.ft-vault-prompt-existing {
+  font-size: 11px;
+}
+.ft-vault-prompt-count {
+  color: var(--ft-text-muted);
+  font-size: 11px;
+}
+.ft-vault-prompt-reason {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-vault-prompt-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--ft-bg-muted);
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-vault-prompt-notice-icon {
+  color: var(--ft-ok);
+  margin-top: 2px;
+}
+.ft-vault-prompt-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.ft-vault-prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-vault-prompt-label {
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-vault-prompt-error {
+  color: var(--ft-danger-text);
+  font-size: 11px;
+}
+.ft-vault-prompt-select {
+  height: 32px;
+  padding: 4px 8px;
+  background: var(--ft-bg);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text);
+}
+.ft-vault-prompt-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-vault-prompt-alert {
+  border-radius: var(--ft-radius-sm);
+}
+.ft-vault-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

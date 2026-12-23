@@ -2,7 +2,7 @@
  * #252 — Bot Config view model. Pure: no React, no IPC, no i18n (labels are the
  * caller's job), so `layout/multiBotUi.selfcheck.mjs` can drive the real rules.
  *
- * The six tabs are the product contract for a bot's config surface. Two rules
+ * The seven tabs are the product contract for a bot's config surface. Two rules
  * live here rather than in JSX because they are the ones that can bite:
  *   · `default` is the pre-#248 install and must never be deletable (host side:
  *     `main/bots/types.ts#IMMUTABLE_BOT_IDS` + `E_BOT_DEFAULT_IMMUTABLE`);
@@ -15,7 +15,7 @@
  */
 import { DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
 
-export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'plugins', 'cron', 'channels'] as const
+export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'plugins', 'cron', 'channels', 'credentials'] as const
 export type BotConfigTab = (typeof BOT_CONFIG_TABS)[number]
 
 /** i18n keys, one per tab, in tab order. */
@@ -26,6 +26,7 @@ export const BOT_CONFIG_TAB_KEYS: Record<BotConfigTab, string> = {
   plugins: 'bot.tab.plugins',
   cron: 'bot.tab.cron',
   channels: 'bot.tab.channels',
+  credentials: 'bot.tab.credentials',
 }
 
 export interface BotConfigTabSpec {
@@ -54,7 +55,7 @@ export function needsDeleteConfirm(botId: string | null | undefined): boolean {
 }
 
 /** What the delete confirmation warns about — one row each, mapped to i18n in the modal. */
-export const DELETE_IMPACT_KEYS = ['sessions', 'memory', 'skills', 'cron', 'channels'] as const
+export const DELETE_IMPACT_KEYS = ['sessions', 'memory', 'skills', 'cron', 'channels', 'credentials'] as const
 
 /** Where the UI goes after a successful delete: `default`'s main chat. */
 export function mainChatAfterBotDelete(botId: string | null | undefined): string {

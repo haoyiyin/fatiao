@@ -1,0 +1,181 @@
+// why: The in-chat vault prompt card is a security boundary: it must only show
+//      prompts for the active session, never leak a typed secret into the next
+//      request, send create vs update payloads without dropping an existing
+//      secret when left blank, and mount in BOTH composers without adding a
+//      document-level keydown listener.
+// run: node --import tsx apps/desktop/src/renderer/src/chat/vaultPromptCard.selfcheck.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const read = (...parts) => readFileSync(join(HERE, ...parts), 'utf8')
+
+const {
+  parseDomainInput,
+  applyVaultPromptLog,
+  createVaultPromptForm,
+  validateVaultPromptForm,
+  buildVaultPromptPayload,
+} = await import('./VaultPromptCard.tsx')
+
+let passed = 0
+let failed = 0
+function check(name, fn) {
+  try {
+    fn()
+    passed++
+    console.log(`PASS  ${name}`)
+  } catch (err) {
+    failed++
+    console.log(`FAIL  ${name}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+const loginReq = {
+  requestId: 'req_1',
+  botId: 'bot_a',
+  mode: 'create',
+  kind: 'login',
+  label: 'Intranet',
+  domains: ['intranet.example.com'],
+  username: 'alice',
+  reason: 'Sign in to the dashboard',
+}
+
+const updateKeyReq = {
+  requestId: 'req_2',
+  botId: 'bot_a',
+  mode: 'update',
+  kind: 'api_key',
+  credentialId: 'cred_9',
+  existingLabel: 'Billing API',
+  label: 'Billing API',
+  allowedDomains: ['api.billing.example.com'],
+  authScheme: 'header',
+  headerName: 'X-API-Key',
+  allowBashEnv: true,
+  envVarName: 'BILLING_API_KEY',
+}
+
+check('domain parser matches the shared normalization', () => {
+  assert.deepEqual(parseDomainInput('Example.com, https://app.example.com/x\nEXAMPLE.com'), ['example.com', 'app.example.com'])
+})
+
+check('queue reducer is session-scoped and handles resolved/terminal events', () => {
+  let q = []
+  q = applyVaultPromptLog(q, { sessionId: 'other', kind: 'vault_prompt', vaultPrompt: { ...loginReq, requestId: 'x' } }, 'sess_1')
+  assert.equal(q.length, 0, 'other-session prompt must be ignored')
+  q = applyVaultPromptLog(q, { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: loginReq }, 'sess_1')
+  q = applyVaultPromptLog(q, { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: loginReq }, 'sess_1')
+  assert.equal(q.length, 1, 'duplicate requestId must not enqueue twice')
+  const q2 = applyVaultPromptLog(q, { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: { ...loginReq, requestId: 'req_2' } }, 'sess_1')
+  assert.equal(q2.length, 2)
+  const afterResolved = applyVaultPromptLog(q2, { sessionId: 'sess_1', kind: 'vault_prompt_resolved', requestId: 'req_1', vaultPromptResolved: { requestId: 'req_1', outcome: 'saved' } }, 'sess_1')
+  assert.deepEqual(afterResolved.map((p) => p.requestId), ['req_2'])
+  for (const kind of ['done', 'cancelled', 'error']) {
+    assert.deepEqual(applyVaultPromptLog(afterResolved, { sessionId: 'sess_1', kind }, 'sess_1'), [], `${kind} must clear pending`)
+  }
+  assert.deepEqual(applyVaultPromptLog([], { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: loginReq }, null), [])
+})
+
+check('form prefill copies non-secret fields and starts with an empty secret', () => {
+  const form = createVaultPromptForm(loginReq)
+  assert.equal(form.label, 'Intranet')
+  assert.equal(form.domains, 'intranet.example.com')
+  assert.equal(form.username, 'alice')
+  assert.equal(form.secret, '')
+  const keyForm = createVaultPromptForm(updateKeyReq)
+  assert.equal(keyForm.authScheme, 'header')
+  assert.equal(keyForm.headerName, 'X-API-Key')
+  assert.equal(keyForm.allowBashEnv, true)
+  assert.equal(keyForm.envVarName, 'BILLING_API_KEY')
+  assert.equal(keyForm.secret, '')
+})
+
+check('create validation requires a secret; update validation allows blank secret', () => {
+  const createForm = createVaultPromptForm(loginReq)
+  assert.equal(validateVaultPromptForm(createForm).ok, false)
+  assert.ok(validateVaultPromptForm(createForm).errors.includes('secret'))
+  const updateForm = createVaultPromptForm(updateKeyReq)
+  assert.equal(validateVaultPromptForm(updateForm).ok, true)
+})
+
+check('create payload includes kind + secret; update payload omits blank secret and clears null fields', () => {
+  const createForm = { ...createVaultPromptForm(loginReq), secret: 'pw' }
+  assert.deepEqual(buildVaultPromptPayload(loginReq, createForm), {
+    kind: 'login',
+    label: 'Intranet',
+    domains: ['intranet.example.com'],
+    username: 'alice',
+    password: 'pw',
+  })
+  const updateForm = createVaultPromptForm(updateKeyReq)
+  const patch = buildVaultPromptPayload(updateKeyReq, updateForm)
+  assert.equal('kind' in patch, false, 'update payload must not carry kind')
+  assert.equal('apiKey' in patch, false, 'blank update secret must preserve stored secret')
+  assert.equal('password' in patch, false)
+  assert.equal(patch.authScheme, 'header')
+  assert.equal(patch.headerName, 'X-API-Key')
+  assert.equal(patch.allowBashEnv, true)
+  assert.equal(patch.envVarName, 'BILLING_API_KEY')
+  const rotated = buildVaultPromptPayload(updateKeyReq, { ...updateForm, secret: 'k-new' })
+  assert.equal(rotated.apiKey, 'k-new')
+  const cleared = buildVaultPromptPayload(updateKeyReq, { ...updateForm, authScheme: 'bearer', envVarName: '' })
+  assert.equal(cleared.headerName, null)
+  assert.equal(cleared.envVarName, null)
+})
+
+const src = read('VaultPromptCard.tsx')
+const composerSrc = read('ChatComposer.tsx')
+const newTaskSrc = read('NewTaskPage.tsx')
+const css = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
+
+check('card uses masked Input.Password and saves directly through vaultPromptRespond', () => {
+  assert.ok(src.includes('<Input.Password'), 'secret input must be Input.Password')
+  assert.ok(src.includes('window.api.vaultPromptRespond({'), 'missing direct vault IPC call')
+  assert.ok(src.includes("action: 'save'") && src.includes("action: 'cancel'"))
+  assert.ok(src.includes("window.api.onAgentLog("), 'must subscribe to agent log')
+  assert.ok(src.includes('Encrypted locally') || src.includes('vault.prompt.notice'), 'security notice key missing')
+  assert.ok(src.includes('LockOutlined') && src.includes('SafetyCertificateOutlined'))
+})
+
+check('active request change resets the whole form (zero secret draft leak)', () => {
+  assert.ok(src.includes('setForm(createVaultPromptForm(req))') && src.includes('}, [requestId])'), 'form reset must key on requestId')
+  assert.ok(src.includes('setForm(null)'), 'clearing active request must reset form')
+  assert.ok(src.includes('secret: \'\''), 'createVaultPromptForm must start with an empty secret')
+  assert.ok(src.includes('setForm(null)'), 'session change must clear the form')
+})
+
+check('card never adds a document-level keydown listener', () => {
+  assert.ok(!/document\.addEventListener\(\s*['"]keydown/.test(src))
+})
+
+check('card is mounted inside the input dock in BOTH ChatComposer and NewTaskPage', () => {
+  for (const [name, fileSrc] of [['ChatComposer', composerSrc], ['NewTaskPage', newTaskSrc]]) {
+    assert.ok(fileSrc.includes("import VaultPromptCard from './VaultPromptCard'"), `${name}: import missing`)
+    const at = fileSrc.indexOf('className="ft-input-dock-scroll"')
+    assert.ok(at > 0, `${name}: input dock missing`)
+    const tail = fileSrc.slice(at, at + 500)
+    assert.ok(tail.includes('<VaultPromptCard sessionId={store.activeSessionId} locale={locale} />'), `${name}: card not mounted in input dock`)
+  }
+})
+
+check('vault prompt CSS stays on semantic --ft tokens with no hex or shadows', () => {
+  const block = css.slice(css.indexOf('.ft-vault-prompt-card'))
+  assert.ok(block.length > 100, 'vault prompt CSS missing')
+  assert.deepEqual(block.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [], [], 'bare hex in vault prompt CSS')
+  assert.ok(!/box-shadow\s*:/.test(block))
+  assert.ok(!/rgba?\(|hsla?\(/.test(block))
+  assert.ok(!/--ft-[a-z-]+\s*:/.test(block))
+})
+
+check('NEG: dropping the session filter leaks another session prompt', () => {
+  // demonstrates the filter really exists in the live helper
+  const leaked = applyVaultPromptLog([], { sessionId: 'sess_2', kind: 'vault_prompt', vaultPrompt: loginReq }, 'sess_1')
+  assert.equal(leaked.length, 0)
+})
+
+console.log(`\nvaultPromptCard.selfcheck.mjs: ${passed} passed / ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)

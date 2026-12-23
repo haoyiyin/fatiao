@@ -132,6 +132,105 @@ interface BotCronPatch {
   targetSession?: 'main' | 'new'
 }
 
+// Issue #120 — per-bot vault credentials. Metadata never contains the secret;
+// reveal is an explicit user gesture and the renderer only keeps it in memory.
+type BotCredentialKind = 'login' | 'api_key'
+type BotAuthScheme = 'bearer' | 'header' | 'basic'
+
+interface BotLoginMetadata {
+  id: string
+  label: string
+  kind: 'login'
+  domains: string[]
+  username: string
+  notes?: string
+  hasSecret: true
+  createdAt: number
+  updatedAt: number
+}
+
+interface BotApiKeyMetadata {
+  id: string
+  label: string
+  kind: 'api_key'
+  allowedDomains: string[]
+  authScheme: BotAuthScheme
+  headerName?: string
+  envVarName?: string
+  allowBashEnv: boolean
+  notes?: string
+  hasSecret: true
+  createdAt: number
+  updatedAt: number
+}
+
+type BotCredentialMetadata = BotLoginMetadata | BotApiKeyMetadata
+
+type BotCredentialCreateInput =
+  | {
+      kind: 'login'
+      label: string
+      domains: string[]
+      username: string
+      password: string
+      notes?: string
+    }
+  | {
+      kind: 'api_key'
+      label: string
+      allowedDomains: string[]
+      authScheme: BotAuthScheme
+      headerName?: string
+      envVarName?: string
+      allowBashEnv?: boolean
+      apiKey: string
+      notes?: string
+    }
+
+type BotCredentialUpdateInput = {
+  label?: string
+  domains?: string[]
+  username?: string
+  password?: string
+  allowedDomains?: string[]
+  authScheme?: BotAuthScheme
+  headerName?: string | null
+  envVarName?: string | null
+  allowBashEnv?: boolean
+  apiKey?: string
+  notes?: string | null
+}
+
+interface VaultPromptRequestView {
+  requestId: string
+  botId: string
+  mode: 'create' | 'update'
+  kind: BotCredentialKind
+  credentialId?: string
+  existingLabel?: string
+  label?: string
+  domains?: string[]
+  allowedDomains?: string[]
+  username?: string
+  authScheme?: BotAuthScheme
+  headerName?: string
+  envVarName?: string
+  allowBashEnv?: boolean
+  notes?: string
+  reason?: string
+}
+
+type VaultPromptRespondParams =
+  | {
+      requestId: string
+      action: 'save'
+      input: BotCredentialCreateInput | BotCredentialUpdateInput
+    }
+  | {
+      requestId: string
+      action: 'cancel'
+    }
+
 // #255 — cross-bot tools: audit rows + the live `bots:changed` push. An audit row
 // exists for every mutation, refused ones included (`outcome` says which).
 type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'sessions'
@@ -905,6 +1004,13 @@ interface Window {
       // #255 — live sync for every agent-tool / plugin bot mutation.
       onChanged: (cb: (payload: BotChangeEvent) => void) => () => void
     }
+    // Issue #120 — per-bot vault credentials (host IPC; secrets stay in main).
+    botCredentialsList: (botId: string) => Promise<BotResult<BotCredentialMetadata[]>>
+    botCredentialsCreate: (botId: string, input: BotCredentialCreateInput) => Promise<BotResult<BotCredentialMetadata>>
+    botCredentialsUpdate: (botId: string, id: string, patch: BotCredentialUpdateInput) => Promise<BotResult<BotCredentialMetadata>>
+    botCredentialsDelete: (botId: string, id: string) => Promise<BotResult<{ removed: boolean }>>
+    botCredentialsReveal: (botId: string, id: string) => Promise<BotResult<{ secret: string }>>
+    vaultPromptRespond: (params: VaultPromptRespondParams) => Promise<{ ok: boolean; message?: string; sessionId?: string }>
     // A2A (#253). `invoke` STARTS A RUN (single-chat `@bot` delegation and the
     // `a2a.send` agent tool both ride it).
     a2a: {

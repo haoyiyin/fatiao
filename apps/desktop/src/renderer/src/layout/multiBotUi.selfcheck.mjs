@@ -170,10 +170,10 @@ check('2 the window Settings page is still reachable, from the rail', () => {
 })
 
 // ── 3. main stage: Bot Config ────────────────────────────────────────────────
-check('3 Bot Config has the six product tabs, in order', () => {
+check('3 Bot Config has the seven product tabs, in order', () => {
   // #265 — `plugins` sits beside `skills`: bot A toggling a pack must not move A's
   // neighbour B, so each tab paints the shared catalog through its own bot's switches.
-  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'channels'])
+  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'channels', 'credentials'])
   const labels = cfg.botConfigTabs().map((t) => t.labelKey)
   assert.deepEqual(labels, [
     'bot.tab.general',
@@ -182,6 +182,7 @@ check('3 Bot Config has the six product tabs, in order', () => {
     'bot.tab.plugins',
     'bot.tab.cron',
     'bot.tab.channels',
+    'bot.tab.credentials',
   ])
 })
 
@@ -200,8 +201,8 @@ check('3 deleting the active bot lands on default’s main chat (never a dead id
   assert.equal(cfg.mainChatAfterBotDelete(null), 'main')
 })
 
-check('3 the delete confirmation lists the real cascade (sessions/memory/skills/cron/channels)', () => {
-  assert.deepEqual([...cfg.DELETE_IMPACT_KEYS], ['sessions', 'memory', 'skills', 'cron', 'channels'])
+check('3 the delete confirmation lists the real cascade (sessions/memory/skills/cron/channels/credentials)', () => {
+  assert.deepEqual([...cfg.DELETE_IMPACT_KEYS], ['sessions', 'memory', 'skills', 'cron', 'channels', 'credentials'])
 })
 
 check('3 cron times are validated before they reach the automation pack', () => {
@@ -459,6 +460,9 @@ const NEW_KEYS = [
   'bot.delete.defaultLocked', 'bot.delete.impact.sessions',
   'bot.cron.edit', 'bot.cron.save', 'bot.cron.saveFailed', 'bot.cron.removeFailed',
   'mention.title', 'a2a.trace', 'nav.botNoChannel',
+  'bot.tab.credentials', 'bot.delete.impact.credentials',
+  'bot.credentials.section.logins', 'bot.credentials.addApiKey',
+  'vault.prompt.title.create', 'vault.prompt.title.update', 'vault.prompt.notice',
 ]
 check('10 every new key exists in the union, zh and en', () => {
   for (const key of NEW_KEYS) {

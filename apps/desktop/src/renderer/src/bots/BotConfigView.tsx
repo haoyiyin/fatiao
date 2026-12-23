@@ -20,6 +20,7 @@ import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOp
 import { BotAvatar } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
+import { BotCredentialsTab } from './BotCredentialsTab'
 import {
   BOT_CONFIG_TABS,
   BOT_CONFIG_TAB_KEYS,
@@ -277,6 +278,8 @@ export function BotConfigView({
       {tab === 'cron' ? <BotCronPanel botId={botId} locale={locale} /> : null}
 
       {tab === 'channels' ? <BotChannelsPanel botId={botId} locale={locale} /> : null}
+
+      {tab === 'credentials' ? <BotCredentialsTab key={botId} botId={botId} locale={locale} /> : null}
     </div>
   )
 }
