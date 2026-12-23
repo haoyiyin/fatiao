@@ -978,4 +978,108 @@ const mmEventFrames = (opts = {}) => [
   eq(err.retryable, false)
 }
 
+// ── #105 upstream rejection observation (402, 401/403 refresh, 400 quota/account bodies) ──
+{
+  // 402 maps to insufficient_balance and notifies onUpstreamRejection once.
+  const rejections = []
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+      signal: new AbortController().signal, getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => jsonRes({ error: { message: 'payment required' } }, 402),
+      onUpstreamRejection: (info) => { rejections.push({ status: info.status, bodyText: info.bodyText }) },
+    })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, '402 throws RelayDispatchError')
+  eq(err.code, 'provider_unavailable')
+  eq(err.errorClass, 'insufficient_balance')
+  eq(err.retryable, false)
+  eq(rejections.length, 1, '402 triggers onUpstreamRejection once')
+  eq(rejections[0].status, 402)
+  ok(rejections[0].bodyText.includes('payment required'), '402 rejection carries bounded body')
+}
+{
+  // Transient 401 that succeeds after refreshCredentialOnce must NOT call onUpstreamRejection.
+  const rejections = []
+  let calls = 0
+  const res = await executeRelayDispatch({
+    vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+    signal: new AbortController().signal, getCredential: async () => ({ access: 'old' }),
+    refreshCredentialOnce: async () => ({ access: 'new' }),
+    callAdapter: async () => {
+      calls += 1
+      return calls === 1 ? jsonRes({}, 401) : jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+    },
+    onUpstreamRejection: (info) => { rejections.push(info) },
+  })
+  eq(calls, 2)
+  eq(res.body.choices[0].message.content, 'ok')
+  eq(rejections.length, 0, 'transient 401 recovered by refresh does not trigger onUpstreamRejection')
+}
+{
+  // 401 after refresh failure surfaces the original status and notifies onUpstreamRejection.
+  const rejections = []
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+      signal: new AbortController().signal, getCredential: async () => ({ access: 'old' }),
+      refreshCredentialOnce: async () => { throw new Error('refresh failed') },
+      callAdapter: async () => jsonRes({ error: { message: 'unauthorized' } }, 401),
+      onUpstreamRejection: (info) => { rejections.push(info) },
+    })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, '401 refresh failure throws')
+  eq(err.code, 'provider_unavailable')
+  eq(err.errorClass, 'oauth_refresh_failed')
+  eq(err.retryable, false)
+  eq(rejections.length, 1, '401 refresh failure triggers onUpstreamRejection')
+  eq(rejections[0].status, 401)
+  eq(rejections[0].refreshedFailed, true)
+}
+for (const status of [401, 403]) {
+  // Refresh succeeds but retry still returns 401/403 -> notify with the final status.
+  const rejections = []
+  let calls = 0
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+      signal: new AbortController().signal, getCredential: async () => ({ access: 'old' }),
+      refreshCredentialOnce: async () => ({ access: 'new' }),
+      callAdapter: async () => {
+        calls += 1
+        return jsonRes({ error: { message: status === 401 ? 'still unauthorized' : 'still forbidden' } }, status)
+      },
+      onUpstreamRejection: (info) => { rejections.push(info) },
+    })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, `${status} retry throws`)
+  eq(err.code, 'provider_unavailable')
+  eq(err.upstreamStatus, status)
+  eq(calls, 2)
+  eq(rejections.length, 1, `${status} retry failure triggers onUpstreamRejection`)
+  eq(rejections[0].status, status)
+}
+for (const bodyText of ['insufficient_balance', 'account_suspended', 'subscription_expired']) {
+  const rejections = []
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+      signal: new AbortController().signal, getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => jsonRes({ error: { message: bodyText } }, 400),
+      onUpstreamRejection: (info) => { rejections.push(info) },
+    })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, `400 ${bodyText} throws`)
+  eq(err.code, 'provider_unavailable', `400 ${bodyText} maps to provider_unavailable`)
+  eq(err.errorClass, 'provider_400')
+  eq(err.upstreamStatus, 400)
+  eq(rejections.length, 1, `400 ${bodyText} triggers onUpstreamRejection`)
+  eq(rejections[0].status, 400)
+  ok(rejections[0].bodyText.includes(bodyText), `400 rejection carries ${bodyText} body`)
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

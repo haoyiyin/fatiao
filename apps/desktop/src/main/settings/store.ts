@@ -7,6 +7,7 @@ import {
   type OAuthProviderModelOverrides,
 } from '../agent/oauth/modelOverrides'
 import { providerLimitBounds, type ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
+import { SHARING_AUTO_PAUSE_REASONS, type ProviderAutoPauseRecord, type SharingAutoPauseReason } from '../agent/oauth/sharing/quotaPolicy'
 
 // ── Schema ──
 
@@ -208,6 +209,41 @@ function sanitizeSharingString(raw: unknown, maxLen: number): string | undefined
   return s.slice(0, maxLen)
 }
 
+function sanitizeSharingIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim()
+  if (!s || s.length > 64) return undefined
+  const ms = Date.parse(s)
+  if (!Number.isFinite(ms)) return undefined
+  return s
+}
+
+function sanitizeSharingProviderAutoPause(raw: unknown): Record<string, ProviderAutoPauseRecord> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const allowedReasons = new Set<string>(SHARING_AUTO_PAUSE_REASONS)
+  const out: Record<string, ProviderAutoPauseRecord> = {}
+  for (const [providerId, rawEntry] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof providerId !== 'string' || providerId.length === 0 || providerId.length > 128) continue
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+    const entry = rawEntry as Record<string, unknown>
+    if (typeof entry.reason !== 'string' || !allowedReasons.has(entry.reason)) continue
+    const reason = entry.reason as SharingAutoPauseReason
+    const pausedAt = sanitizeSharingIsoTimestamp(entry.pausedAt)
+    if (!pausedAt) continue
+    const rawAutoResumeAt = sanitizeSharingIsoTimestamp(entry.autoResumeAt)
+    const autoResumeAt = reason === 'quota_exhausted' ? rawAutoResumeAt : undefined
+    const autoResumeEligible =
+      entry.autoResumeEligible === true && reason === 'quota_exhausted' && autoResumeAt !== undefined
+    out[providerId] = {
+      reason,
+      pausedAt,
+      ...(autoResumeAt ? { autoResumeAt } : {}),
+      autoResumeEligible,
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function sanitizeSharingChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const o = raw as Record<string, unknown>
@@ -251,6 +287,7 @@ const SharingSettingsInnerSchema = z.object({
   }),
   maxConcurrencyPerProvider: z.unknown().transform((v): number => clampSharingInt(v, 1, 16, 3)),
   providerLimits: z.unknown().transform((v): SharingProviderLimitsMap => sanitizeSharingProviderLimits(v)),
+  providerAutoPause: z.unknown().transform((v): Record<string, ProviderAutoPauseRecord> | undefined => sanitizeSharingProviderAutoPause(v)).optional(),
   chatgptDowngrade: z.unknown().transform((v): ChatgptDowngradeStatus | undefined => sanitizeSharingChatgptDowngrade(v)).optional(),
   deviceId: z.unknown().transform((v): string | undefined => {
     if (typeof v !== 'string') return undefined
