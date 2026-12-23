@@ -15,9 +15,19 @@
 import { randomUUID } from 'node:crypto'
 import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../providers/shared'
-import type { OAuthModelDef, QuotaSnapshot } from '../types'
+import type { OAuthModelDef, QuotaSnapshot, QuotaWindow } from '../types'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
+import {
+  classifyUpstreamRejectionBody,
+  evaluateSharingQuotaAvailability,
+  MAX_AUTO_RESUME_HORIZON_MS,
+  sharingAutoPauseReasonMessage,
+  sharingErrorPrefixForReason,
+  type ProviderAutoPauseRecord,
+  type SharingAutoPauseReason,
+  type SharingQuotaAvailability,
+} from './quotaPolicy'
 import {
   CHATGPT_AUTO_PROBE_INTERVAL_MS,
   CHATGPT_PROBE_COOLDOWN_MS,
@@ -93,6 +103,9 @@ export type SharingManagerDeps = {
   onProtocolConfig?: (cfg: ProtocolConfigUpdate) => void
   onPassiveResponse?: (providerId: string, res: Response) => Promise<QuotaSnapshot | null>
   getQuotaSnapshot?: (providerId: string) => QuotaSnapshot | undefined
+  /** Force-refresh a provider's quota via the quota service (issue #105). */
+  refreshProviderQuota?: (providerId: string) => Promise<QuotaSnapshot | undefined>
+  autoResumeRetryDelayMs?: number
   /** Local in-process in-flight requests per provider, used for local-first concurrency accounting (issue #60). */
   getLocalInFlightCount?: (providerId: string) => number
   nowFn?: () => number
@@ -453,7 +466,10 @@ export class SharingManager {
   private providerCooldowns = new Map<string, { until: number; reason: string }>()
   private providerPoolCooldowns = new Map<string, PoolCooldown[]>()
   private autoPauseReasons = new Map<string, string>()
-  private consecutive403ByProvider = new Map<string, number>()
+  private autoResumeTimer: ReturnType<typeof setTimeout> | null = null
+  private autoResumeSchedulerActive = false
+  private rejectionFlows = new Map<string, Promise<void>>()
+  private resumingProviders = new Set<string>()
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -498,8 +514,8 @@ export class SharingManager {
     this.providerCooldowns.delete(providerId)
     this.providerPoolCooldowns.delete(providerId)
     this.autoPauseReasons.delete(providerId)
-    this.consecutive403ByProvider.delete(providerId)
     this.rpmTimestampsByProvider.delete(providerId)
+    this.clearProviderAutoPause(providerId)
   }
   private now(): number { return this.deps.nowFn ? this.deps.nowFn() : Date.now() }
   private probeCooldownMs(): number { return this.deps.probeCooldownMs ?? CHATGPT_PROBE_COOLDOWN_MS }
@@ -577,7 +593,31 @@ export class SharingManager {
     return false
   }
 
-  private autoPauseReasonFor(providerId: string, now: number): string | undefined {
+  private getProviderAutoPauseMap(settings: SharingSettings = this.getSettings()): Record<string, ProviderAutoPauseRecord> {
+    const raw = (settings as SharingSettings & { providerAutoPause?: unknown }).providerAutoPause
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    return { ...(raw as Record<string, ProviderAutoPauseRecord>) }
+  }
+
+  private clearProviderAutoPause(providerId: string): void {
+    const current = this.getSettings()
+    const map = this.getProviderAutoPauseMap(current)
+    if (Object.prototype.hasOwnProperty.call(map, providerId)) {
+      delete map[providerId]
+      this.setSettings({ providerAutoPause: map })
+    }
+    this.autoPauseReasons.delete(providerId)
+    if (this.autoResumeTimer) {
+      clearTimeout(this.autoResumeTimer)
+      this.autoResumeTimer = null
+    }
+    if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
+  }
+
+  private autoPauseReasonFor(providerId: string, now: number, settings?: SharingSettings): string | undefined {
+    const autoPauseMap = this.getProviderAutoPauseMap(settings ?? this.getSettings())
+    const persisted = autoPauseMap[providerId]
+    if (persisted && typeof persisted.reason === 'string') return persisted.reason
     const breaker = this.autoPauseReasons.get(providerId)
     if (breaker) return breaker
     return this.activeCooldown(providerId, now)?.reason
@@ -971,6 +1011,7 @@ export class SharingManager {
     if (!this.getSettings().enabled || this.disposed || this.suspended) return
     try { await this.fetchServerStatus(true) } catch {}
     try { await this.sync() } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     void this.connect().catch(() => {})
   }
 
@@ -1194,21 +1235,45 @@ export class SharingManager {
     return undefined
   }
 
-  private async autoPauseProvider(providerId: string, reason: string): Promise<void> {
+  private async autoPauseProvider(
+    providerId: string,
+    reason: SharingAutoPauseReason,
+    opts?: { autoResumeEligible?: boolean; autoResumeAt?: string },
+  ): Promise<void> {
     const current = this.getSettings()
+    const now = this.now()
     this.autoPauseReasons.set(providerId, reason)
-    this.emitLifecycleEvent('provider_auto_paused', 'warn', reason, { adapter_id: providerId })
+    let autoResumeAt: string | undefined
+    if (reason === 'quota_exhausted' && typeof opts?.autoResumeAt === 'string') {
+      const ms = Date.parse(opts.autoResumeAt)
+      if (Number.isFinite(ms) && ms > now && ms - now <= MAX_AUTO_RESUME_HORIZON_MS) {
+        autoResumeAt = new Date(ms).toISOString()
+      }
+    }
+    const autoResumeEligible =
+      reason === 'quota_exhausted' && opts?.autoResumeEligible === true && autoResumeAt !== undefined
+    const record: ProviderAutoPauseRecord = {
+      reason,
+      pausedAt: new Date(now).toISOString(),
+      autoResumeEligible,
+      ...(autoResumeAt ? { autoResumeAt } : {}),
+    }
+    const providerAutoPause = this.getProviderAutoPauseMap(current)
+    providerAutoPause[providerId] = record
     const pausedProviders = { ...(current.pausedProviders ?? {}), [providerId]: true }
-    this.setSettings({ pausedProviders })
-    try { await this.sync({ enabled: current.enabled }) } catch (err) {
+    this.setSettings({ pausedProviders, providerAutoPause })
+    this.emitLifecycleEvent('provider_auto_paused', 'warn', reason, { adapter_id: providerId })
+    try {
+      await this.sync({ enabled: current.enabled })
+    } catch (err) {
       this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
     }
+    if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     const status = await this.getStatus().catch(() => undefined)
     if (status) this.emit(status)
   }
 
   private async inspectProviderResponse(providerId: string, res: Response): Promise<void> {
-    const now = this.now()
     let snapshot: QuotaSnapshot | null | undefined = null
     if (this.deps.onPassiveResponse) {
       try { snapshot = await this.deps.onPassiveResponse(providerId, res) } catch { snapshot = null }
@@ -1217,26 +1282,411 @@ export class SharingManager {
       try { snapshot = this.deps.getQuotaSnapshot(providerId) ?? null } catch { snapshot = null }
     }
     if (snapshot) this.evaluateQuotaBackoff(providerId, snapshot)
+  }
 
-    if (res.status === 429) {
-      const retryAfter = this.parseRetryAfterSeconds(res.headers.get('retry-after'), now)
+  private async snapshotForRejection(providerId: string): Promise<QuotaSnapshot | undefined> {
+    if (this.deps.refreshProviderQuota) {
+      try {
+        const snap = await this.deps.refreshProviderQuota(providerId)
+        if (snap !== undefined) return snap
+      } catch { /* fall back to cached/passive snapshot */ }
+    }
+    try {
+      return this.deps.getQuotaSnapshot?.(providerId)
+    } catch {
+      return undefined
+    }
+  }
+
+  private async checkProviderQuotaForEnable(providerId: string): Promise<SharingQuotaAvailability> {
+    const hasRefresh = typeof this.deps.refreshProviderQuota === 'function'
+    const hasSnapshot = typeof this.deps.getQuotaSnapshot === 'function'
+    if (!hasRefresh && !hasSnapshot) return { available: true }
+    let snap: QuotaSnapshot | null | undefined
+    if (hasRefresh) {
+      try {
+        snap = await this.deps.refreshProviderQuota!(providerId)
+      } catch {
+        snap = undefined
+      }
+    } else {
+      try {
+        snap = this.deps.getQuotaSnapshot!(providerId)
+      } catch {
+        snap = undefined
+      }
+    }
+    const avail = evaluateSharingQuotaAvailability(providerId, snap, this.now())
+    if (snap) this.evaluateQuotaBackoff(providerId, snap)
+    return avail
+  }
+
+  handleUpstreamRejection(
+    providerId: string,
+    info: { status: number; bodyText: string; res?: Response; refreshedFailed?: boolean },
+  ): Promise<void> {
+    const existing = this.rejectionFlows.get(providerId)
+    if (existing) return existing
+    const run = this.processUpstreamRejection(providerId, info).finally(() => {
+      if (this.rejectionFlows.get(providerId) === run) this.rejectionFlows.delete(providerId)
+    })
+    this.rejectionFlows.set(providerId, run)
+    return run
+  }
+
+  private async processUpstreamRejection(
+    providerId: string,
+    info: { status: number; bodyText: string; res?: Response; refreshedFailed?: boolean },
+  ): Promise<void> {
+    const status = info.status
+    const bodyClass = classifyUpstreamRejectionBody(status, info.bodyText ?? '')
+    if (bodyClass === 'account_banned') {
+      await this.autoPauseProvider(providerId, 'account_banned', { autoResumeEligible: false })
+      return
+    }
+    if (status === 402 || bodyClass === 'insufficient_balance') {
+      await this.autoPauseProvider(providerId, 'insufficient_balance', { autoResumeEligible: false })
+      return
+    }
+    if (status === 401) {
+      await this.autoPauseProvider(providerId, 'plan_expired', { autoResumeEligible: false })
+      return
+    }
+    if (status === 403) {
+      if (bodyClass === 'quota_exhausted') {
+        const snap = await this.snapshotForRejection(providerId)
+        if (snap) this.evaluateQuotaBackoff(providerId, snap)
+        const avail = evaluateSharingQuotaAvailability(providerId, snap, this.now())
+        if (!avail.available && avail.reason === 'quota_exhausted') {
+          await this.autoPauseProvider(providerId, 'quota_exhausted', {
+            autoResumeEligible: avail.autoResumeEligible,
+            autoResumeAt: avail.autoResumeAt,
+          })
+        } else {
+          await this.autoPauseProvider(providerId, 'plan_expired', { autoResumeEligible: false })
+        }
+      } else {
+        await this.autoPauseProvider(providerId, 'plan_expired', { autoResumeEligible: false })
+      }
+      return
+    }
+    if (status === 400) {
+      if (!bodyClass) return
+      if (bodyClass === 'quota_exhausted') {
+        const snap = await this.snapshotForRejection(providerId)
+        if (snap) this.evaluateQuotaBackoff(providerId, snap)
+        const avail = evaluateSharingQuotaAvailability(providerId, snap, this.now())
+        if (!avail.available) {
+          if (avail.reason === 'quota_unavailable') {
+            await this.autoPauseProvider(providerId, 'quota_exhausted', { autoResumeEligible: false })
+          } else {
+            await this.autoPauseProvider(providerId, avail.reason, {
+              autoResumeEligible: avail.autoResumeEligible,
+              autoResumeAt: avail.autoResumeAt,
+            })
+          }
+          return
+        }
+        if (!this.isActiveHealthyMultiPoolSnapshot(snap)) {
+          await this.autoPauseProvider(providerId, 'quota_exhausted', { autoResumeEligible: false })
+          return
+        }
+        try {
+          await this.sync({ enabled: this.getSettings().enabled === true })
+        } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+      if (bodyClass === 'plan_expired') {
+        await this.autoPauseProvider(providerId, 'plan_expired', { autoResumeEligible: false })
+        return
+      }
+      return
+    }
+    if (status === 429) {
+      const now = this.now()
+      const snap = await this.snapshotForRejection(providerId)
+      if (snap) this.evaluateQuotaBackoff(providerId, snap)
+      const avail = evaluateSharingQuotaAvailability(providerId, snap, now)
+      if (!avail.available && avail.reason !== 'quota_unavailable') {
+        await this.autoPauseProvider(providerId, avail.reason, {
+          autoResumeEligible: avail.autoResumeEligible,
+          autoResumeAt: avail.autoResumeAt,
+        })
+        return
+      }
+      if (bodyClass === 'quota_exhausted' && !avail.available) {
+        let autoResumeEligible = false
+        let autoResumeAt: string | undefined
+        const passive = (() => {
+          try { return this.deps.getQuotaSnapshot?.(providerId) } catch { return undefined }
+        })()
+        if (passive) {
+          const passiveAvail = evaluateSharingQuotaAvailability(providerId, passive, now)
+          if (!passiveAvail.available && passiveAvail.reason === 'quota_exhausted' && passiveAvail.autoResumeEligible && passiveAvail.autoResumeAt) {
+            autoResumeEligible = true
+            autoResumeAt = passiveAvail.autoResumeAt
+          }
+        }
+        if (!autoResumeAt) {
+          const retryAfter = this.parseRetryAfterSeconds(info.res?.headers?.get('retry-after') ?? null, now)
+          if (retryAfter !== undefined && retryAfter > 0) {
+            const resetMs = now + retryAfter * 1000
+            if (resetMs > now && resetMs - now <= MAX_AUTO_RESUME_HORIZON_MS) {
+              autoResumeEligible = true
+              autoResumeAt = new Date(resetMs).toISOString()
+            }
+          }
+        }
+        await this.autoPauseProvider(providerId, 'quota_exhausted', { autoResumeEligible, autoResumeAt })
+        return
+      }
+      // Keep the provider ON. A multi-pool snapshot with an exhausted pool is
+      // shielded pool-scoped (and re-synced); otherwise apply a short in-memory
+      // rate_limited cooldown.
+      const hasPoolScoped = !!snap && Array.isArray(snap.windows) && snap.windows.some((w) =>
+        w && w.aside !== true && (
+          (typeof w.pool === 'string' && w.pool.trim() !== '') ||
+          (Array.isArray(w.models) && w.models.some((m) => typeof m === 'string' && m.trim() !== ''))
+        ),
+      )
+      const activePools = this.activePoolCooldowns(providerId, now)
+      if (hasPoolScoped && activePools.length > 0) {
+        try {
+          await this.sync({ enabled: this.getSettings().enabled === true })
+        } catch (err) {
+          this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+      const retryAfter = this.parseRetryAfterSeconds(info.res?.headers?.get('retry-after') ?? null, now)
       const cooldownSec = Math.min(300, Math.max(1, retryAfter ?? 30))
       this.providerCooldowns.set(providerId, { until: now + cooldownSec * 1000, reason: 'rate_limited' })
       this.emitLifecycleEvent('provider_cooldown', 'warn', 'rate_limited', { adapter_id: providerId, cooldown_sec: cooldownSec })
       return
     }
-    if (res.status === 403) {
-      const count = (this.consecutive403ByProvider.get(providerId) ?? 0) + 1
-      this.consecutive403ByProvider.set(providerId, count)
-      if (count >= 3) {
-        this.consecutive403ByProvider.delete(providerId)
-        await this.autoPauseProvider(providerId, 'upstream_403_breaker')
+  }
+
+  startAutoResumeScheduler(): void {
+    if (this.disposed) return
+    this.autoResumeSchedulerActive = true
+    this.scheduleNextAutoResume()
+  }
+
+  stopAutoResumeScheduler(): void {
+    this.autoResumeSchedulerActive = false
+    if (this.autoResumeTimer) {
+      clearTimeout(this.autoResumeTimer)
+      this.autoResumeTimer = null
+    }
+  }
+
+  scheduleNextAutoResume(): void {
+    if (this.autoResumeTimer) {
+      clearTimeout(this.autoResumeTimer)
+      this.autoResumeTimer = null
+    }
+    if (!this.autoResumeSchedulerActive || this.disposed || this.suspended) return
+    const settings = this.getSettings()
+    if (settings.enabled !== true) return
+    const pausedMap = settings.pausedProviders ?? {}
+    const map = this.getProviderAutoPauseMap(settings)
+    const now = this.now()
+    let earliest: number | undefined
+    for (const [providerId, entry] of Object.entries(map)) {
+      if (!entry || pausedMap[providerId] !== true) continue
+      if (entry.autoResumeEligible !== true || entry.reason !== 'quota_exhausted') continue
+      if (typeof entry.autoResumeAt !== 'string' || entry.autoResumeAt.trim() === '') continue
+      const dueMs = Date.parse(entry.autoResumeAt)
+      if (!Number.isFinite(dueMs)) continue
+      if (earliest === undefined || dueMs < earliest) earliest = dueMs
+    }
+    if (earliest === undefined) return
+    const delay = Math.min(Math.max(0, earliest - now), 2_147_000_000)
+    this.autoResumeTimer = setTimeout(() => {
+      this.autoResumeTimer = null
+      void this.runDueAutoResumes().catch(() => {})
+    }, delay)
+    this.autoResumeTimer.unref?.()
+  }
+
+  private isActiveHealthyMultiPoolSnapshot(snap: QuotaSnapshot | null | undefined): boolean {
+    if (!snap || snap.stale === true || snap.status !== 'ok') return false
+    const poolScoped = (snap.windows ?? []).filter((w): w is QuotaWindow =>
+      !!w && w.aside !== true && (
+        (typeof w.pool === 'string' && w.pool.trim() !== '') ||
+        (Array.isArray(w.models) && w.models.some((m) => typeof m === 'string' && m.trim() !== ''))
+      ),
+    )
+    if (poolScoped.length === 0) return false
+    const groups = new Map<string, boolean>()
+    for (const w of poolScoped) {
+      const pool = typeof w.pool === 'string' && w.pool.trim() !== '' ? `pool:${w.pool.trim().toLowerCase()}` : undefined
+      const models = Array.isArray(w.models)
+        ? w.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '').map((m) => canonicalModelKey(m)).sort()
+        : []
+      const key = pool ?? `models:${models.join(',')}`
+      const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
+      const limitRaw = typeof w.limit === 'number' ? w.limit : Number(w.limit)
+      const usedPct = Number.isFinite(usedRaw)
+        ? (Number.isFinite(limitRaw) && limitRaw > 0 && limitRaw !== 100 ? (usedRaw / limitRaw) * 100 : usedRaw)
+        : NaN
+      const exhausted = w.status === 'unlimited' ? false : ((Number.isFinite(usedPct) && usedPct >= 95) || w.status === 'rejected')
+      groups.set(key, (groups.get(key) ?? false) || exhausted)
+    }
+    return [...groups.values()].some((exhausted) => !exhausted)
+  }
+
+  private async resumeProviderFromAutoPause(providerId: string, opts?: { reason?: string }): Promise<boolean> {
+    if (this.resumingProviders.has(providerId)) return false
+    const current = this.getSettings()
+    if (current.enabled !== true) return false
+    const pausedProviders = { ...(current.pausedProviders ?? {}) }
+    if (pausedProviders[providerId] !== true) return false
+    const providerAutoPause = this.getProviderAutoPauseMap(current)
+    const entry = providerAutoPause[providerId]
+    if (!entry || entry.autoResumeEligible !== true || entry.reason !== 'quota_exhausted') return false
+    this.resumingProviders.add(providerId)
+    try {
+      delete providerAutoPause[providerId]
+      pausedProviders[providerId] = false
+      this.autoPauseReasons.delete(providerId)
+      this.providerCooldowns.delete(providerId)
+      this.providerPoolCooldowns.delete(providerId)
+      this.setSettings({ pausedProviders, providerAutoPause })
+      if (!this.cached) {
+        await this.fetchServerStatus(true).catch(() => {})
       }
+      await this.rebuildMappings().catch(() => {})
+      try {
+        await this.sync({ enabled: true })
+      } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      }
+      this.emitLifecycleEvent('provider_resumed', 'info', opts?.reason ?? 'auto_resume', { adapter_id: providerId })
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+      return true
+    } finally {
+      this.resumingProviders.delete(providerId)
+    }
+  }
+
+  async runDueAutoResumes(): Promise<void> {
+    const now = this.now()
+    const initial = this.getSettings()
+    if (initial.enabled !== true) {
+      this.scheduleNextAutoResume()
       return
     }
-    if (res.status >= 200 && res.status < 300) {
-      this.consecutive403ByProvider.delete(providerId)
+    const initialPaused = initial.pausedProviders ?? {}
+    const initialMap = this.getProviderAutoPauseMap(initial)
+    const dueIds = Object.entries(initialMap)
+      .filter(([providerId, entry]) => {
+        if (!entry || initialPaused[providerId] !== true) return false
+        if (entry.autoResumeEligible !== true || entry.reason !== 'quota_exhausted') return false
+        if (typeof entry.autoResumeAt !== 'string') return false
+        const dueMs = Date.parse(entry.autoResumeAt)
+        return Number.isFinite(dueMs) && dueMs <= now
+      })
+      .map(([providerId]) => providerId)
+    if (dueIds.length === 0) {
+      this.scheduleNextAutoResume()
+      return
     }
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const signedIn = new Set(providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId)).map((p) => p.providerId))
+    let statusChanged = false
+    for (const providerId of dueIds) {
+      const settings = this.getSettings()
+      if (settings.enabled !== true) break
+      const pausedMap = settings.pausedProviders ?? {}
+      if (pausedMap[providerId] !== true) continue
+      const map = this.getProviderAutoPauseMap(settings)
+      const entry = map[providerId]
+      if (!entry || entry.autoResumeEligible !== true || entry.reason !== 'quota_exhausted') continue
+      if (typeof entry.autoResumeAt !== 'string') continue
+      const dueMs = Date.parse(entry.autoResumeAt)
+      if (!Number.isFinite(dueMs) || dueMs > now) continue
+      const locked = providerId === 'chatgpt-api' && settings.chatgptDowngrade?.downgraded === true
+      if (!signedIn.has(providerId) || locked) {
+        map[providerId] = { reason: entry.reason, pausedAt: entry.pausedAt, autoResumeEligible: false }
+        this.setSettings({ providerAutoPause: map })
+        statusChanged = true
+        continue
+      }
+      let snap: QuotaSnapshot | null | undefined
+      let refreshThrew = false
+      if (this.deps.refreshProviderQuota) {
+        try {
+          snap = await this.deps.refreshProviderQuota(providerId)
+        } catch {
+          refreshThrew = true
+        }
+      } else {
+        try { snap = this.deps.getQuotaSnapshot?.(providerId) } catch { snap = undefined }
+      }
+      const latest = this.getSettings()
+      if (latest.enabled !== true) break
+      const latestMap = this.getProviderAutoPauseMap(latest)
+      const latestEntry = latestMap[providerId]
+      if (!latestEntry || latestEntry.autoResumeEligible !== true || latestEntry.reason !== 'quota_exhausted' || (latest.pausedProviders ?? {})[providerId] !== true) continue
+      if (refreshThrew) {
+        const retryMs = this.deps.autoResumeRetryDelayMs ?? 5 * 60 * 1000
+        latestMap[providerId] = { ...latestEntry, autoResumeAt: new Date(now + retryMs).toISOString() }
+        this.setSettings({ providerAutoPause: latestMap })
+        statusChanged = true
+        continue
+      }
+      const avail = evaluateSharingQuotaAvailability(providerId, snap, now)
+      if (avail.available) {
+        await this.resumeProviderFromAutoPause(providerId, { reason: 'quota_reset' })
+        continue
+      }
+      if (avail.reason === 'quota_exhausted' && avail.autoResumeEligible && avail.autoResumeAt) {
+        let nextMs = Date.parse(avail.autoResumeAt)
+        if (!Number.isFinite(nextMs) || nextMs <= now) {
+          const floor = this.deps.autoResumeRetryDelayMs ?? 60_000
+          nextMs = now + floor
+        }
+        latestMap[providerId] = {
+          ...latestEntry,
+          reason: 'quota_exhausted',
+          autoResumeEligible: true,
+          autoResumeAt: new Date(nextMs).toISOString(),
+        }
+        this.setSettings({ providerAutoPause: latestMap })
+        statusChanged = true
+        continue
+      }
+      latestMap[providerId] = {
+        reason: avail.reason,
+        pausedAt: latestEntry.pausedAt,
+        autoResumeEligible: false,
+      }
+      this.setSettings({ providerAutoPause: latestMap })
+      statusChanged = true
+    }
+    if (statusChanged) {
+      const status = await this.getStatus().catch(() => undefined)
+      if (status) this.emit(status)
+    }
+    this.scheduleNextAutoResume()
+  }
+
+  async handleQuotaSnapshotUpdated(snap: QuotaSnapshot | null | undefined): Promise<void> {
+    if (!snap || !isEligibleProviderId(snap.providerId)) return
+    if (snap.source !== 'active' || snap.stale === true) return
+    const settings = this.getSettings()
+    if (settings.enabled !== true) return
+    if ((settings.pausedProviders ?? {})[snap.providerId] !== true) return
+    const map = this.getProviderAutoPauseMap(settings)
+    const entry = map[snap.providerId]
+    if (!entry || entry.autoResumeEligible !== true || entry.reason !== 'quota_exhausted') return
+    const avail = evaluateSharingQuotaAvailability(snap.providerId, snap, this.now())
+    if (!avail.available) return
+    await this.resumeProviderFromAutoPause(snap.providerId, { reason: 'quota_reset' })
   }
 
   async handlePlatformRequest(msg: Record<string, unknown>): Promise<void> {
@@ -1305,6 +1755,12 @@ export class SharingManager {
           return res
         },
         refreshCredentialOnce: this.deps.refreshCredentialOnce ? (used) => this.deps.refreshCredentialOnce!(mapping.adapterId, used) : undefined,
+        onUpstreamRejection: (info) => this.handleUpstreamRejection(mapping.adapterId, {
+          status: info.status,
+          bodyText: info.bodyText,
+          res: info.res,
+          refreshedFailed: info.refreshedFailed,
+        }),
         onChunk: (frame) => {
           this.sendJson({ type: 'provider.chunk', request_id: requestId, data: frame })
         },
@@ -1377,11 +1833,13 @@ export class SharingManager {
   async pauseForSuspend(): Promise<void> {
     this.suspended = true
     if (this.autoProbeTimer) { clearTimeout(this.autoProbeTimer); this.autoProbeTimer = null }
+    if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
     await this.stopAndDrain(8000, { syncDisabled: false }).catch(() => {})
   }
   async resumeFromSuspend(): Promise<void> {
     this.suspended = false
     if (this.autoProbeSchedulerActive && !this.disposed) this.scheduleChatgptAutoProbe()
+    if (this.autoResumeSchedulerActive && !this.disposed) this.scheduleNextAutoResume()
     if (this.getSettings().enabled) void this.connect().catch(() => {})
   }
   async resyncProviders(): Promise<void> {
@@ -1400,6 +1858,7 @@ export class SharingManager {
     this.disposed = true
     this.lastSyncedModelsSig = null
     this.stopChatgptAutoProbeScheduler()
+    this.stopAutoResumeScheduler()
     await this.stopAndDrain(2000).catch(() => {})
   }
 
@@ -1455,7 +1914,12 @@ export class SharingManager {
       const uniq = [...new Set(matched)]
       const limits = this.limitsFromSettings(settings, providerId)
       const bounds = providerLimitBounds(providerId)
-      const autoPauseReason = this.autoPauseReasonFor(providerId, now)
+      const autoPauseReason = this.autoPauseReasonFor(providerId, now, settings)
+      const persistedAutoPause = this.getProviderAutoPauseMap(settings)[providerId]
+      const autoResumeAt =
+        persistedAutoPause?.autoResumeEligible === true && typeof persistedAutoPause.autoResumeAt === 'string'
+          ? persistedAutoPause.autoResumeAt
+          : undefined
       return {
         providerId,
         displayName: src?.displayName ?? providerId,
@@ -1469,6 +1933,7 @@ export class SharingManager {
         maxConcurrencyLimit: bounds.maxConcurrency,
         maxRpmLimit: bounds.maxRpm,
         ...(autoPauseReason ? { autoPauseReason } : {}),
+        ...(autoResumeAt ? { autoResumeAt } : {}),
         ...(providerId === 'chatgpt-api' && downgradeStatus ? { downgrade: { ...downgradeStatus } } : {}),
       }
     })
@@ -1726,20 +2191,81 @@ export class SharingManager {
   async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
     if (!enabled) {
       this.setSettings({ enabled: false })
+      if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
       await this.stopAndDrain(8000).catch(() => {})
       // stopAndDrain syncs enabled:false; if fatiao signed out sync throws — status still reflects local off.
       const s = await this.getStatus()
       this.emit(s)
       return s
     }
-    // Unpause-all rule: if every signed-in provider is paused, unpause them
-    // (except chatgpt-api while its downgrade lockout is active).
     const next = this.getSettings()
+    const now = this.now()
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
     const pausedMap = { ...(next.pausedProviders ?? {}) }
     const chatgptDowngraded = next.chatgptDowngrade?.downgraded === true
-    if (signedIn.length > 0 && signedIn.every((p) => pausedMap[p.providerId] === true)) {
+    const providerAutoPause = this.getProviderAutoPauseMap(next)
+    const allPausedBranch = signedIn.length > 0 && signedIn.every((p) => pausedMap[p.providerId] === true)
+    const quotaWired =
+      typeof this.deps.refreshProviderQuota === 'function' || typeof this.deps.getQuotaSnapshot === 'function'
+    if (quotaWired) {
+      const candidates = signedIn.filter((p) => {
+        if (p.providerId === 'chatgpt-api' && chatgptDowngraded) return false
+        if (allPausedBranch) return true
+        return pausedMap[p.providerId] !== true
+      })
+      if (candidates.length > 0) {
+        const checks = await Promise.all(candidates.map(async (p) => ({
+          providerId: p.providerId,
+          avail: await this.checkProviderQuotaForEnable(p.providerId),
+        })))
+        let passed = 0
+        for (const { providerId, avail } of checks) {
+          if (avail.available) {
+            passed += 1
+            pausedMap[providerId] = false
+            delete providerAutoPause[providerId]
+            this.autoPauseReasons.delete(providerId)
+            this.providerCooldowns.delete(providerId)
+            this.providerPoolCooldowns.delete(providerId)
+          } else {
+            pausedMap[providerId] = true
+            const existing = providerAutoPause[providerId]
+            const existingDueMs = existing?.autoResumeAt ? Date.parse(existing.autoResumeAt) : NaN
+            const preserveScheduled =
+              avail.reason === 'quota_exhausted' &&
+              existing?.reason === 'quota_exhausted' &&
+              existing?.autoResumeEligible === true &&
+              Number.isFinite(existingDueMs) &&
+              existingDueMs > now
+            if (preserveScheduled && existing && typeof existing.autoResumeAt === 'string') {
+              providerAutoPause[providerId] = {
+                reason: avail.reason,
+                pausedAt: existing.pausedAt,
+                autoResumeAt: existing.autoResumeAt,
+                autoResumeEligible: true,
+              }
+            } else {
+              providerAutoPause[providerId] = {
+                reason: avail.reason,
+                pausedAt: new Date(now).toISOString(),
+                autoResumeEligible: false,
+              }
+            }
+            this.autoPauseReasons.set(providerId, avail.reason)
+          }
+        }
+        if (passed === 0) {
+          if (chatgptDowngraded) pausedMap['chatgpt-api'] = true
+          this.setSettings({ enabled: false, pausedProviders: pausedMap, providerAutoPause })
+          const status = await this.getStatus()
+          this.emit(status)
+          throw new Error('E_SHARING_NO_ELIGIBLE_QUOTA: no signed-in provider has available quota for sharing')
+        }
+      }
+    } else if (allPausedBranch) {
+      // Unpause-all rule: if every signed-in provider is paused, unpause them
+      // (except chatgpt-api while its downgrade lockout is active).
       for (const p of signedIn) {
         if (p.providerId === 'chatgpt-api' && chatgptDowngraded) {
           pausedMap[p.providerId] = true
@@ -1747,11 +2273,16 @@ export class SharingManager {
         }
         pausedMap[p.providerId] = false
         this.autoPauseReasons.delete(p.providerId)
+        delete providerAutoPause[p.providerId]
       }
-      this.setSettings({ enabled: true, pausedProviders: pausedMap })
-    } else if (chatgptDowngraded && pausedMap['chatgpt-api'] !== true) {
+    }
+    if (chatgptDowngraded && pausedMap['chatgpt-api'] !== true) {
       pausedMap['chatgpt-api'] = true
-      this.setSettings({ enabled: true, pausedProviders: pausedMap })
+    }
+    if (quotaWired) {
+      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause })
+    } else if (allPausedBranch || chatgptDowngraded) {
+      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause })
     } else {
       this.setSettings({ enabled: true })
     }
@@ -1760,6 +2291,7 @@ export class SharingManager {
     await this.rebuildMappings().catch(() => {})
     try { await this.sync({ enabled: true }) } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
     void this.connect().catch(() => {})
+    this.scheduleNextAutoResume()
     const s = await this.getStatus()
     this.emit(s)
     return s
@@ -1773,15 +2305,57 @@ export class SharingManager {
     if (providerId === 'chatgpt-api' && paused === false && current.chatgptDowngrade?.downgraded === true) {
       throw new Error('ChatGPT downgrade detected; re-check before enabling sharing')
     }
-    const pausedProviders: Record<string, boolean> = { ...(current.pausedProviders ?? {}) }
-    pausedProviders[providerId] = paused
-    if (!paused) {
+    if (paused) {
+      this.clearProviderAutoPause(providerId)
       this.autoPauseReasons.delete(providerId)
+      const latest = this.getSettings()
+      const pausedProviders: Record<string, boolean> = { ...(latest.pausedProviders ?? {}), [providerId]: true }
+      const enabled = latest.enabled === true
+      this.setSettings({ enabled, pausedProviders })
+      await this.fetchServerStatus(true).catch(() => {})
+      await this.rebuildMappings().catch(() => {})
+      try { await this.sync({ enabled }) } catch {}
+      if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+      const s = await this.getStatus()
+      this.emit(s)
+      return s
+    }
+
+    const check = await this.checkProviderQuotaForEnable(providerId)
+    if (!check.available) {
+      const now = this.now()
+      const latest = this.getSettings()
+      const providerAutoPause = this.getProviderAutoPauseMap(latest)
+      providerAutoPause[providerId] = {
+        reason: check.reason,
+        pausedAt: new Date(now).toISOString(),
+        autoResumeEligible: false,
+      }
+      const pausedProviders: Record<string, boolean> = { ...(latest.pausedProviders ?? {}), [providerId]: true }
+      this.autoPauseReasons.set(providerId, check.reason)
       this.providerCooldowns.delete(providerId)
       this.providerPoolCooldowns.delete(providerId)
+      this.setSettings({ pausedProviders, providerAutoPause })
+      if (latest.enabled === true) {
+        try { await this.sync({ enabled: true }) } catch {}
+      }
+      if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
+      const status = await this.getStatus()
+      this.emit(status)
+      const suffix = check.autoResumeAt ? ` (resetsAt=${check.autoResumeAt})` : ''
+      throw new Error(`${sharingErrorPrefixForReason(check.reason)}: ${sharingAutoPauseReasonMessage(check.reason)}${suffix}`)
     }
-    let enabled = current.enabled === true
-    if (!paused && !enabled) {
+
+    const latest = this.getSettings()
+    const providerAutoPause = this.getProviderAutoPauseMap(latest)
+    delete providerAutoPause[providerId]
+    const pausedProviders: Record<string, boolean> = { ...(latest.pausedProviders ?? {}) }
+    pausedProviders[providerId] = false
+    this.autoPauseReasons.delete(providerId)
+    this.providerCooldowns.delete(providerId)
+    this.providerPoolCooldowns.delete(providerId)
+    let enabled = latest.enabled === true
+    if (!enabled) {
       enabled = true
       const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
       for (const p of providers) {
@@ -1789,7 +2363,8 @@ export class SharingManager {
         if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
       }
     }
-    this.setSettings({ enabled, pausedProviders })
+    this.setSettings({ enabled, pausedProviders, providerAutoPause })
+    if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     // Re-sync immediately (models list reflects routing via paused map on server
     // side too); local routing reads settings live, so new dispatches stop now.
     await this.fetchServerStatus(true).catch(() => {})

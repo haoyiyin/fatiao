@@ -916,35 +916,30 @@ try {
   eq(settings.chatgptDowngrade?.downgraded, false)
   eq(settings.pausedProviders['chatgpt-api'], true, 'probe recovery does not auto-enable chatgpt')
 
-  // ── 3 consecutive 403s auto-pause provider ──
+  // ── first 403 immediately auto-pauses provider ──
   await mgr.setProviderPaused('google-antigravity-acp', false)
   force403.add('google-antigravity-acp')
   const syncBefore403 = syncBodies.length
-  for (let i = 1; i <= 3; i++) {
-    await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: `req-403-${i}`, vendor: 'openai', model_id: 'model-m1', body: { model: 'model-m1', messages: [], stream: false } }))
-    await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === `req-403-${i}`))
-    if (i === 1) {
-      const err403 = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-403-1')
-      eq(err403.detail?.adapter_id, 'google-antigravity-acp', '403 detail carries adapter_id')
-      eq(err403.detail?.native_api, 'openai-completions', '403 detail carries native_api')
-      eq(err403.detail?.upstream_status, 403, '403 detail carries upstream_status')
-      eq(err403.detail?.error_class, 'oauth_forbidden', '403 detail carries error_class')
-      eq(err403.detail?.retryable, false, '403 detail carries retryable')
-    }
-    if (i < 3) eq(settings.pausedProviders['google-antigravity-acp'] !== true, true, 'not paused before 3rd 403')
-  }
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-403-1', vendor: 'openai', model_id: 'model-m1', body: { model: 'model-m1', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-403-1'))
+  const err403 = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-403-1')
+  eq(err403.detail?.adapter_id, 'google-antigravity-acp', '403 detail carries adapter_id')
+  eq(err403.detail?.native_api, 'openai-completions', '403 detail carries native_api')
+  eq(err403.detail?.upstream_status, 403, '403 detail carries upstream_status')
+  eq(err403.detail?.error_class, 'oauth_forbidden', '403 detail carries error_class')
+  eq(err403.detail?.retryable, false, '403 detail carries retryable')
   await waitFor(() => settings.pausedProviders['google-antigravity-acp'] === true)
   await waitFor(() => received.some((m) => m.type === 'provider.event' && m.event_type === 'provider_auto_paused'))
   const autoPausedEvent = received.find((m) => m.type === 'provider.event' && m.event_type === 'provider_auto_paused')
   eq(autoPausedEvent.severity, 'warn', 'auto-pause event severity warn')
-  eq(autoPausedEvent.reason, 'upstream_403_breaker', 'auto-pause event reason')
+  eq(autoPausedEvent.reason, 'plan_expired', 'first 403 auto-pause event reason plan_expired')
   eq(autoPausedEvent.meta?.adapter_id, 'google-antigravity-acp', 'auto-pause event meta adapter_id')
   const st403 = await mgr.getStatus()
   const anti403 = st403.providers.find((p) => p.providerId === 'google-antigravity-acp')
   eq(anti403.paused, true)
-  eq(anti403.autoPauseReason, 'upstream_403_breaker')
-  ok(syncBodies.length > syncBefore403, '403 breaker triggers re-sync')
-  ok(!syncBodies[syncBodies.length - 1].models.some((m) => m.modelId === 'model-m1'), '403 breaker sync removes provider model')
+  eq(anti403.autoPauseReason, 'plan_expired')
+  ok(syncBodies.length > syncBefore403, '403 auto-pause triggers re-sync')
+  ok(!syncBodies[syncBodies.length - 1].models.some((m) => m.modelId === 'model-m1'), '403 auto-pause sync removes provider model')
   force403.delete('google-antigravity-acp')
 
   // graceful drain closes WS
@@ -2889,6 +2884,552 @@ try {
     for (const s of autoSockets) { try { s.destroy() } catch {} }
     await new Promise((r) => autoServer.close(r))
     rmSync(autoTmp, { recursive: true, force: true })
+  }
+}
+
+// ── #105 quota-aware pre-enable gating, first-rejection auto-pause, and scheduled auto-resume ──
+{
+  const qTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-105-'))
+  const Q_NOW = Date.parse('2026-06-01T12:00:00.000Z')
+  const Q_RESET = new Date(Q_NOW + 2 * 60 * 60 * 1000).toISOString()
+  const qCatalog = ['deepseek-v4', 'kimi-k3.1-pro', 'gemini-4-neon', 'claude-sonnet-5-5', 'gpt-5.6-luna', 'grok-4.7']
+  const qProviderModels = {
+    'deepseek-oauth': [{ id: 'deepseek-v4', api: 'anthropic-messages' }],
+    'kimi-oauth': [{ id: 'kimi-k3.1-pro', api: 'openai-completions' }],
+    'google-antigravity-acp': [
+      { id: 'gemini-4-neon', api: 'openai-completions' },
+      { id: 'claude-sonnet-5-5', api: 'anthropic-messages' },
+    ],
+    'chatgpt-api': [{ id: 'gpt-5.6-luna', api: 'openai-responses' }],
+    'grok-oauth': [{ id: 'grok-4.7', api: 'openai-responses' }],
+  }
+  const qDefaultApi = {
+    'deepseek-oauth': 'anthropic-messages',
+    'kimi-oauth': 'openai-completions',
+    'google-antigravity-acp': 'openai-completions',
+    'chatgpt-api': 'openai-responses',
+    'grok-oauth': 'openai-responses',
+  }
+  const qSharable = [...qCatalog]
+  const qSyncBodies = []
+  const qWsMessages = []
+  const qSockets = new Set()
+  let qStatusFetches = 0
+  const qServer = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString()
+      const json = (obj, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/v2/provider/desktop/status') {
+        qStatusFetches += 1
+        return json({
+          sharableModels: qSharable,
+          shareBps: 8000,
+          earnings: { availableUsd: '1', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false },
+          payouts: [],
+          transfers: [],
+          giftCards: [],
+        })
+      }
+      if (url.pathname === '/v2/provider/desktop/sync') {
+        const parsed = JSON.parse(body || '{}')
+        qSyncBodies.push(parsed)
+        return json({ sharableModels: qSharable, nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_105', nodeId: 'node105' })
+      }
+      if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') return json({ payouts: [] })
+      if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') return json({ giftCards: [] })
+      res.writeHead(404); res.end('{}')
+    })
+  })
+  qServer.on('upgrade', (req, socket) => {
+    qSockets.add(socket)
+    const accept = wsAccept(req.headers['sec-websocket-key'])
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    const state = { buf: Buffer.alloc(0) }
+    socket.on('data', (chunk) => {
+      for (const f of decodeFrames(state, chunk)) {
+        if (f.op === 8) { socket.end(); return }
+        if (f.op !== 1) continue
+        const msg = JSON.parse(f.payload.toString())
+        qWsMessages.push(msg)
+        if (msg.type === 'provider.hello') {
+          sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000 }))
+        }
+      }
+    })
+    socket.on('close', () => qSockets.delete(socket))
+  })
+  await new Promise((resolve) => qServer.listen(0, '127.0.0.1', resolve))
+  const qOrigin = `http://127.0.0.1:${qServer.address().port}`
+
+  const qSnap = (providerId, windows, extra = {}) => ({ providerId, status: 'ok', source: 'active', windows, ...extra })
+  const qBalance = (providerId, amount) => qSnap(providerId, [{ id: 'balance', name: 'Balance', amount }])
+  const qUsed = (providerId, used, limit = 100, winExtra = {}, snapExtra = {}) =>
+    qSnap(providerId, [{ id: 'w', name: 'Window', used, limit, ...winExtra }], snapExtra)
+  const qPools = (providerId, claudeUsed, geminiUsed) => qSnap(providerId, [
+    { id: 'claude', name: 'Claude', used: claudeUsed, limit: 100, status: claudeUsed >= 95 ? 'rejected' : 'ok', pool: 'Claude and GPT', ...(claudeUsed >= 95 ? { resetsAt: Q_RESET } : {}) },
+    { id: 'gemini', name: 'Gemini', used: geminiUsed, limit: 100, status: geminiUsed >= 95 ? 'rejected' : 'ok', pool: 'Gemini', ...(geminiUsed >= 95 ? { resetsAt: Q_RESET } : {}) },
+  ])
+  const jsonBody = (obj, status = 200, headers = {}) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...headers } })
+  const qSettings = (extra = {}) => ({ enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {}, providerAutoPause: {}, ...extra })
+
+  function makeQManager(cfg = {}) {
+    const providers = cfg.providers ?? ['deepseek-oauth']
+    const settingsBox = cfg.settingsBox ?? { current: qSettings(cfg.settings) }
+    const creds = cfg.creds ?? new Map()
+    const nowBox = cfg.nowBox ?? { nowMs: cfg.nowMs ?? Q_NOW }
+    const quotaMap = cfg.quota ?? new Map()
+    const quotaRefreshCalls = []
+    const adapterCalls = []
+    const setSettings = (partial) => {
+      const current = settingsBox.current
+      const next = {
+        ...current,
+        ...partial,
+        pausedProviders: { ...(current.pausedProviders ?? {}), ...(partial.pausedProviders ?? {}) },
+      }
+      if (Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')) {
+        next.providerAutoPause = { ...(partial.providerAutoPause ?? {}) }
+      }
+      settingsBox.current = next
+      return next
+    }
+    const getQuotaSnapshot = cfg.noQuotaRefresh ? undefined : ((id) => {
+      const v = quotaMap.get(id)
+      return typeof v === 'function' ? undefined : v
+    })
+    const refreshProviderQuota = cfg.noQuotaRefresh ? undefined : (cfg.refreshProviderQuota ?? (async (id) => {
+      quotaRefreshCalls.push(id)
+      const v = quotaMap.get(id)
+      if (typeof v === 'function') return await v(id, nowBox)
+      return v
+    }))
+    const mgr = new SharingManager({
+      dataRoot: qTmp,
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin: qOrigin,
+      getAccessToken: async () => ({ accessToken: 'access-105', origin: qOrigin }),
+      listProviders: async () => providers.map((id) => ({ providerId: id, displayName: id, signedIn: true, defaultApi: qDefaultApi[id] })),
+      listAdapterModels: async (id) => qProviderModels[id] ?? [],
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async (providerId, args) => {
+        adapterCalls.push({ providerId, path: args.path, credential: args.credential })
+        if (cfg.callAdapter) return await cfg.callAdapter(providerId, args, { quotaMap, nowBox, settingsBox, adapterCalls })
+        return jsonBody({ id: 'x', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+      },
+      refreshCredentialOnce: cfg.refreshCredentialOnce,
+      getSettings: () => settingsBox.current,
+      setSettings,
+      getQuotaSnapshot,
+      refreshProviderQuota,
+      nowFn: () => nowBox.nowMs,
+      backoffMs: [10, 20, 30],
+      emitEvent: cfg.emitEvent ?? (() => {}),
+    })
+    return { mgr, settingsBox, creds, nowBox, quotaMap, quotaRefreshCalls, adapterCalls }
+  }
+
+  async function withQManager(cfg, fn) {
+    const h = makeQManager(cfg)
+    try { return await fn(h) } finally { await h.mgr.dispose().catch(() => {}) }
+  }
+
+  const reqBody = (modelId) => ({ request_id: `req-${modelId}`, vendor: 'openai', model_id: modelId, body: { model: modelId, messages: [{ role: 'user', content: 'hi' }], stream: false } })
+
+  try {
+    // ── Pre-enable gate: setProviderPaused(id, false) ──
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 0)]]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+      ok(err && /E_SHARING_INSUFFICIENT_BALANCE/.test(String(err?.message ?? err)), 'zero balance rejects manual enable with E_SHARING_INSUFFICIENT_BALANCE')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'zero-balance provider stays paused')
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'insufficient_balance')
+      eq(rec?.autoResumeEligible, false, 'insufficient_balance is never auto-resumable')
+    })
+
+    await withQManager({
+      providers: ['kimi-oauth'],
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 99, 100, { resetsAt: Q_RESET })]]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setProviderPaused('kimi-oauth', false) } catch (e) { err = e }
+      const msg = String(err?.message ?? err)
+      ok(msg.includes('E_SHARING_QUOTA_EXHAUSTED'), 'exhausted subscription rejects manual enable with E_SHARING_QUOTA_EXHAUSTED')
+      ok(msg.includes(`resetsAt=${Q_RESET}`), 'manual enable rejection surfaces resetsAt')
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], true)
+      const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+      eq(rec?.reason, 'quota_exhausted')
+      eq(rec?.autoResumeEligible, false, 'manual enable rejection does NOT arm auto-resume')
+      eq(rec?.autoResumeAt, undefined, 'manual enable rejection persists no autoResumeAt')
+    })
+
+    for (const [label, snapshot, expectedCode, expectedReason] of [
+      ['error snapshot', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' }), 'E_SHARING_QUOTA_UNAVAILABLE', 'quota_unavailable'],
+      ['unavailable snapshot', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'unavailable' }), 'E_SHARING_QUOTA_UNAVAILABLE', 'quota_unavailable'],
+      ['unavailable window', qSnap('deepseek-oauth', [{ id: 'u', name: 'U', status: 'unavailable' }]), 'E_SHARING_QUOTA_UNAVAILABLE', 'quota_unavailable'],
+      ['expired plan', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'expired' }), 'E_SHARING_PLAN_EXPIRED', 'plan_expired'],
+    ]) {
+      await withQManager({
+        providers: ['deepseek-oauth'],
+        quota: new Map([['deepseek-oauth', snapshot]]),
+      }, async ({ mgr, settingsBox }) => {
+        let err
+        try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+        ok(String(err?.message ?? err).includes(expectedCode), `${label} rejects manual enable with ${expectedCode}`)
+        eq(settingsBox.current.pausedProviders['deepseek-oauth'], true)
+        eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.reason, expectedReason)
+        eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.autoResumeEligible, false)
+      })
+    }
+
+    // Multi-pool: one exhausted + one healthy allows enable and excludes only the exhausted pool.
+    await withQManager({
+      providers: ['google-antigravity-acp'],
+      quota: new Map([['google-antigravity-acp', qPools('google-antigravity-acp', 100, 0)]]),
+    }, async ({ mgr, settingsBox }) => {
+      const syncIdx = qSyncBodies.length
+      const st = await mgr.setProviderPaused('google-antigravity-acp', false)
+      eq(st.providers.find((p) => p.providerId === 'google-antigravity-acp')?.paused, false, 'multi-pool provider enables with one healthy pool')
+      eq(settingsBox.current.pausedProviders['google-antigravity-acp'], false)
+      const synced = qSyncBodies[qSyncBodies.length - 1]
+      ok(qSyncBodies.length > syncIdx, 'multi-pool enable syncs')
+      ok(synced.models.some((m) => m.modelId === 'gemini-4-neon'), 'healthy pool model is synced')
+      ok(!synced.models.some((m) => m.modelId === 'claude-sonnet-5-5'), 'exhausted pool model is excluded from sync')
+    })
+
+    // Multi-pool: all pools exhausted rejects E_SHARING_QUOTA_EXHAUSTED and never arms auto-resume.
+    await withQManager({
+      providers: ['google-antigravity-acp'],
+      quota: new Map([['google-antigravity-acp', qPools('google-antigravity-acp', 100, 100)]]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setProviderPaused('google-antigravity-acp', false) } catch (e) { err = e }
+      ok(String(err?.message ?? err).includes('E_SHARING_QUOTA_EXHAUSTED'), 'all pools exhausted rejects E_SHARING_QUOTA_EXHAUSTED')
+      eq(settingsBox.current.pausedProviders['google-antigravity-acp'], true)
+      const rec = settingsBox.current.providerAutoPause?.['google-antigravity-acp']
+      eq(rec?.reason, 'quota_exhausted')
+      eq(rec?.autoResumeEligible, false, 'manual enable rejection does not arm multi-pool auto-resume')
+    })
+
+    // ── Pre-enable gate: master setEnabled(true) ──
+    await withQManager({
+      providers: ['kimi-oauth', 'deepseek-oauth', 'chatgpt-api'],
+      quota: new Map([
+        ['kimi-oauth', qUsed('kimi-oauth', 10, 100)],
+        ['deepseek-oauth', qBalance('deepseek-oauth', 0)],
+        ['chatgpt-api', qUsed('chatgpt-api', 99, 100, { resetsAt: Q_RESET })],
+      ]),
+    }, async ({ mgr, settingsBox }) => {
+      const st = await mgr.setEnabled(true)
+      eq(st.enabled, true, 'master enable succeeds with one healthy provider')
+      eq(settingsBox.current.enabled, true)
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], false, 'healthy provider is enabled')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'zero-balance provider is skipped/paused')
+      eq(settingsBox.current.pausedProviders['chatgpt-api'], true, 'exhausted provider is skipped/paused')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.reason, 'insufficient_balance')
+      eq(settingsBox.current.providerAutoPause?.['chatgpt-api']?.reason, 'quota_exhausted')
+      const synced = qSyncBodies[qSyncBodies.length - 1]
+      ok(synced.models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'only healthy provider model synced')
+      ok(!synced.models.some((m) => m.modelId === 'deepseek-v4' || m.modelId === 'gpt-5.6-luna'), 'skipped provider models are not synced')
+    })
+
+    await withQManager({
+      providers: ['deepseek-oauth', 'chatgpt-api'],
+      quota: new Map([
+        ['deepseek-oauth', qBalance('deepseek-oauth', 0)],
+        ['chatgpt-api', qUsed('chatgpt-api', 99, 100, { resetsAt: Q_RESET })],
+      ]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setEnabled(true) } catch (e) { err = e }
+      ok(String(err?.message ?? err).includes('E_SHARING_NO_ELIGIBLE_QUOTA'), 'all unusable candidates keep enabled false with E_SHARING_NO_ELIGIBLE_QUOTA')
+      eq(settingsBox.current.enabled, false)
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true)
+      eq(settingsBox.current.pausedProviders['chatgpt-api'], true)
+      const st = await mgr.getStatus()
+      eq(st.enabled, false)
+    })
+
+    // ── First-rejection immediate auto-pause ──
+    // 402 -> immediate insufficient_balance and sync strips models.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+      callAdapter: async () => jsonBody({ error: { message: 'payment required' } }, 402),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.setEnabled(true)
+      const syncIdx = qSyncBodies.length
+      await mgr.handlePlatformRequest(reqBody('deepseek-v4'))
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true)
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'insufficient_balance')
+      eq(rec?.autoResumeEligible, false)
+      ok(qSyncBodies.length > syncIdx, '402 auto-pause immediately syncs')
+      eq(qSyncBodies[qSyncBodies.length - 1].models.length, 0, '402 auto-pause strips provider models from sync')
+      const st = await mgr.getStatus()
+      const p = st.providers.find((x) => x.providerId === 'deepseek-oauth')
+      eq(p?.paused, true); eq(p?.autoPauseReason, 'insufficient_balance')
+    })
+
+    // 401 after refresh failure -> immediate plan_expired.
+    await withQManager({
+      providers: ['kimi-oauth'],
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+      refreshCredentialOnce: async () => { throw new Error('refresh down') },
+      callAdapter: async () => jsonBody({ error: { message: 'unauthorized' } }, 401),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.setEnabled(true)
+      const syncIdx = qSyncBodies.length
+      await mgr.handlePlatformRequest(reqBody('kimi-k3.1-pro'))
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], true)
+      const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+      eq(rec?.reason, 'plan_expired')
+      eq(rec?.autoResumeEligible, false)
+      ok(qSyncBodies.length > syncIdx, '401 auto-pause syncs')
+      eq(qSyncBodies[qSyncBodies.length - 1].models.length, 0)
+    })
+
+    // 401 recovered by refreshCredentialOnce -> NOT paused.
+    await withQManager({
+      providers: ['kimi-oauth'],
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+      refreshCredentialOnce: async () => ({ access: 'fresh-token' }),
+      callAdapter: async (providerId, args, ctx) => {
+        if (ctx.adapterCalls.length === 1) return jsonBody({ error: { message: 'unauthorized' } }, 401)
+        return jsonBody({ id: 'x', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+      },
+    }, async ({ mgr, settingsBox, adapterCalls }) => {
+      await mgr.setEnabled(true)
+      await mgr.handlePlatformRequest(reqBody('kimi-k3.1-pro'))
+      eq(adapterCalls.length, 2, '401 retried once after credential refresh')
+      eq(adapterCalls[1].credential?.access, 'fresh-token', 'retry uses refreshed credential')
+      ok(settingsBox.current.pausedProviders['kimi-oauth'] !== true, 'successful 401 retry does not pause provider')
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth'], undefined, 'successful 401 retry writes no providerAutoPause')
+    })
+
+    // 403 / 400 / 429 with ban body -> immediate account_banned.
+    for (const status of [403, 400, 429]) {
+      await withQManager({
+        providers: ['kimi-oauth'],
+        quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+        callAdapter: async () => jsonBody({ error: { message: 'account_suspended' } }, status),
+      }, async ({ mgr, settingsBox }) => {
+        await mgr.setEnabled(true)
+        const syncIdx = qSyncBodies.length
+        await mgr.handlePlatformRequest(reqBody('kimi-k3.1-pro'))
+        eq(settingsBox.current.pausedProviders['kimi-oauth'], true, `${status} ban body pauses provider`)
+        const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+        eq(rec?.reason, 'account_banned', `${status} ban body maps to account_banned`)
+        eq(rec?.autoResumeEligible, false)
+        ok(qSyncBodies.length > syncIdx, `${status} ban auto-pause syncs`)
+        eq(qSyncBodies[qSyncBodies.length - 1].models.length, 0, `${status} ban auto-pause strips models`)
+      })
+    }
+
+    // 429 with exhausted refreshed quota -> immediate quota_exhausted with auto-resume persisted.
+    {
+      let refreshedSnapshot = qUsed('kimi-oauth', 10, 100)
+      await withQManager({
+        providers: ['kimi-oauth'],
+        quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+        refreshProviderQuota: async () => refreshedSnapshot,
+        callAdapter: async () => jsonBody({ error: { message: 'too many requests' } }, 429),
+      }, async ({ mgr, settingsBox }) => {
+        await mgr.setEnabled(true)
+        refreshedSnapshot = qUsed('kimi-oauth', 99, 100, { resetsAt: Q_RESET })
+        const syncIdx = qSyncBodies.length
+        await mgr.handlePlatformRequest(reqBody('kimi-k3.1-pro'))
+        eq(settingsBox.current.pausedProviders['kimi-oauth'], true)
+        const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+        eq(rec?.reason, 'quota_exhausted')
+        eq(rec?.autoResumeEligible, true, '429 exhausted refreshed quota is auto-resume eligible')
+        eq(rec?.autoResumeAt, Q_RESET, 'autoResumeAt persisted from reset window')
+        const st = await mgr.getStatus()
+        const p = st.providers.find((x) => x.providerId === 'kimi-oauth')
+        eq(p?.autoPauseReason, 'quota_exhausted')
+        eq(p?.autoResumeAt, Q_RESET, 'getStatus surfaces persisted autoResumeAt')
+        ok(qSyncBodies.length > syncIdx, '429 auto-pause syncs')
+        ok(!qSyncBodies[qSyncBodies.length - 1].models.some((m) => m.modelId === 'kimi-k3.1-pro'), '429 auto-pause strips models from sync')
+      })
+    }
+
+    // 429 with healthy refreshed quota -> short rate_limited cooldown, provider stays on.
+    await withQManager({
+      providers: ['kimi-oauth'],
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+      callAdapter: async () => jsonBody({ error: { message: 'too many requests' } }, 429, { 'retry-after': '5' }),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.setEnabled(true)
+      await mgr.handlePlatformRequest(reqBody('kimi-k3.1-pro'))
+      ok(settingsBox.current.pausedProviders['kimi-oauth'] !== true, 'healthy quota 429 keeps provider unpaused')
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth'], undefined, 'healthy quota 429 writes no providerAutoPause')
+      const st = await mgr.getStatus()
+      const p = st.providers.find((x) => x.providerId === 'kimi-oauth')
+      eq(p?.paused, false, 'provider stays paused:false under short rate_limited cooldown')
+      eq(p?.autoPauseReason, 'rate_limited', 'short cooldown uses rate_limited reason')
+    })
+
+    // ── Scheduled auto-resume & restart persistence ──
+    const persistedSettingsBox = { current: qSettings() }
+    const persistedCreds = new Map()
+    const persistedNowBox = { nowMs: Q_NOW }
+    const persistedQuota = new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]])
+    {
+      let h1Refreshed = qBalance('deepseek-oauth', 5)
+      const h1 = makeQManager({
+        providers: ['deepseek-oauth'],
+        settingsBox: persistedSettingsBox,
+        creds: persistedCreds,
+        nowBox: persistedNowBox,
+        quota: persistedQuota,
+        refreshProviderQuota: async () => h1Refreshed,
+        callAdapter: async () => jsonBody({ error: { message: 'too many requests' } }, 429),
+      })
+      try {
+        await h1.mgr.setEnabled(true)
+        // The refreshed snapshot only becomes exhausted when the rejection is processed,
+        // matching a live 429 before passive quota data catches up.
+        h1Refreshed = qUsed('deepseek-oauth', 99, 100, { resetsAt: Q_RESET })
+        await h1.mgr.handlePlatformRequest(reqBody('deepseek-v4'))
+        const rec = persistedSettingsBox.current.providerAutoPause?.['deepseek-oauth']
+        eq(rec?.autoResumeEligible, true, 'setup: persisted auto-resume is eligible')
+        eq(rec?.autoResumeAt, Q_RESET, 'setup: persisted autoResumeAt matches reset')
+      } finally {
+        await h1.mgr.dispose().catch(() => {})
+      }
+    }
+    {
+      // Restart: new manager reads the persisted settings. It starts with no cached
+      // status snapshot (cold start), connects, then auto-resumes after wall clock passes.
+      const h2 = makeQManager({
+        providers: ['deepseek-oauth'],
+        settingsBox: persistedSettingsBox,
+        creds: persistedCreds,
+        nowBox: persistedNowBox,
+        quota: persistedQuota,
+      })
+      try {
+        eq(persistedSettingsBox.current.pausedProviders['deepseek-oauth'], true, 'restart starts with provider paused')
+        persistedQuota.set('deepseek-oauth', qBalance('deepseek-oauth', 5))
+        h2.mgr.startAutoResumeScheduler()
+        ok(h2.mgr.autoResumeTimer !== null, 'restart arms auto-resume timer from persisted settings')
+        const wsIdx = qWsMessages.length
+        await h2.mgr.connect()
+        await waitFor(() => h2.mgr.isConnected())
+        persistedNowBox.nowMs = Date.parse(Q_RESET) + 1000
+        const statusIdx = qStatusFetches
+        const syncIdx = qSyncBodies.length
+        await h2.mgr.runDueAutoResumes()
+        eq(persistedSettingsBox.current.pausedProviders['deepseek-oauth'], false, 'due auto-resume unpauses provider')
+        eq(persistedSettingsBox.current.providerAutoPause?.['deepseek-oauth'], undefined, 'due auto-resume clears providerAutoPause')
+        ok(qStatusFetches > statusIdx, 'cold-start auto-resume fetches server status before rebuilding mappings')
+        ok(qSyncBodies.length > syncIdx, 'due auto-resume syncs models back to server')
+        ok(qSyncBodies[qSyncBodies.length - 1].models.some((m) => m.modelId === 'deepseek-v4'), 'auto-resumed provider model is synced back')
+        await waitFor(() => qWsMessages.slice(wsIdx).some((m) => m.type === 'provider.event' && m.event_type === 'provider_resumed'))
+        const resumedEvent = qWsMessages.slice(wsIdx).find((m) => m.type === 'provider.event' && m.event_type === 'provider_resumed')
+        eq(resumedEvent?.meta?.adapter_id, 'deepseek-oauth')
+        const st = await h2.mgr.getStatus()
+        const p = st.providers.find((x) => x.providerId === 'deepseek-oauth')
+        eq(p?.paused, false)
+        eq(p?.autoResumeAt, undefined, 'status clears autoResumeAt after resume')
+        ok(p?.matchedModels?.includes('deepseek-v4'), 'rebuilt mappings expose resumed model')
+        eq(h2.mgr.autoResumeTimer, null, 'no remaining auto-resume timer after map emptied')
+      } finally {
+        await h2.mgr.dispose().catch(() => {})
+      }
+    }
+
+    // Manual pause clears providerAutoPause; advancing clock past old autoResumeAt never resumes.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': true },
+        providerAutoPause: {
+          'deepseek-oauth': { reason: 'quota_exhausted', pausedAt: new Date(Q_NOW).toISOString(), autoResumeAt: Q_RESET, autoResumeEligible: true },
+        },
+      }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+    }, async ({ mgr, settingsBox, nowBox }) => {
+      await mgr.setProviderPaused('deepseek-oauth', true)
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth'], undefined, 'manual pause clears persisted providerAutoPause')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true)
+      nowBox.nowMs = Date.parse(Q_RESET) + 1000
+      const syncIdx = qSyncBodies.length
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'manual pause never auto-resumes when clock passes old autoResumeAt')
+      ok(qSyncBodies.length === syncIdx || !qSyncBodies[qSyncBodies.length - 1].models.some((m) => m.modelId === 'deepseek-v4'), 'manually paused model stays out of sync')
+    })
+
+    // insufficient_balance / plan_expired / account_banned never auto-resume even when clock advances.
+    await withQManager({
+      providers: ['deepseek-oauth', 'kimi-oauth', 'chatgpt-api'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': true, 'kimi-oauth': true, 'chatgpt-api': true },
+        providerAutoPause: {
+          'deepseek-oauth': { reason: 'insufficient_balance', pausedAt: new Date(Q_NOW).toISOString(), autoResumeAt: Q_RESET, autoResumeEligible: true },
+          'kimi-oauth': { reason: 'plan_expired', pausedAt: new Date(Q_NOW).toISOString(), autoResumeAt: Q_RESET, autoResumeEligible: true },
+          'chatgpt-api': { reason: 'account_banned', pausedAt: new Date(Q_NOW).toISOString(), autoResumeAt: Q_RESET, autoResumeEligible: true },
+        },
+      }),
+      quota: new Map([
+        ['deepseek-oauth', qBalance('deepseek-oauth', 5)],
+        ['kimi-oauth', qUsed('kimi-oauth', 10, 100)],
+        ['chatgpt-api', qUsed('chatgpt-api', 10, 100)],
+      ]),
+      nowMs: Date.parse(Q_RESET) + 2000,
+    }, async ({ mgr, settingsBox }) => {
+      mgr.startAutoResumeScheduler()
+      eq(mgr.autoResumeTimer, null, 'non-quota_exhausted reasons do not arm scheduler')
+      await mgr.runDueAutoResumes()
+      for (const [id, reason] of [['deepseek-oauth', 'insufficient_balance'], ['kimi-oauth', 'plan_expired'], ['chatgpt-api', 'account_banned']]) {
+        eq(settingsBox.current.pausedProviders[id], true, `${reason} never auto-resumes`)
+        eq(settingsBox.current.providerAutoPause?.[id]?.reason, reason)
+      }
+    })
+
+    // dispose() / stopAutoResumeScheduler() clean up timers.
+    {
+      const h = makeQManager({
+        providers: ['deepseek-oauth'],
+        settings: qSettings({
+          enabled: true,
+          pausedProviders: { 'deepseek-oauth': true },
+          providerAutoPause: {
+            'deepseek-oauth': { reason: 'quota_exhausted', pausedAt: new Date(Q_NOW).toISOString(), autoResumeAt: Q_RESET, autoResumeEligible: true },
+          },
+        }),
+      })
+      try {
+        h.mgr.startAutoResumeScheduler()
+        ok(h.mgr.autoResumeTimer !== null, 'startAutoResumeScheduler arms timer')
+        h.mgr.stopAutoResumeScheduler()
+        eq(h.mgr.autoResumeTimer, null, 'stopAutoResumeScheduler clears timer')
+        eq(h.mgr.autoResumeSchedulerActive, false)
+        h.mgr.startAutoResumeScheduler()
+        ok(h.mgr.autoResumeTimer !== null, 'restart arms timer again')
+        await h.mgr.dispose()
+        eq(h.mgr.autoResumeTimer, null, 'dispose clears auto-resume timer')
+        eq(h.mgr.autoResumeSchedulerActive, false, 'dispose deactivates auto-resume scheduler')
+      } finally {
+        await h.mgr.dispose().catch(() => {})
+      }
+    }
+  } finally {
+    for (const s of qSockets) { try { s.destroy() } catch {} }
+    await new Promise((resolve) => qServer.close(resolve))
+    rmSync(qTmp, { recursive: true, force: true })
   }
 }
 

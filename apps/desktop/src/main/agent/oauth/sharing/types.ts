@@ -111,6 +111,7 @@ export type FatiaoSharingProviderItem = {
   maxConcurrencyLimit?: number
   maxRpmLimit?: number
   autoPauseReason?: string
+  autoResumeAt?: string
   downgrade?: ChatgptDowngradeStatus
 }
 

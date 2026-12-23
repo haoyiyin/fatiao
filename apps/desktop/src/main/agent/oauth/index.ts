@@ -149,6 +149,10 @@ function createSharingManagerForHost(): SharingManager {
       return snap
     },
     getQuotaSnapshot: (providerId) => _quotaService?.snapshots.get(providerId),
+    refreshProviderQuota: async (providerId) => {
+      try { await refreshOAuthQuota({ providerId, force: true }) } catch {}
+      return _quotaService?.snapshots.get(providerId)
+    },
     runChatgptProbe: async (opts) => {
       const adapter = getOAuthAdapter('chatgpt-api')
       const cred = _credStore ? await _credStore.read('chatgpt-api') : undefined
@@ -409,6 +413,7 @@ export async function initOAuthHost(): Promise<void> {
         _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
         if (_sharingManager && isEligibleProviderId(snap.providerId)) {
           _sharingManager.evaluateQuotaBackoff(snap.providerId, snap)
+          void _sharingManager.handleQuotaSnapshotUpdated(snap).catch(() => {})
           const nextFp = (Array.isArray(snap.windows) ? snap.windows : [])
             .filter((w) => !w.aside && ((Number.isFinite(Number(w.used)) && Number(w.used) >= 95) || w.status === 'rejected'))
             .map((w) => `${w.pool ?? ''}:${w.id}`)
@@ -434,6 +439,7 @@ export async function initOAuthHost(): Promise<void> {
     // Always arm the 72h automatic downgrade probe, even when sharing is
     // disabled or the app is in headless resident-sharer mode.
     _sharingManager.startChatgptAutoProbeScheduler()
+    _sharingManager.startAutoResumeScheduler()
     setChatgptDowngradeObserver((obs) => {
       if (!_sharingManager) _sharingManager = createSharingManagerForHost()
       void _sharingManager.handleChatgptObservation(obs).catch(() => {})
@@ -968,7 +974,7 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 
 export async function disposeOAuthHost(): Promise<void> {
   setChatgptDowngradeObserver(null)
-  if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { m.stopChatgptAutoProbeScheduler(); await m.stopAndDrain(5000).catch(() => {}) } catch {} }
+  if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { m.stopChatgptAutoProbeScheduler(); m.stopAutoResumeScheduler(); await m.stopAndDrain(5000).catch(() => {}) } catch {} }
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null
   // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool) and
