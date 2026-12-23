@@ -1,8 +1,12 @@
 import { z } from 'zod'
-import { existsSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { ToolDef, Observation } from './types'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
+import { register, isRegistered } from './registry'
+import { getCurrentAgentSessionId } from '../agent/runContext'
+import { getSessionEntry, sessionBotIdOf } from '../session/store'
+import { botIdFromMainChatId } from '../session/paths'
 import type { FileFinder } from '@ff-labs/fff-node'
 
 /**
@@ -45,6 +49,152 @@ function ensureIndexReady(finder: FileFinder): Promise<void> {
 
 function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
+}
+
+// ── Per-bot path scoping (issue #117) ──
+// The file.search / file.grep index covers the whole dataRoot; results and an
+// explicit `path` filter must stay inside the active bot's slice of it.
+
+export const BOT_SCOPE_ERROR =
+  '路径超出当前 Bot 访问范围 / Path is outside the current bot scope'
+
+function normalizeRelPath(relPath: string): string {
+  let p = String(relPath ?? '').replace(/\\/g, '/')
+  while (p.startsWith('./')) p = p.slice(2)
+  p = p.replace(/^\/+/, '')
+  return p
+}
+
+function buildSessionBotLookup(root: string): (sessionDirName: string) => string | null {
+  const owners = new Map<string, string>()
+  if (root) {
+    try {
+      const indexPath = join(root, 'sessions', 'index.json')
+      if (existsSync(indexPath)) {
+        const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+          items?: Array<Record<string, unknown>>
+        }
+        const items = Array.isArray(parsed?.items) ? parsed.items : []
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue
+          const rel = typeof item.relativeDir === 'string' ? normalizeRelPath(item.relativeDir) : ''
+          if (!rel) continue
+          const owner = sessionBotIdOf(item as never)
+          owners.set(rel, owner)
+          if (typeof item.sessionId === 'string' && item.sessionId) {
+            const sid = normalizeRelPath(item.sessionId)
+            if (!owners.has(sid)) owners.set(sid, owner)
+          }
+        }
+      }
+    } catch {
+      // corrupt/unreadable index -> no known owners; legacy paths stay allowed
+    }
+  }
+  return (sessionDirName: string): string | null => {
+    const key = normalizeRelPath(sessionDirName)
+    return owners.get(key) ?? null
+  }
+}
+
+function sessionOwnerForPath(
+  rest: string,
+  lookup?: (sessionDirName: string) => string | null,
+): string | null {
+  if (!lookup) return null
+  const segs = rest.split('/').filter(Boolean)
+  for (let i = segs.length; i >= 1; i--) {
+    const candidate = segs.slice(0, i).join('/')
+    const owner = lookup(candidate)
+    if (typeof owner === 'string' && owner) return owner
+  }
+  return null
+}
+
+/**
+ * True when a dataRoot-relative path belongs to `botId`'s slice. Rules:
+ *  - `bots/<segment>/...` only for that same bot;
+ *  - `agent/plugins/memory/data/...` only for the default bot;
+ *  - `sessions/main/...` only for default, `sessions/main_<bot>/...` only for
+ *    that bot, other session dirs follow `sessionBotLookup` when an owner is
+ *    known;
+ *  - traversal (`..`) is rejected.
+ */
+export function isPathAllowedForBot(
+  relPath: string,
+  botId: string,
+  sessionBotLookup?: (sessionDirName: string) => string | null,
+): boolean {
+  const p = normalizeRelPath(relPath)
+  if (!p) return true
+  const segs = p.split('/')
+  if (segs.includes('..')) return false
+  if (p === 'bots' || p.startsWith('bots/')) {
+    const rest = p.slice('bots/'.length)
+    const segment = rest.split('/')[0] ?? ''
+    return segment.length > 0 && segment === botId
+  }
+  if (p === 'agent/plugins/memory/data' || p.startsWith('agent/plugins/memory/data/')) {
+    return botId === 'default'
+  }
+  if (p === 'sessions' || p.startsWith('sessions/')) {
+    const rest = p.slice('sessions/'.length)
+    if (!rest) return true
+    const first = rest.split('/')[0]
+    if (first === 'main') return botId === 'default'
+    if (first.startsWith('main_')) {
+      const owner = first.slice('main_'.length)
+      return owner.length > 0 && owner === botId
+    }
+    const owner = sessionOwnerForPath(rest, sessionBotLookup)
+    if (owner && owner !== botId) return false
+    return true
+  }
+  return true
+}
+
+/**
+ * Fail-closed scope guard for an explicit `path` argument. Returns '' when the
+ * path is allowed (or blank), else the bilingual out-of-scope error.
+ */
+export function resolveBotScopeError(
+  rawPath: string,
+  botId: string,
+  dataRoot: string,
+): string {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+  const raw = rawPath.trim()
+  const root = typeof dataRoot === 'string' ? dataRoot : ''
+  let rel: string
+  if (isAbsolute(raw) || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('/')) {
+    if (!root) return BOT_SCOPE_ERROR
+    const relFromRoot = relative(resolve(root), resolve(raw))
+    if (!relFromRoot || relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) {
+      return BOT_SCOPE_ERROR
+    }
+    rel = relFromRoot.replace(/\\/g, '/')
+  } else {
+    rel = normalizeRelPath(raw)
+  }
+  if (rel.split('/').includes('..')) return BOT_SCOPE_ERROR
+  const lookup = buildSessionBotLookup(root)
+  return isPathAllowedForBot(rel, botId, lookup) ? '' : BOT_SCOPE_ERROR
+}
+
+function getCurrentBotId(): string {
+  try {
+    const sid = getCurrentAgentSessionId()
+    if (sid) {
+      const mainBotId = botIdFromMainChatId(sid)
+      if (mainBotId) return mainBotId
+      const entry = getSessionEntry(sid)
+      const botId = sessionBotIdOf(entry)
+      if (botId && botId !== 'default') return botId
+    }
+  } catch {
+    // outside a session / selfcheck -> default
+  }
+  return 'default'
 }
 
 // Memory package disabled => hide its store from file.search/file.grep. Results are
@@ -134,6 +284,9 @@ export function pathMissingMessage(rawPath: string): string {
 }
 
 async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observation> {
+  const botId = getCurrentBotId()
+  const scopeError = resolveBotScopeError(args.path ?? '', botId, dataRoot())
+  if (scopeError) return { ok: false, message: scopeError }
   const pathError = pathMissingMessage(args.path ?? '')
   if (pathError) return { ok: false, message: pathError }
   const finder = await getFinder()
@@ -142,8 +295,14 @@ async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observati
   if (!r.ok) return { ok: false, message: searchFailureMessage(r.error) }
   const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
   const memFilter = memoryHiddenFilter()
+  const botLookup = buildSessionBotLookup(dataRoot())
   const items = r.value.items
-    .filter((it) => pathFilter(it.relativePath) && memFilter(it.relativePath))
+    .filter(
+      (it) =>
+        pathFilter(it.relativePath) &&
+        memFilter(it.relativePath) &&
+        isPathAllowedForBot(it.relativePath, botId, botLookup),
+    )
     .slice(0, args.limit ?? 20)
     .map((it) => ({ path: it.relativePath, size: it.size, modified: it.modified }))
   return {
@@ -153,6 +312,9 @@ async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observati
 }
 
 async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> {
+  const botId = getCurrentBotId()
+  const scopeError = resolveBotScopeError(args.path ?? '', botId, dataRoot())
+  if (scopeError) return { ok: false, message: scopeError }
   const pathError = pathMissingMessage(args.path ?? '')
   if (pathError) return { ok: false, message: pathError }
   const finder = await getFinder()
@@ -169,8 +331,14 @@ async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> 
   if (!r.ok) return { ok: false, message: searchFailureMessage(r.error) }
   const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
   const memFilter = memoryHiddenFilter()
+  const botLookup = buildSessionBotLookup(dataRoot())
   const items = r.value.items
-    .filter((m) => pathFilter(m.relativePath) && memFilter(m.relativePath))
+    .filter(
+      (m) =>
+        pathFilter(m.relativePath) &&
+        memFilter(m.relativePath) &&
+        isPathAllowedForBot(m.relativePath, botId, botLookup),
+    )
     .slice(0, args.limit ?? 20)
     .map((m) => ({ path: m.relativePath, line: m.lineNumber, content: m.lineContent }))
   return {
@@ -196,3 +364,10 @@ export const FILE_SEARCH_TOOLS: ToolDef[] = [
   },
 ]
 
+export const FILE_SEARCH_TOOL_NAMES = FILE_SEARCH_TOOLS.map((t) => t.name)
+
+export function registerFileSearchTools(): void {
+  for (const def of FILE_SEARCH_TOOLS) {
+    if (!isRegistered(def.name)) register(def)
+  }
+}

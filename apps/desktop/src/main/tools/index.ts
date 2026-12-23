@@ -2,7 +2,11 @@ export type { Observation, ToolDef } from './types'
 export { register, listTools, invokeTool } from './registry'
 export { registerCoreTools, CORE_TOOL_NAMES } from './adapters'
 export { WEB_FETCH_TOOL, WEB_SEARCH_TOOL, WEB_TOOL_NAMES } from './webTools'
-export { FILE_SEARCH_TOOLS } from './fileSearch'
+export {
+  FILE_SEARCH_TOOLS,
+  FILE_SEARCH_TOOL_NAMES,
+  registerFileSearchTools,
+} from './fileSearch'
 export { registerKnowledgeTools } from './knowledgeTools'
 export {
   CHAT_REACTION_TOOL_NAMES,
@@ -10,7 +14,7 @@ export {
 } from './chatReactionTools'
 export { SKILL_TOOLS, SKILL_TOOL_NAMES, registerSkillTools } from './skillTools'
 export { PLUGIN_TOOLS, PLUGIN_TOOL_NAMES, registerPluginTools } from './pluginTools'
-export { BROWSER_TOOLS, BROWSER_TOOL_NAMES } from './browserTools'
+export { BROWSER_TOOLS, BROWSER_TOOL_NAMES, registerBrowserTools } from './browserTools'
 export {
   DESKTOP_TOOLS,
   DESKTOP_TOOL_NAMES,

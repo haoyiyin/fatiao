@@ -12,6 +12,7 @@ import { botIdFromMainChatId } from '../session/paths'
 import { sessionBotIdOf } from '../session/store'
 import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 import { WEBMCP_TOOLS } from './browserWebmcp'
+import { register, isRegistered } from './registry'
 
 // ── URL guard ──
 // Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
@@ -660,4 +661,10 @@ export const BROWSER_TOOLS: ToolDef[] = [
 ]
 
 export const BROWSER_TOOL_NAMES = BROWSER_TOOLS.map((t) => t.name)
+
+export function registerBrowserTools(): void {
+  for (const def of BROWSER_TOOLS) {
+    if (!isRegistered(def.name)) register(def)
+  }
+}
 
