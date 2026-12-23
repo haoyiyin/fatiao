@@ -791,8 +791,8 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         <HeroHeatmap locale={locale} />
       </div>
       <div className="ft-composer">
+        <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
         <div className="ft-input-dock-scroll">
-          <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
           <HostSlotOutlet
             name="conversation.input.dock"
             owner={{

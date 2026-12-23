@@ -154,13 +154,18 @@ check('card never adds a document-level keydown listener', () => {
   assert.ok(!/document\.addEventListener\(\s*['"]keydown/.test(src))
 })
 
-check('card is mounted inside the input dock in BOTH ChatComposer and NewTaskPage', () => {
+check('card is mounted immediately before the input dock in BOTH ChatComposer and NewTaskPage', () => {
+  const tag = '<VaultPromptCard sessionId={store.activeSessionId} locale={locale} />'
   for (const [name, fileSrc] of [['ChatComposer', composerSrc], ['NewTaskPage', newTaskSrc]]) {
     assert.ok(fileSrc.includes("import VaultPromptCard from './VaultPromptCard'"), `${name}: import missing`)
     const at = fileSrc.indexOf('className="ft-input-dock-scroll"')
     assert.ok(at > 0, `${name}: input dock missing`)
-    const tail = fileSrc.slice(at, at + 500)
-    assert.ok(tail.includes('<VaultPromptCard sessionId={store.activeSessionId} locale={locale} />'), `${name}: card not mounted in input dock`)
+    const cardAt = fileSrc.indexOf(tag)
+    assert.ok(cardAt > 0, `${name}: card not mounted`)
+    assert.ok(cardAt < at, `${name}: card must be mounted before .ft-input-dock-scroll`)
+    const between = fileSrc.slice(cardAt + tag.length, at)
+    assert.match(between, /^\s*<div\s*$/, `${name}: card must be immediately before .ft-input-dock-scroll`)
+    assert.ok(!fileSrc.slice(at).includes(tag), `${name}: card must NOT be inside .ft-input-dock-scroll (102px clipping regression)`)
   }
 })
 
@@ -171,6 +176,10 @@ check('vault prompt CSS stays on semantic --ft tokens with no hex or shadows', (
   assert.ok(!/box-shadow\s*:/.test(block))
   assert.ok(!/rgba?\(|hsla?\(/.test(block))
   assert.ok(!/--ft-[a-z-]+\s*:/.test(block))
+  const rule = css.match(/\.ft-vault-prompt-card\s*\{([^}]*)\}/)
+  assert.ok(rule, 'vault prompt rule missing')
+  assert.match(rule[1], /(?:^|;|\s)max-height\s*:/, 'vault prompt CSS must bound max-height')
+  assert.match(rule[1], /(?:^|;|\s)overflow-y\s*:\s*auto\b/, 'vault prompt CSS must allow vertical scrolling when bounded')
 })
 
 check('rehydrate restores an unresolved vault_prompt from replayed events', () => {

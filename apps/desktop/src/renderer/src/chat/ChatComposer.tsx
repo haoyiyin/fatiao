@@ -1414,8 +1414,8 @@ export default function ChatComposer({
           canSendNow={queueBusy}
         />
       )}
+      <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
       <div className="ft-input-dock-scroll">
-        <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
         <HostSlotOutlet
           name="conversation.input.dock"
           owner={{
