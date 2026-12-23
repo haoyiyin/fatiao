@@ -35,7 +35,7 @@
  * NEGATIVE CONTROLS (each run for real, watched go red, then restored — raw
  * lines in the lane report):
  *   (a) `requestCountKey` always returns the plural key → 36 passed, 4 failed.
- *   (b) delete `activity.event.requestOne` from locale-ja's pack
+ *   (b) delete `activity.event.requestOne` from the built-in ja dictionary
  *       → 38 passed, 2 failed here, and hostLocaleParity drops to 474/475.
  */
 import assert from 'node:assert/strict'
@@ -45,7 +45,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DESKTOP = join(HERE, '..', '..', '..', '..') // chat → src → renderer → src → desktop
-const PLUGINS = join(DESKTOP, 'resources', 'plugins')
+const LOCALES_DIR = join(DESKTOP, 'src', 'renderer', 'src', 'i18n', 'locales')
 
 const { t, requestCountKey, heatmapSummaryKey, registerLocaleStrings, resetLocaleOverlays, MESSAGE_KEYS } =
   await import('../i18n/i18n.ts')
@@ -201,36 +201,36 @@ check('the rule is ONE comparison per call site (not a template zoo)', () => {
 })
 
 // ── 4. every shipped pack carries the two keys with matching placeholders ────
-const packDirs = readdirSync(PLUGINS)
-  .filter((d) => d.startsWith('locale-') && existsSync(join(PLUGINS, d, 'hostLocales.json')))
+const packDirs = readdirSync(LOCALES_DIR)
+  .filter((d) => d.endsWith('.json') && existsSync(join(LOCALES_DIR, d)))
   .sort()
 
-check('at least the 7 shipped locale packs are read off disk (readdir, no hardcoded list)', () => {
+check('at least the 7 shipped built-in locales are read off disk (readdir, no hardcoded list)', () => {
   assert.ok(packDirs.length >= 7, `found ${packDirs.length}`)
 })
 
 const NEW_KEYS = ['activity.event.requestOne', 'hero.heatmap.summaryOne']
-for (const dir of packDirs) {
-  const code = dir.slice('locale-'.length)
-  const json = JSON.parse(readFileSync(join(PLUGINS, dir, 'hostLocales.json'), 'utf8'))
-  const body = json[code] ?? Object.values(json)[0] ?? {}
-  check(`${dir}: both new keys present, non-empty and not a copy of the en string`, () => {
+for (const file of packDirs) {
+  const code = file.replace(/\.json$/, '')
+  const body = JSON.parse(readFileSync(join(LOCALES_DIR, file), 'utf8'))
+  check(`${code}: both new keys present, non-empty and not a copy of the en string`, () => {
     for (const key of NEW_KEYS) {
-      assert.equal(typeof body[key], 'string', `${dir} is missing ${key}`)
-      assert.ok(body[key].length > 0, `${dir}: ${key} is empty`)
+      assert.equal(typeof body[key], 'string', `${code} is missing ${key}`)
+      assert.ok(body[key].length > 0, `${code}: ${key} is empty`)
       if (code !== 'zh-hant') {
-        assert.notEqual(body[key], en[key], `${dir}: ${key} is untranslated (identical to en)`)
+        assert.notEqual(body[key], en[key], `${code}: ${key} is untranslated (identical to en)`)
       }
     }
   })
-  check(`${dir}: placeholders match the zh templates verbatim`, () => {
+  check(`${code}: placeholders match the zh templates verbatim`, () => {
     for (const key of NEW_KEYS) {
       const ph = (s) => JSON.stringify([...String(s).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
-      assert.equal(ph(body[key]), ph(zh[key]), `${dir}: ${key} placeholder drift`)
+      assert.equal(ph(body[key]), ph(zh[key]), `${code}: ${key} placeholder drift`)
     }
   })
-  check(`${dir}: the pack value wins at render time through a live overlay`, () => {
+  check(`${code}: the built-in value is served directly and an overlay still wins at render time`, () => {
     resetLocaleOverlays()
+    assert.equal(t(code, 'activity.event.requestOne', { n: 1 }), body[NEW_KEYS[0]])
     registerLocaleStrings(code, { [NEW_KEYS[0]]: body[NEW_KEYS[0]] })
     assert.equal(t(code, 'activity.event.requestOne', { n: 1 }), body[NEW_KEYS[0]])
     resetLocaleOverlays()

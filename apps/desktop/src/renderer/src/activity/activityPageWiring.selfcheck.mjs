@@ -45,7 +45,7 @@
  *      **全 12 个成员**（从 schema.ts 文本里读真名单，不靠记忆），每一枚映射出的键在
  *      zh / en 两张表里都真实存在；`html→网页`、`deck→演示文稿`（不是「文档」），
  *      兜底键也必须是真键；每一枚 zh 值不是裸英文（PDF 按专有名词放行）。
- *   ⑮ wave2 R2 (c)：`resources/plugins/locale-*` 的**每一个**包（按目录真名单枚举，
+ *   ⑮ wave2 R2 (c)：`i18n/locales/*.json` 的**每一个**内置语言字典（按目录真名单枚举，
  *      不写死 7 个）都带上了这几条新键，值非空、不是照抄 en、占位符与 zh 一致。
  *
  * 负向对照（改坏什么 → 哪条断言红）：
@@ -677,11 +677,11 @@ check(
   )
 }
 
-// ── ⑮ wave2 R2(c)：每个 locale-* 包都带上新键（目录真名单，不写死 7）────
+// ── ⑮ wave2 R2(c)：每个内置语言字典都带上新键（目录真名单，不写死 7）────
 {
-  const pluginsDir = joinPath(HERE, '..', '..', '..', '..', 'resources', 'plugins')
-  const packDirs = readdirSync(pluginsDir).filter((d) => d.startsWith('locale-'))
-  check('⑮ 至少读到 7 个 locale-* 包（目录真名单）', packDirs.length >= 7, packDirs.join(','))
+  const localesDir = joinPath(HERE, '..', 'i18n', 'locales')
+  const localeFiles = readdirSync(localesDir).filter((d) => d.endsWith('.json'))
+  check('⑮ 至少读到 7 个内置语言字典（目录真名单）', localeFiles.length >= 7, localeFiles.join(','))
 
   const NEW_KEYS = [
     'activity.artifact.format.file',
@@ -696,16 +696,15 @@ check(
     'activity.artifact.status.final',
   ]
 
-  for (const dir of packDirs) {
-    const code = dir.slice('locale-'.length)
+  for (const file of localeFiles) {
+    const code = file.replace(/\.json$/, '')
     let body = null
     try {
-      const pack = JSON.parse(readFileSync(joinPath(pluginsDir, dir, 'hostLocales.json'), 'utf8'))
-      body = pack[code] ?? Object.values(pack)[0] ?? null
+      body = JSON.parse(readFileSync(joinPath(localesDir, file), 'utf8'))
     } catch (err) {
       body = null
     }
-    check(`⑮ ${code}: 包能解析出 ${code} 这一层字典`, body !== null && typeof body === 'object', String(body))
+    check(`⑮ ${code}: 内置字典能解析出 ${code} 这一层`, body !== null && typeof body === 'object', String(body))
     if (body === null || typeof body !== 'object') continue
 
     const missing = NEW_KEYS.filter((k) => typeof body[k] !== 'string' || body[k].length === 0)
@@ -779,10 +778,10 @@ check(
   )
   // 每个 pack 也带上这两条的对应译法（parity 门只看键存在 + 占位符，不看语义；
   // 这里按目录真名单再钉一次「不是照抄 en / 不是空」）。
-  const pluginsDir2 = joinPath(HERE, '..', '..', '..', '..', 'resources', 'plugins')
-  for (const dir of readdirSync(pluginsDir2).filter((d) => d.startsWith('locale-'))) {
-    const code = dir.slice('locale-'.length)
-    const body = JSON.parse(readFileSync(joinPath(pluginsDir2, dir, 'hostLocales.json'), 'utf8'))[code] ?? {}
+  const localesDir2 = joinPath(HERE, '..', 'i18n', 'locales')
+  for (const file of readdirSync(localesDir2).filter((d) => d.endsWith('.json'))) {
+    const code = file.replace(/\.json$/, '')
+    const body = JSON.parse(readFileSync(joinPath(localesDir2, file), 'utf8'))
     check(
       `⑯ ${code}: activity.kind.usage 与 activity.artifact.missing 都已译、非空、不是照抄 en`,
       typeof body['activity.kind.usage'] === 'string' &&
@@ -1028,12 +1027,12 @@ check(
       '允许 3 项 · 拒绝 1 项',
     JSON.stringify([zh['activity.approval.allowed'], zh['activity.approval.denied']]),
   )
-  const pluginsDir3 = joinPath(HERE, '..', '..', '..', '..', 'resources', 'plugins')
-  const packs174 = readdirSync(pluginsDir3).filter((d) => d.startsWith('locale-'))
-  check('⑲ 至少 7 个 locale-* 包', packs174.length >= 7, packs174.join(','))
-  for (const dir of packs174) {
-    const code = dir.slice('locale-'.length)
-    const body = JSON.parse(readFileSync(joinPath(pluginsDir3, dir, 'hostLocales.json'), 'utf8'))[code] ?? {}
+  const localesDir3 = joinPath(HERE, '..', 'i18n', 'locales')
+  const packs174 = readdirSync(localesDir3).filter((d) => d.endsWith('.json'))
+  check('⑲ 至少 7 个内置语言字典', packs174.length >= 7, packs174.join(','))
+  for (const file of packs174) {
+    const code = file.replace(/\.json$/, '')
+    const body = JSON.parse(readFileSync(joinPath(localesDir3, file), 'utf8'))
     const missing = NEW_KEYS_174.filter((k) => typeof body[k] !== 'string' || body[k].length === 0)
     check(`⑲ ${code}: ${NEW_KEYS_174.length} 条新键都存在且非空`, missing.length === 0, missing.join(','))
     const phBad = NEW_KEYS_174.filter((k) => {

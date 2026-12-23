@@ -27,7 +27,7 @@
  *     any other stopReason ⇒ nothing at all. A deleted emit line therefore reddens
  *     a BEHAVIOURAL assertion, not just a grep.
  *  E  i18n — the key is in the `MessageKey` union, zh + en both define it
- *     non-empty, and every enumerated `resources/plugins/locale-*` pack carries it
+ *     non-empty, and every enumerated built-in `i18n/locales/*.json` dictionary carries it
  *     in its own language. `chat.notice.modelSwitched` must still be in all of the
  *     same stores (the new key must not have displaced the old one).
  *
@@ -47,7 +47,7 @@ const { OUTPUT_TRUNCATED_NOTICE_KEY } = await import('./modelFallback.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (rel) => readFileSync(join(here, rel), 'utf8')
-const resourcesPluginsDir = join(here, '..', '..', '..', 'resources', 'plugins')
+const builtinLocalesDir = join(here, '..', '..', '..', 'src', 'renderer', 'src', 'i18n', 'locales')
 
 let failed = 0
 function check(name, cond, detail) {
@@ -522,31 +522,29 @@ check(
   typeof zh?.[SIBLING] === 'string' && zh[SIBLING].length > 0 && typeof en?.[SIBLING] === 'string' && en[SIBLING].length > 0,
 )
 
-// every shipped locale pack — ENUMERATED from disk, never a hard-coded list
-const localeDirs = readdirSync(resourcesPluginsDir)
-  .filter((name) => /^locale-/.test(name) && statSync(join(resourcesPluginsDir, name)).isDirectory())
+// every shipped built-in locale dictionary — ENUMERATED from disk, never a hard-coded list
+const localeFiles = readdirSync(builtinLocalesDir)
+  .filter((name) => name.endsWith('.json') && statSync(join(builtinLocalesDir, name)).isFile())
   .sort()
-check('E10 at least one resources/plugins/locale-* pack was enumerated', localeDirs.length > 0, String(localeDirs.length))
+check('E10 at least the 7 built-in i18n/locales/*.json dictionaries were enumerated', localeFiles.length >= 7, String(localeFiles.length))
 
-for (const dir of localeDirs) {
-  const code = dir.replace(/^locale-/, '')
-  const file = join(resourcesPluginsDir, dir, 'hostLocales.json')
+for (const file of localeFiles) {
+  const code = file.replace(/\.json$/, '')
   let pack = null
   try {
-    pack = JSON.parse(readFileSync(file, 'utf8'))
+    pack = JSON.parse(readFileSync(join(builtinLocalesDir, file), 'utf8'))
   } catch {
     pack = null
   }
-  const value = pack?.[code]?.[KEY]
-  const sibling = pack?.[code]?.[SIBLING]
-  const locales = pack ? Object.keys(pack) : []
+  const value = pack?.[KEY]
+  const sibling = pack?.[SIBLING]
   check(
-    `E11 ${dir}/hostLocales.json carries '${KEY}' (own locale, non-empty, no jargon)`,
-    typeof value === 'string' && value.length > 0 && !JARGON.test(value) && JSON.stringify(locales) === JSON.stringify([code]),
+    `E11 built-in ${code}.json carries '${KEY}' (non-empty, no jargon)`,
+    typeof value === 'string' && value.length > 0 && !JARGON.test(value),
     JSON.stringify(value),
   )
   check(
-    `E12 ${dir}/hostLocales.json still carries '${SIBLING}'`,
+    `E12 built-in ${code}.json still carries '${SIBLING}'`,
     typeof sibling === 'string' && sibling.length > 0,
   )
 }

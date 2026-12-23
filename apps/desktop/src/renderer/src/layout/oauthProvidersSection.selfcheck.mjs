@@ -786,13 +786,13 @@ const allOauthKeys = [...new Set([...oauthKeys, ...regionLabelKeys])]
 const missingInI18n = allOauthKeys.filter(k => !i18nSrc.includes(`'${k}'`))
 check('all oauth.* keys in i18n.ts', missingInI18n.length === 0, `missing: ${JSON.stringify(missingInI18n)}`)
 for (const code of localeCodes) {
-  const hostLocalesPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
+  const hostLocalesPath = join(HERE, `../i18n/locales/${code}.json`)
   try {
     const hostLocales = JSON.parse(readFileSync(hostLocalesPath, 'utf-8'))
-    const missingInPack = allOauthKeys.filter(k => !hostLocales[code]?.[k])
-    check(`all oauth.* keys in locale-${code}/hostLocales.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
+    const missingInPack = allOauthKeys.filter(k => !hostLocales?.[k])
+    check(`all oauth.* keys in built-in ${code}.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
   } catch (e) {
-    check(`locale-${code}/hostLocales.json readable`, false, e.message)
+    check(`built-in ${code}.json readable`, false, e.message)
   }
 }
 
@@ -805,10 +805,10 @@ for (const loc of ['zh', 'en']) {
   }
 }
 for (const code of localeCodes) {
-  const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
+  const hostLocales = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
   for (const key of balanceKeys) {
-    const text = hostLocales[code]?.[key]
-    check(`locale-${code} ${key} does not mention FatiaoAI`, !!text && !/fatiaoai/i.test(text), text)
+    const text = hostLocales?.[key]
+    check(`built-in ${code} ${key} does not mention FatiaoAI`, !!text && !/fatiaoai/i.test(text), text)
   }
 }
 
@@ -2646,9 +2646,9 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     check(`new oauth.* keys exist in ${loc} dictionary`, missing.length === 0, missing.join(','))
   }
   for (const code of localeCodes) {
-    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
-    const missing = newOauthKeys.filter((k) => !hostLocales[code]?.[k])
-    check(`new oauth.* keys exist in locale-${code} pack`, missing.length === 0, missing.join(','))
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
+    const missing = newOauthKeys.filter((k) => !hostLocales?.[k])
+    check(`new oauth.* keys exist in built-in ${code} dictionary`, missing.length === 0, missing.join(','))
   }
   const sharingModalSrc = readFileSync(join(HERE, 'FatiaoSharingModal.tsx'), 'utf-8')
   check('FatiaoSharingModal.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(sharingModalSrc), 'emoji found')
@@ -2773,9 +2773,9 @@ console.log('\n[F12] OAuth subscribe link placement')
     JSON.stringify([t('en', 'oauth.sharing.openEarnings'), t('zh', 'oauth.sharing.openEarnings')]))
   const expectedWithdraw = { 'zh-hant': '提現', ja: '出金', ko: '출금', es: 'Retirar', ru: 'Вывести', vi: 'Rút tiền', ar: 'سحب' }
   for (const [code, expected] of Object.entries(expectedWithdraw)) {
-    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
-    const value = hostLocales[code]?.['oauth.sharing.openEarnings']
-    check(`locale-${code} oauth.sharing.openEarnings is the single-word ${expected}`, value === expected, JSON.stringify(value))
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
+    const value = hostLocales?.['oauth.sharing.openEarnings']
+    check(`built-in ${code} oauth.sharing.openEarnings is the single-word ${expected}`, value === expected, JSON.stringify(value))
   }
   providersList = []
   quotasMap = {}
@@ -2895,9 +2895,9 @@ console.log('\n[F13] Model sharing help popover + guide link')
       typeof t('en', k) === 'string' && t('en', k).length > 0 && t('en', k) !== k),
     JSON.stringify(helpKeys.filter((k) => !t('zh', k) || t('zh', k) === k || !t('en', k) || t('en', k) === k)))
   for (const code of localeCodes) {
-    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
-    const missing = helpKeys.filter((k) => typeof hostLocales[code]?.[k] !== 'string' || !hostLocales[code][k].trim())
-    check(`[F13] all 7 help keys exist in locale-${code} pack`, missing.length === 0, JSON.stringify(missing))
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../i18n/locales/${code}.json`), 'utf-8'))
+    const missing = helpKeys.filter((k) => typeof hostLocales?.[k] !== 'string' || !hostLocales[k].trim())
+    check(`[F13] all 7 help keys exist in built-in ${code} dictionary`, missing.length === 0, JSON.stringify(missing))
   }
   check('[F13] OAuthProvidersSection.tsx remains free of document keydown listeners for help popover',
     !oauthSectionSrc.includes("document.addEventListener('keydown'") && !oauthSectionSrc.includes('document.addEventListener("keydown"'),

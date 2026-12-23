@@ -288,7 +288,7 @@ check("crashReason({ message: '' }) === undefined (no empty block)", crashReason
     i18n.MESSAGE_KEYS.has('output.workspace.restarts') && i18n.MESSAGE_KEYS.has('output.workspace.details'),
   )
 
-  // Fallback: a locale with NO pack, and a pack that OMITS the key, must both yield real copy
+  // Fallback: a locale with NO dictionary, and a dictionary/overlay that OMITS the key, must both yield real copy
   // (the zh/en base dict) — never '' and never the raw key.
   const noPack = i18n.t('xx-none', 'output.workspace.restarts', { n: 1 })
   check('a locale with no pack falls back to real copy (never empty)', noPack.length > 0 && noPack !== 'output.workspace.restarts')
@@ -299,20 +299,20 @@ check("crashReason({ message: '' }) === undefined (no empty block)", crashReason
   check('a pack that omits the key never prints the raw key', partial !== 'output.workspace.restarts')
   i18n.resetLocaleOverlays()
 
-  const packsDir = join(repoRoot, 'apps', 'desktop', 'resources', 'plugins')
-  const packs = readdirSync(packsDir).filter((d) => d.startsWith('locale-'))
-  check(`every shipped locale pack is covered (${packs.length} dirs)`, packs.length >= 7)
-  for (const dirName of packs) {
-    const code = dirName.slice('locale-'.length)
-    const rows = JSON.parse(readFileSync(join(packsDir, dirName, 'hostLocales.json'), 'utf8'))[code] ?? {}
+  const localesDir = join(repoRoot, 'apps', 'desktop', 'src', 'renderer', 'src', 'i18n', 'locales')
+  const localeFiles = readdirSync(localesDir).filter((d) => d.endsWith('.json'))
+  check(`every shipped built-in locale dictionary is covered (${localeFiles.length} files)`, localeFiles.length >= 7)
+  for (const fileName of localeFiles) {
+    const code = fileName.replace(/\.json$/, '')
+    const rows = JSON.parse(readFileSync(join(localesDir, fileName), 'utf8'))
     check(
-      `pack ${code}: output.workspace.restarts non-empty with {n}`,
+      `built-in ${code}: output.workspace.restarts non-empty with {n}`,
       typeof rows['output.workspace.restarts'] === 'string' &&
         rows['output.workspace.restarts'].length > 0 &&
         /\{n\}/.test(rows['output.workspace.restarts']),
     )
     check(
-      `pack ${code}: output.workspace.details non-empty`,
+      `built-in ${code}: output.workspace.details non-empty`,
       typeof rows['output.workspace.details'] === 'string' && rows['output.workspace.details'].length > 0,
     )
   }

@@ -9,7 +9,7 @@
  * Guards:
  *   (a) WorkshopList does NOT reference freeNotice / workshop.freeNotice
  *   (b) WorkshopList keeps the workshop.steamOffline message
- *   (c) 'workshop.freeNotice' is absent from i18n.ts and all seven locale packs
+ *   (c) 'workshop.freeNotice' is absent from i18n.ts and all seven built-in locale dictionaries
  *   (d) subscribe is NOT disabled for free users (upload is still allowed)
  */
 import assert from 'node:assert/strict'
@@ -37,16 +37,14 @@ assert.equal(
 
 assert.equal(i18nSrc.includes('workshop.freeNotice'), false, 'i18n.ts must not carry workshop.freeNotice')
 
-const packsDir = join(APPDESK, 'resources', 'plugins')
-const packs = readdirSync(packsDir).filter((d) => d.startsWith('locale-') && existsSync(join(packsDir, d, 'hostLocales.json')))
-assert.ok(packs.length === 7, `expected 7 locale packs, got ${packs.length}`)
-for (const slug of packs) {
-  const raw = readFileSync(join(packsDir, slug, 'hostLocales.json'), 'utf8')
-  assert.equal(raw.includes('workshop.freeNotice'), false, `${slug}/hostLocales.json must not carry workshop.freeNotice`)
-  const json = JSON.parse(raw)
-  for (const [code, dict] of Object.entries(json)) {
-    assert.equal('workshop.freeNotice' in dict, false, `${slug}/${code} still carries workshop.freeNotice`)
-  }
+const localesDir = join(APPDESK, 'src', 'renderer', 'src', 'i18n', 'locales')
+const packs = readdirSync(localesDir).filter((d) => d.endsWith('.json') && existsSync(join(localesDir, d)))
+assert.ok(packs.length === 7, `expected 7 built-in locale dictionaries, got ${packs.length}`)
+for (const file of packs) {
+  const raw = readFileSync(join(localesDir, file), 'utf8')
+  assert.equal(raw.includes('workshop.freeNotice'), false, `${file} must not carry workshop.freeNotice`)
+  const dict = JSON.parse(raw)
+  assert.equal('workshop.freeNotice' in dict, false, `${file} still carries workshop.freeNotice`)
 }
 
-console.log(`PASS: free-tier banner removed from WorkshopList, i18n and ${packs.length} locale packs; upload path untouched`)
+console.log(`PASS: free-tier banner removed from WorkshopList, i18n and ${packs.length} built-in locale dictionaries; upload path untouched`)

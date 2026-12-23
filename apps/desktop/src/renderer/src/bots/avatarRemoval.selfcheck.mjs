@@ -80,7 +80,8 @@ const i18nSrc = read('../i18n/i18n.ts')
 // ── 6. Locale packs updated ───────────────────────────────────────────────────
 const locales = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 for (const code of locales) {
-  const locSrc = read(`../../../../resources/plugins/locale-${code}/hostLocales.json`)
+  const locSrc = read(`../i18n/locales/${code}.json`)
+  assert.ok(locSrc.length > 0, `${code} built-in locale readable`)
 }
 
 // ── 7. CSS for prompt text exists ─────────────────────────────────────────────
@@ -109,14 +110,14 @@ check('#285 buildBotAvatarPrompt function exists and uses t()', () => {
   }
 })
 
-check('#285 i18n + all 7 hostLocales.json carry bot.avatar.clickToGenerate and bot.avatar.generateTemplate', () => {
+check('#285 i18n + all 7 built-in locale dictionaries carry bot.avatar.clickToGenerate and bot.avatar.generateTemplate', () => {
   const codes = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
   for (const code of codes) {
-    const path = join(HERE, '../../../../resources/plugins/locale-' + code + '/hostLocales.json')
+    const path = join(HERE, '../i18n/locales/' + code + '.json')
     const data = JSON.parse(readFileSync(path, 'utf8'))
-    const keys = Object.keys(data[code]?.strings || data[code])
-    assert.ok(keys.includes('bot.avatar.clickToGenerate'), `locale-${code} has clickToGenerate`)
-    assert.ok(keys.includes('bot.avatar.generateTemplate'), `locale-${code} has generateTemplate`)
+    const keys = Object.keys(data)
+    assert.ok(keys.includes('bot.avatar.clickToGenerate'), `built-in ${code} has clickToGenerate`)
+    assert.ok(keys.includes('bot.avatar.generateTemplate'), `built-in ${code} has generateTemplate`)
   }
   // Also assert i18nSrc includes both keys
   assert.ok(i18nSrc.includes('bot.avatar.clickToGenerate'), 'i18n.ts has clickToGenerate')
