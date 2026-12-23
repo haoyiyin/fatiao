@@ -199,7 +199,7 @@ export async function deleteBot(
     // is only discovered from `bots.json`, so a record-less folder is an orphan
     // nothing can ever name again.
     const dir = botDir(dataRoot, botId)
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
     done('remove-bot-dir')
 
     removeBotRecord(dataRoot, botId)
