@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { accessSync, constants, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -17,6 +18,7 @@ import {
   type ShellKind,
 } from './shellLadder'
 import { readUiLocale } from './uiLocale'
+import { buildSecretVariants, redactSecrets, REDACTION_MARKER } from '../bots/credentials/redact'
 
 // Kept exported at the historical path (selfchecks import it from here).
 export { resolveCmdExePath }
@@ -359,6 +361,104 @@ export type PiBashFns = {
   createLocalBashOperations: (opts?: { shellPath?: string }) => BashOperations
 }
 
+/** Host-side resolver for `bash.credentialIds` (API key Channel B). */
+export type BashCredentialResolver = (
+  credentialIds: readonly string[],
+) => Promise<
+  | { ok: true; env: Record<string, string>; secrets: string[] }
+  | { ok: false; error: string }
+>
+
+type BashCredentialRuntime = {
+  extraEnv: Record<string, string>
+  secrets: string[]
+}
+
+const bashCredentialAls = new AsyncLocalStorage<BashCredentialRuntime>()
+
+/**
+ * Streaming secret scrubber for `onData` chunks: holds back the longest
+ * variant's overlap so a secret split across two OS pipe chunks is still
+ * replaced with `[REDACTED]`.
+ */
+class StreamSecretRedactor {
+  private readonly variants: string[]
+  private readonly maxLen: number
+  private pending = ''
+
+  constructor(private readonly secrets: readonly string[]) {
+    this.variants = buildSecretVariants(secrets)
+    this.maxLen = this.variants.reduce((max, v) => Math.max(max, v.length), 0)
+  }
+
+  feed(data: Buffer): Buffer {
+    if (this.variants.length === 0) return data
+    this.pending += data.toString('utf8')
+    let out = ''
+    for (;;) {
+      let hitIdx = -1
+      let hitVar = ''
+      for (const variant of this.variants) {
+        const idx = this.pending.indexOf(variant)
+        if (idx >= 0 && (hitIdx < 0 || idx < hitIdx || (idx === hitIdx && variant.length > hitVar.length))) {
+          hitIdx = idx
+          hitVar = variant
+        }
+      }
+      if (hitIdx >= 0) {
+        out += this.pending.slice(0, hitIdx) + REDACTION_MARKER
+        this.pending = this.pending.slice(hitIdx + hitVar.length)
+        continue
+      }
+      const keep = Math.max(0, this.maxLen - 1)
+      if (this.pending.length > keep) {
+        const emitLen = this.pending.length - keep
+        out += this.pending.slice(0, emitLen)
+        this.pending = this.pending.slice(emitLen)
+      }
+      break
+    }
+    return Buffer.from(out, 'utf8')
+  }
+
+  flush(): Buffer {
+    if (!this.pending) return Buffer.alloc(0)
+    const out = redactSecrets(this.pending, this.secrets)
+    this.pending = ''
+    return Buffer.from(out, 'utf8')
+  }
+}
+
+function bashCredentialIdsFromArgs(args: unknown): string[] {
+  if (!args || typeof args !== 'object') return []
+  const raw = (args as { credentialIds?: unknown }).credentialIds
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) {
+    throw new Error('credentialIds must be an array of non-empty strings')
+  }
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new Error('credentialIds must be an array of non-empty strings')
+    }
+    out.push(item)
+  }
+  return out
+}
+
+function scrubTextValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === 'string') return redactSecrets(value, secrets)
+  if (Array.isArray(value)) return value.map((item) => scrubTextValue(item, secrets))
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = scrubTextValue(val, secrets)
+    }
+    return out
+  }
+  return value
+}
+
 // ── #124 test seams ─────────────────────────────────────────────────────────
 // The wedge (detached grandchild holding the inherited pipes) is exercised on
 // the primitives directly; createSpawnOperations' ladder walk stays private.
@@ -392,6 +492,7 @@ export function createBashWithHardTimeout(
   shellPath?: string,
   piFns?: PiBashFns,
   ladderOpts?: ShellLadderOption,
+  resolveCredentials?: BashCredentialResolver,
 ) {
   const { createBashTool, createLocalBashOperations } = piFns ?? getPiBashTools()
   const gate = createBashFailGate()
@@ -418,108 +519,223 @@ export function createBashWithHardTimeout(
 
   const operations: BashOperations = {
     async exec(command, c, opts) {
-      const t =
-        opts.timeout === undefined
-          ? BASH_HARD_TIMEOUT_SECONDS
-          : Math.min(opts.timeout, BASH_HARD_TIMEOUT_SECONDS)
-
-      if (!gate.allow(command)) {
-        opts.onData(Buffer.from(buildFailStopText(readUiLocale()), 'utf-8'))
-        return { exitCode: 1 }
-      }
-
-      // One shell attempt. `held` buffers output whenever a hint must be printed
-      // first, so the annotation can never end up after the command's own output.
-      type Attempt = { exitCode: number | null; output: string; threw: unknown; held: Buffer[] }
-      const attempt = async (cand: ShellCandidate, buffered: boolean): Promise<Attempt> => {
-        const chunks: string[] = []
-        const held: Buffer[] = []
-        const onChunk = (data: Buffer): void => {
-          chunks.push(data.toString('utf-8'))
-          if (buffered) held.push(data)
-          else opts.onData(data)
+      const credentialRuntime = bashCredentialAls.getStore()
+      const redactor =
+        credentialRuntime && credentialRuntime.secrets.length > 0
+          ? new StreamSecretRedactor(credentialRuntime.secrets)
+          : null
+      const rawOnData = opts.onData
+      const emitData = (data: Buffer): void => {
+        if (!redactor) {
+          rawOnData(data)
+          return
         }
-        try {
-          const r = await opsFor(cand).exec(command, c, { ...opts, timeout: t, onData: onChunk })
-          return { exitCode: r.exitCode, output: chunks.join(''), threw: null, held }
-        } catch (e) {
-          return { exitCode: null, output: chunks.join(''), threw: e, held }
+        const out = redactor.feed(data)
+        if (out.length > 0) rawOnData(out)
+      }
+      if (redactor) opts = { ...opts, onData: emitData }
+
+      const runExec = async (): Promise<{ exitCode: number | null }> => {
+        const t =
+          opts.timeout === undefined
+            ? BASH_HARD_TIMEOUT_SECONDS
+            : Math.min(opts.timeout, BASH_HARD_TIMEOUT_SECONDS)
+
+        if (!gate.allow(command)) {
+          opts.onData(Buffer.from(buildFailStopText(readUiLocale()), 'utf-8'))
+          return { exitCode: 1 }
         }
-      }
-      const flush = (a: Attempt): void => {
-        for (const b of a.held) opts.onData(b)
-      }
-      const say = (text: string | null): void => {
-        if (text) opts.onData(Buffer.from(`${text}\n`, 'utf-8'))
-      }
 
-      let i = memoApplies() ? 1 : 0
-      let prevKind: ShellKind | null = null
-      let first: Attempt | null = null
+        // One shell attempt. `held` buffers output whenever a hint must be printed
+        // first, so the annotation can never end up after the command's own output.
+        type Attempt = { exitCode: number | null; output: string; threw: unknown; held: Buffer[] }
+        const attempt = async (cand: ShellCandidate, buffered: boolean): Promise<Attempt> => {
+          const chunks: string[] = []
+          const held: Buffer[] = []
+          const onChunk = (data: Buffer): void => {
+            chunks.push(data.toString('utf-8'))
+            if (buffered) held.push(data)
+            else opts.onData(data)
+          }
+          const extraEnv = credentialRuntime?.extraEnv
+          const mergedEnv =
+            extraEnv && Object.keys(extraEnv).length > 0
+              ? { ...process.env, ...(opts.env ?? {}), ...extraEnv }
+              : opts.env
+          try {
+            const r = await opsFor(cand).exec(command, c, {
+              ...opts,
+              timeout: t,
+              onData: onChunk,
+              ...(mergedEnv !== undefined ? { env: mergedEnv } : {}),
+            })
+            return { exitCode: r.exitCode, output: chunks.join(''), threw: null, held }
+          } catch (e) {
+            return { exitCode: null, output: chunks.join(''), threw: e, held }
+          }
+        }
+        const flush = (a: Attempt): void => {
+          for (const b of a.held) opts.onData(b)
+        }
+        const say = (text: string | null): void => {
+          if (text) opts.onData(Buffer.from(`${text}\n`, 'utf-8'))
+        }
 
-      for (;;) {
-        const cand = candidates[i]
-        const floorHint =
-          !prevKind && i === 0 && isWin && !floorNoted && !!shellToolDescriptionNote(cand.kind)
-        const hint = prevKind
-          ? switchText(prevKind, cand.kind)
-          : i > 0
-            ? switchText(preferred.kind, cand.kind)
-            : floorHint
-              ? buildShellFloorText(cand.kind, loc())
-              : null
-        if (floorHint) floorNoted = true
+        let i = memoApplies() ? 1 : 0
+        let prevKind: ShellKind | null = null
+        let first: Attempt | null = null
 
-        const res = await attempt(cand, hint !== null)
-        if (first === null) first = res
+        for (;;) {
+          const cand = candidates[i]
+          const floorHint =
+            !prevKind && i === 0 && isWin && !floorNoted && !!shellToolDescriptionNote(cand.kind)
+          const hint = prevKind
+            ? switchText(prevKind, cand.kind)
+            : i > 0
+              ? switchText(preferred.kind, cand.kind)
+              : floorHint
+                ? buildShellFloorText(cand.kind, loc())
+                : null
+          if (floorHint) floorNoted = true
 
-        if (res.threw) {
-          const msg = res.threw instanceof Error ? res.threw.message : String(res.threw)
-          // timeout/abort/missing-cwd are the command's fault, not the shell's.
-          const shellDidNotStart = !/^(timeout:|aborted$|Working directory)/.test(msg)
-          // A user abort is not a command failure — never feed it to the breaker.
-          if (!/^aborted$/.test(msg)) gate.record(command, 1)
-          if (shellDidNotStart && fallbackEnabled() && i + 1 < candidates.length) {
+          const res = await attempt(cand, hint !== null)
+          if (first === null) first = res
+
+          if (res.threw) {
+            const msg = res.threw instanceof Error ? res.threw.message : String(res.threw)
+            // timeout/abort/missing-cwd are the command's fault, not the shell's.
+            const shellDidNotStart = !/^(timeout:|aborted$|Working directory)/.test(msg)
+            // A user abort is not a command failure — never feed it to the breaker.
+            if (!/^aborted$/.test(msg)) gate.record(command, 1)
+            if (shellDidNotStart && fallbackEnabled() && i + 1 < candidates.length) {
+              if (i === 0) gitBashCrashed = true
+              prevKind = cand.kind
+              i++
+              continue
+            }
+            say(hint)
+            flush(res)
+            throw res.threw
+          }
+
+          const crashed = detectMsysSandboxCrash(res.output, res.exitCode)
+          if (crashed && fallbackEnabled() && i + 1 < candidates.length) {
             if (i === 0) gitBashCrashed = true
             prevKind = cand.kind
             i++
             continue
           }
+          if (crashed && i > 0) {
+            gitBashCrashed = false
+            if (isWin) {
+              // Every shell we tried failed to start (memo start counts as tried).
+              say(buildMsysFallbackCrashText(loc()))
+              flush(res)
+              return { exitCode: (first ?? res).exitCode }
+            }
+          }
+
           say(hint)
           flush(res)
-          throw res.threw
+          gate.record(command, res.exitCode)
+          if (detectSandboxDenial(res.output)) say(buildSandboxDenialText())
+          return { exitCode: res.exitCode }
         }
+      }
 
-        const crashed = detectMsysSandboxCrash(res.output, res.exitCode)
-        if (crashed && fallbackEnabled() && i + 1 < candidates.length) {
-          if (i === 0) gitBashCrashed = true
-          prevKind = cand.kind
-          i++
-          continue
+      try {
+        return await runExec()
+      } finally {
+        if (redactor) {
+          const rest = redactor.flush()
+          if (rest.length > 0) rawOnData(rest)
         }
-        if (crashed && i > 0) {
-          gitBashCrashed = false
-          if (isWin) {
-            // Every shell we tried failed to start (memo start counts as tried).
-            say(buildMsysFallbackCrashText(loc()))
-            flush(res)
-            return { exitCode: (first ?? res).exitCode }
-          }
-        }
-
-        say(hint)
-        flush(res)
-        gate.record(command, res.exitCode)
-        if (detectSandboxDenial(res.output)) say(buildSandboxDenialText())
-        return { exitCode: res.exitCode }
       }
     },
   }
-
-  const tool = createBashTool(cwd, { operations }) as { description?: string }
-  const descNote = shellToolDescriptionNote(preferred.kind, loc())
-  if (isWin && descNote && typeof tool?.description === 'string') {
-    tool.description = `${tool.description}\n\n${descNote}`
+  const rawTool = createBashTool(cwd, { operations }) as {
+    description?: string
+    parameters?: Record<string, unknown>
+    execute?: (
+      toolCallId: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+      onUpdate?: unknown,
+      ctx?: unknown,
+    ) => Promise<unknown>
   }
-  return tool
+
+  // Channel B: add optional credentialIds to the bash schema + wrap execute so
+  // credentials resolve host-side, are injected only into this child process,
+  // and every streamed/final/thrown byte is scrubbed of the secret.
+  if (typeof rawTool.execute === 'function') {
+    const originalExecute = rawTool.execute.bind(rawTool)
+    if (rawTool.parameters && typeof rawTool.parameters === 'object') {
+      const params = rawTool.parameters as {
+        properties?: Record<string, unknown>
+        required?: string[]
+      }
+      rawTool.parameters = {
+        ...params,
+        properties: {
+          ...(params.properties ?? {}),
+          credentialIds: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            description:
+              'Optional vault credential ids whose allowBashEnv secrets are injected into this single child process environment.',
+          },
+        },
+      }
+    }
+    rawTool.execute = async (toolCallId, args, signal, onUpdate, ctx) => {
+      let credentialIds: string[]
+      try {
+        credentialIds = bashCredentialIdsFromArgs(args)
+      } catch (err) {
+        throw new Error(err instanceof Error ? err.message : String(err))
+      }
+      const cleanArgs: Record<string, unknown> = { ...(args ?? {}) }
+      delete cleanArgs['credentialIds']
+      if (credentialIds.length === 0) {
+        return originalExecute(toolCallId, cleanArgs, signal, onUpdate, ctx)
+      }
+      if (!resolveCredentials) {
+        throw new Error('Refusing bash credential injection: credential resolver is unavailable')
+      }
+      let resolved: Awaited<ReturnType<BashCredentialResolver>>
+      try {
+        resolved = await resolveCredentials(credentialIds)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        throw new Error(`Refusing bash credential injection: ${msg}`)
+      }
+      if (!resolved.ok) {
+        throw new Error(`Refusing bash credential injection: ${resolved.error}`)
+      }
+      const runtime: BashCredentialRuntime = {
+        extraEnv: resolved.env,
+        secrets: resolved.secrets,
+      }
+      const secrets = resolved.secrets
+      try {
+        const result = await bashCredentialAls.run(runtime, () =>
+          originalExecute(toolCallId, cleanArgs, signal, onUpdate, ctx),
+        )
+        return scrubTextValue(result, secrets)
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err)
+        throw new Error(redactSecrets(raw, secrets))
+      } finally {
+        for (const key of Object.keys(resolved.env)) delete resolved.env[key]
+        resolved.secrets.length = 0
+      }
+    }
+  }
+
+  const descNote = shellToolDescriptionNote(preferred.kind, loc())
+  if (isWin && descNote && typeof rawTool?.description === 'string') {
+    rawTool.description = `${rawTool.description}\n\n${descNote}`
+  }
+  return rawTool
 }

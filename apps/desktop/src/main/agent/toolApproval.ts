@@ -190,6 +190,10 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   // destructive action additionally passes `confirmDestructiveAction`.
   'bot_list',
   'bot_get',
+  // #120 — vault metadata reads and the in-chat HITL credential prompt (human gate).
+  'vault_list',
+  'vault_search',
+  'vault_requestCredential',
 ])
 
 /**
@@ -731,6 +735,56 @@ function shellCommandFor(req: ApprovalRequest): string {
   return ''
 }
 
+/** Non-empty credentialIds carried by a bash tool call, or [] when absent. */
+function bashCredentialIdsFor(req: ApprovalRequest): string[] {
+  if (req.toolName !== 'bash') return []
+  const raw = (req.args as { credentialIds?: unknown } | undefined)?.credentialIds
+  if (!Array.isArray(raw)) return []
+  return raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/**
+ * Human-readable credential labels + env var names ONLY (looked up from vault
+ * metadata). Never decrypts or returns a secret value. Returns '' when metadata
+ * cannot be read (the card still shows the generic credential approval line).
+ */
+async function describeBashCredentialMetadata(req: ApprovalRequest, credentialIds: string[]): Promise<string> {
+  try {
+    if (!req.sessionId) return ''
+    const [{ getSessionEntry }, { resolveBotId }, { listBotCredentials }] = await Promise.all([
+      import('../session/store'),
+      import('../session/paths'),
+      import('../bots/credentials/store'),
+    ])
+    const root = resolveLlmDataRoot()
+    let metaBotId: string | undefined
+    try {
+      metaBotId = getSessionEntry(req.sessionId)?.botId
+    } catch {
+      metaBotId = undefined
+    }
+    const botId = resolveBotId(undefined, metaBotId, req.sessionId)
+    const items = listBotCredentials(root, botId)
+    const byId = new Map(items.map((item) => [item.id, item]))
+    const parts: string[] = []
+    for (const id of credentialIds) {
+      const meta = byId.get(id)
+      if (!meta) {
+        parts.push('unknown credential')
+        continue
+      }
+      if (meta.kind === 'api_key' && meta.envVarName) {
+        parts.push(`${meta.label} ($${meta.envVarName})`)
+      } else {
+        parts.push(meta.label)
+      }
+    }
+    return parts.join(', ')
+  } catch {
+    return ''
+  }
+}
+
 /** Human-readable card description (never raw secrets; approvalUi redacts again). */
 function buildCardDescription(req: ApprovalRequest, ruled: RuleEvaluation | null): string {
   const shape = ruled?.shape
@@ -1041,6 +1095,113 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
       {
         decision: 'deny',
         rule: 'external-mcp',
+        memoryTier: 'none',
+        ...(ctx?.attended !== true ? { unattended: true } : {}),
+      },
+    )
+  }
+
+  // 4b. Bash with vault credentials (Channel B): mandatory human approval.
+  //     Bypasses Layer-0 auto-allow, permanent allowlist, approval memory and
+  //     Guardian auto-approve; always a real one-shot blocking card. Unattended
+  //     runs fail closed. Card shows ONLY credential labels + env var names.
+  const bashCredentialIds = bashCredentialIdsFor(req)
+  if (bashCredentialIds.length > 0) {
+    if (rulesEnabled()) {
+      const danger = decideByRules(
+        { toolName: req.toolName, args: req.args },
+        { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
+      )
+      if (danger.decision === 'deny') {
+        return deny(
+          req,
+          state,
+          `Layer-0 danger rule ${
+            danger.shape ? `${danger.shape.id} (${danger.shape.label})` : 'matched'
+          } is denied outright in auto mode`,
+          'rules',
+          {
+            decision: 'deny',
+            rule: danger.shape?.id,
+            severity: danger.shape?.severity,
+            recoverability: danger.recoverability,
+            inWorkspace: danger.inWorkspace,
+            memoryTier: 'none',
+          },
+        )
+      }
+    }
+    const credentialSummary = await describeBashCredentialMetadata(req, bashCredentialIds)
+    const oneShotReason =
+      'Bash commands that inject vault credentials into their environment require explicit one-time human approval.'
+    const credentialLine = credentialSummary
+      ? ` Credentials: ${credentialSummary}.`
+      : ' Credentials: vault credential injection requested.'
+    if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+      const prompt = await requestUserApproval({
+        sessionId: req.sessionId!,
+        runId: req.runId,
+        toolName: req.toolName,
+        title: 'Run command with vault credentials',
+        command: cmd || undefined,
+        target: credentialSummary
+          ? `${deriveApprovalTarget(req.toolName, req.args)} · ${credentialSummary}`
+          : deriveApprovalTarget(req.toolName, req.args),
+        description: `${buildCardDescription(req, null)}${credentialLine} ${oneShotReason}`,
+        ruleId: 'bash-credentials',
+        guardianVerdict: 'skipped',
+        allowSession: false,
+        allowPermanent: false,
+        oneShotReason,
+        timeoutMs: policy.timeoutSec * 1000,
+        signal: req.signal,
+      })
+      if (prompt.approved === true) {
+        record(state, false)
+        diag({
+          phase: 'approval.user',
+          sessionId: req.sessionId,
+          runId: req.runId,
+          toolName: req.toolName,
+          allow: true,
+          action: 'allow',
+          source: 'user-allow',
+          choice: prompt.choice,
+          rule: 'bash-credentials',
+        })
+        return {
+          allow: true,
+          source: 'user-allow',
+          reason: `Approved by user (${prompt.choice ?? 'once'}) for vault credential injection.`,
+        }
+      }
+      if (prompt.outcome === 'denied') {
+        return deny(req, state, userDenyReasonText(prompt.reason), 'user-deny', {
+          decision: 'deny',
+          rule: 'bash-credentials',
+          ...(prompt.reason ? { userReason: prompt.reason } : {}),
+        })
+      }
+      if (prompt.outcome === 'timeout') {
+        return deny(
+          req,
+          state,
+          `Approval timed out after ${policy.timeoutSec}s without user confirmation. ${ANTI_CIRCUMVENTION}`,
+          'user-timeout',
+          { decision: 'deny', rule: 'bash-credentials' },
+        )
+      }
+      return { allow: false, source: 'aborted', reason: 'Vault credential approval cancelled.' }
+    }
+    const source: ApprovalSource = ctx?.attended !== true ? 'unattended' : 'rules'
+    return deny(
+      req,
+      state,
+      `Bash vault credential injection requires explicit human approval for every call, and this run has nobody attending who could give it, so it fails closed.${credentialLine} ${ANTI_CIRCUMVENTION}`,
+      source,
+      {
+        decision: 'deny',
+        rule: 'bash-credentials',
         memoryTier: 'none',
         ...(ctx?.attended !== true ? { unattended: true } : {}),
       },

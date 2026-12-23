@@ -35,6 +35,8 @@ const store = await import('../bots/credentials/store.ts')
 const { withAgentSessionId } = await import('../agent/runContext.ts')
 const tools = await import('./vaultTools.ts')
 const registry = await import('./registry.ts')
+const promptUi = await import('../bots/credentials/vaultPromptUi.ts')
+const approval = await import('../agent/toolApproval.ts')
 
 const {
   createBotCredential,
@@ -137,7 +139,10 @@ try {
   // ── 1. Registration + metadata-only list/search + session bot isolation ───
   registerVaultTools()
   registerVaultTools() // idempotent
-  check('1.1 VAULT_TOOL_NAMES pinned', VAULT_TOOL_NAMES.join(',') === 'vault.list,vault.search,vault.httpRequest')
+  check(
+    '1.1 VAULT_TOOL_NAMES pinned',
+    VAULT_TOOL_NAMES.join(',') === 'vault.list,vault.search,vault.httpRequest,vault.requestCredential',
+  )
   check(
     '1.2 registerVaultTools registers all tools',
     VAULT_TOOLS.every((def) => registry.getTool(def.name) === def),
@@ -454,6 +459,82 @@ try {
       })
       check('8.2 vault.httpRequest rejects extra botId arg', extraArg.ok === false)
     })
+  }
+
+  // ── 9. vault.requestCredential HITL (zero secrets in tool/event result) ────
+  {
+    promptUi.__resetVaultPromptUiForTest()
+    approval.__resetApprovalState()
+    const sessionId = 'main_bot-a'
+    const runId = 'r-vault-request'
+    const events = []
+    approval.rememberRunContext(sessionId, runId, { attended: true })
+    promptUi.beginVaultPromptRunContext(sessionId, runId, (e) => events.push(e))
+    const secret = 'tool-created-secret-98765'
+
+    const rejectedBot = await withAgentSessionId(sessionId, () =>
+      registry.invokeTool('vault.requestCredential', { kind: 'api_key', botId: 'bot-b' }),
+    )
+    check('9.1 vault.requestCredential rejects caller-supplied botId', rejectedBot.ok === false)
+
+    const crossBot = await withAgentSessionId(sessionId, () =>
+      registry.invokeTool('vault.requestCredential', {
+        mode: 'update',
+        credentialId: bearerB.id,
+        kind: 'api_key',
+      }),
+    )
+    check('9.2 update of another bot credential fails closed before prompt',
+      crossBot.ok === false && events.filter((e) => e.kind === 'vault_prompt').length === 0)
+
+    const pending = withAgentSessionId(sessionId, () =>
+      registry.invokeTool('vault.requestCredential', {
+        kind: 'api_key',
+        label: 'Tool Key',
+        allowedDomains: ['api.example.com'],
+        authScheme: 'bearer',
+        envVarName: 'TOOL_KEY',
+        allowBashEnv: true,
+        reason: 'Need API access',
+      }),
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    const promptEvent = events.find((e) => e.kind === 'vault_prompt')
+    check('9.3 vault.requestCredential emits vault_prompt', !!promptEvent?.vaultPrompt?.requestId)
+    check('9.4 vault_prompt carries zero secret fields',
+      !('apiKey' in (promptEvent?.vaultPrompt ?? {})) &&
+      !('password' in (promptEvent?.vaultPrompt ?? {})) &&
+      promptEvent.vaultPrompt.reason === 'Need API access')
+    const resp = promptUi.respondToVaultPrompt({
+      requestId: promptEvent.requestId,
+      action: 'save',
+      input: {
+        kind: 'api_key',
+        label: 'Tool Key',
+        allowedDomains: ['api.example.com'],
+        authScheme: 'bearer',
+        envVarName: 'TOOL_KEY',
+        allowBashEnv: true,
+        apiKey: secret,
+      },
+    })
+    check('9.5 respond save succeeds', resp.ok === true)
+    const result = await pending
+    check('9.6 vault.requestCredential returns action + metadata only',
+      result.ok === true &&
+      result.value.action === 'created' &&
+      result.value.credential.label === 'Tool Key' &&
+      result.value.credential.kind === 'api_key' &&
+      !JSON.stringify(result).includes(secret))
+    const resolved = events.find((e) => e.kind === 'vault_prompt_resolved')
+    check('9.7 vault_prompt_resolved carries metadata only',
+      resolved?.vaultPromptResolved?.outcome === 'saved' &&
+      resolved.vaultPromptResolved.action === 'created' &&
+      !JSON.stringify(resolved).includes(secret))
+    check('9.8 persisted encrypted credential is listed for bot-a',
+      store.listBotCredentials(root, 'bot-a').some((c) => c.id === result.value.credential.id && c.label === 'Tool Key'))
+    promptUi.__resetVaultPromptUiForTest()
+    approval.__resetApprovalState()
   }
 } finally {
   setSecretBackendForTest(null)

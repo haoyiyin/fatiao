@@ -17,6 +17,7 @@ import type {
   ApprovalResolveOutcome,
   ApprovalResolvedView,
 } from './types'
+import { redactSecrets } from '../bots/credentials/redact'
 
 export interface ApprovalPromptInput {
   sessionId: string
@@ -177,10 +178,17 @@ export function __resetApprovalUiForTest(): void {
 
 const REDACTED = '[REDACTED]'
 
-export function redactApprovalDisplay(text: string, maxChars = 2000): string {
+export function redactApprovalDisplay(
+  text: string,
+  maxChars = 2000,
+  activeSecrets: readonly string[] = [],
+): string {
   if (typeof text !== 'string') return ''
   if (maxChars <= 0) return ''
   let out = text
+  if (Array.isArray(activeSecrets) && activeSecrets.length > 0) {
+    out = redactSecrets(out, activeSecrets)
+  }
 
   // PEM private key blocks
   out = out.replace(
@@ -203,9 +211,9 @@ export function redactApprovalDisplay(text: string, maxChars = 2000): string {
   // Standalone Bearer / Basic auth tokens
   out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]+/gi, `$1 ${REDACTED}`)
 
-  // Key-value assignments for secrets
+  // Key-value assignments for secrets (covers camelCase apiKey / sealedSecret)
   out = out.replace(
-    /\b(password|passwd|token|secret|api_key|apikey)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi,
+    /\b(password|passwd|token|secret|api_key|apikey|apiKey|sealedSecret)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi,
     `$1=${REDACTED}`,
   )
 

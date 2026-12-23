@@ -118,6 +118,8 @@ const api = {
     ipcRenderer.invoke('agent:answer', params),
   agentApprove: (params: { requestId: string; choice: 'once' | 'session' | 'always' | 'deny'; reason?: string }): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke('agent:approve', params),
+  vaultPromptRespond: (params: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('agent:vaultPromptRespond', params),
   agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string } }): Promise<unknown> =>
     ipcRenderer.invoke('agent:warmup', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
@@ -802,6 +804,18 @@ const api = {
   //    runs and skill execution still hang off their own channels. Every call
   //    returns the host `Result` envelope; nothing here decides policy (id
   //    safety, `default` immutability and the cascade order live in main). ──
+  // #120 — per-bot encrypted credential vault (metadata-only except explicit reveal).
+  botCredentialsList: (botId: string): Promise<unknown> =>
+    ipcRenderer.invoke('bots:credentialsList', { botId }),
+  botCredentialsCreate: (botId: string, input: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('bots:credentialsCreate', { botId, input }),
+  botCredentialsUpdate: (botId: string, id: string, patch: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('bots:credentialsUpdate', { botId, id, patch }),
+  botCredentialsDelete: (botId: string, id: string): Promise<unknown> =>
+    ipcRenderer.invoke('bots:credentialsDelete', { botId, id }),
+  botCredentialsReveal: (botId: string, id: string): Promise<unknown> =>
+    ipcRenderer.invoke('bots:credentialsReveal', { botId, id }),
+
   bots: {
     list: (): Promise<unknown> => ipcRenderer.invoke('bots:list'),
     get: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:get', { botId: id }),
