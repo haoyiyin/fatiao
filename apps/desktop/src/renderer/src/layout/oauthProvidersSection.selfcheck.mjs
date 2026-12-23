@@ -2624,8 +2624,9 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   delete window.api.modelAuthSharingRecheckChatgptDowngrade
 }
 
-console.log('\n[F12] OAuth subscribe links on all 10 provider rows')
+console.log('\n[F12] OAuth subscribe link placement')
 {
+  const subscribeLinks = (tree) => elements(tree).filter((n) => n.props?.['data-ft-oauth-subscribe'] !== undefined)
   const allProviders = DEFAULT_OAUTH_PROVIDER_CATALOG.map((c) => ({
     providerId: c.id,
     displayName: c.displayName,
@@ -2633,53 +2634,99 @@ console.log('\n[F12] OAuth subscribe links on all 10 provider rows')
     status: 'connected',
     subscribeUrl: `https://example.com/subscribe/${c.id}`,
   }))
+
+  // 1. All 10 providers connected and login card closed: zero subscribe links anywhere.
   providersList = allProviders
   quotasMap = {}
   setLocale('en')
   tree = await mount()
-  for (const c of DEFAULT_OAUTH_PROVIDER_CATALOG) {
-    const links = byProp(tree, 'data-ft-oauth-subscribe', c.id)
-    const row = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === c.id)
-    check(`connected ${c.id} row renders exactly one subscribe link in its row`,
-      links.length === 1 && !!row && walk(row).includes(links[0]) &&
-        String(links[0].props?.className ?? '').split(' ').includes('ft-oauth-subscribe-link') &&
-        links[0].props?.title === t('en', 'oauth.actions.subscribeHint') &&
-        texts(walk(links[0])).join('') === t('en', 'oauth.actions.subscribe'),
-      JSON.stringify({ links: links.length, inRow: !!row && links.length === 1 ? walk(row).includes(links[0]) : false, cls: links[0]?.props?.className, title: links[0]?.props?.title }))
-  }
-  // Clicking one calls stopPropagation and opens the official subscribe URL; never row manage.
-  const deepLink = byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth')[0]
-  calls.length = 0
-  let subStopped = false
-  deepLink?.props?.onClick?.({ stopPropagation: () => { subStopped = true }, preventDefault: () => {} })
-  check('subscribe link click stops propagation and opens subscribeUrl externally',
-    subStopped === true && calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://example.com/subscribe/deepseek-oauth'),
-    JSON.stringify({ stopped: subStopped, calls }))
-  check('subscribe link click does not open OAuthModelsModal', elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0 && byProp(tree, 'data-ft-oauth-models-modal', '1').length === 0)
+  const closedCardLinks = subscribeLinks(tree)
+  check('all 10 connected with login card closed renders zero subscribe links anywhere',
+    closedCardLinks.length === 0,
+    JSON.stringify({ count: closedCardLinks.length, ids: closedCardLinks.map((n) => n.props?.['data-ft-oauth-subscribe']) }))
 
-  // Non-https/invalid subscribeUrl is never rendered.
-  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected', subscribeUrl: 'http://insecure.example/x' }]
-  tree = await mount()
-  check('non-https subscribeUrl is not rendered', byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0, `count=${byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length}`)
-  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected', subscribeUrl: 'not a url' }]
-  tree = await mount()
-  check('malformed subscribeUrl is not rendered', byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0)
-
-  // FatiaoAI signed-out header still exposes its official subscribe link alongside Sign in.
+  // 2. FatiaoAI signed out with a stale subscribeUrl still renders Sign in and zero subscribe links.
   providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: false, status: 'signed_out', subscribeUrl: 'https://fatiaoai.com/console' }]
   quotasMap = {}
   tree = await mount()
-  check('signed-out FatiaoAI header renders subscribe link without replacing Sign in',
-    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 1 &&
+  check('signed-out FatiaoAI renders zero subscribe links and keeps Sign in',
+    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 0 &&
       byProp(tree, 'data-ft-fatiao-signin', '1').length === 1,
     JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, signin: byProp(tree, 'data-ft-fatiao-signin', '1').length }))
+
+  // 3. FatiaoAI signed in with a stale subscribeUrl still renders gift card action and zero subscribe links.
   providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', subscribeUrl: 'https://fatiaoai.com/console' }]
   quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(1, '$1.00')] } }
   tree = await mount()
-  check('signed-in FatiaoAI row renders subscribe link alongside actions',
-    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 1 &&
+  check('signed-in FatiaoAI renders zero subscribe links and keeps gift card action',
+    byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length === 0 &&
       byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1,
     JSON.stringify({ subscribe: byProp(tree, 'data-ft-oauth-subscribe', FATIAOAI_OAUTH_PROVIDER_ID).length, gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length }))
+
+  // 4a. Signed-out third-party provider in the open sign-in card renders exactly one subscribe link.
+  const deepseekSubscribeUrl = 'https://example.com/subscribe/deepseek-oauth'
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out', subscribeUrl: deepseekSubscribeUrl }]
+  quotasMap = {}
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  const openFormSignedOut = byProp(tree, 'data-ft-oauth-login-form', 'open')[0]
+  const signedOutLinks = byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth')
+  check('signed-out third-party provider renders exactly one subscribe link inside open login card',
+    signedOutLinks.length === 1 &&
+      !!openFormSignedOut && walk(openFormSignedOut).includes(signedOutLinks[0]) &&
+      String(signedOutLinks[0].props?.className ?? '').split(' ').includes('ft-oauth-subscribe-link') &&
+      signedOutLinks[0].props?.title === t('en', 'oauth.actions.subscribeHint') &&
+      texts(walk(signedOutLinks[0])).join('') === t('en', 'oauth.actions.subscribe'),
+    JSON.stringify({ count: signedOutLinks.length, inForm: !!openFormSignedOut && signedOutLinks.length === 1 ? walk(openFormSignedOut).includes(signedOutLinks[0]) : false, cls: signedOutLinks[0]?.props?.className, title: signedOutLinks[0]?.props?.title }))
+  calls.length = 0
+  let subStopped = false
+  signedOutLinks[0]?.props?.onClick?.({ stopPropagation: () => { subStopped = true }, preventDefault: () => {} })
+  check('subscribe link click stops propagation and opens subscribeUrl externally',
+    subStopped === true && calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === deepseekSubscribeUrl),
+    JSON.stringify({ stopped: subStopped, calls }))
+  check('subscribe link click does not open OAuthModelsModal',
+    elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0 && byProp(tree, 'data-ft-oauth-models-modal', '1').length === 0)
+
+  // 4b. Already-connected third-party provider in the open sign-in card has one link in the card,
+  // but its connected row has zero subscribe links.
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected', subscribeUrl: deepseekSubscribeUrl }]
+  quotasMap = {}
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  const openFormConnected = byProp(tree, 'data-ft-oauth-login-form', 'open')[0]
+  const connectedLinks = byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth')
+  const connectedRow = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
+  check('connected third-party provider renders one subscribe link in open login card',
+    connectedLinks.length === 1 && !!openFormConnected && walk(openFormConnected).includes(connectedLinks[0]),
+    JSON.stringify({ count: connectedLinks.length, inForm: !!openFormConnected && connectedLinks.length === 1 ? walk(openFormConnected).includes(connectedLinks[0]) : false }))
+  check('connected third-party row contains zero subscribe links',
+    !!connectedRow && walk(connectedRow).filter((n) => n && typeof n === 'object' && n.props?.['data-ft-oauth-subscribe'] !== undefined).length === 0,
+    JSON.stringify({ hasRow: !!connectedRow, count: connectedRow ? walk(connectedRow).filter((n) => n && typeof n === 'object' && n.props?.['data-ft-oauth-subscribe'] !== undefined).length : -1 }))
+
+  // 4c. Non-https and malformed subscribeUrl never render in the open sign-in card.
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out', subscribeUrl: 'http://insecure.example/x' }]
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  check('non-https subscribeUrl is not rendered in open sign-in card',
+    byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0,
+    `count=${byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length}`)
+  providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out', subscribeUrl: 'not a url' }]
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  check('malformed subscribeUrl is not rendered in open sign-in card',
+    byProp(tree, 'data-ft-oauth-subscribe', 'deepseek-oauth').length === 0)
 
   // #91 single-word Withdraw / 提现 across host dicts + all 7 locale packs.
   check('oauth.sharing.openEarnings is Withdraw / 提现 in host dicts',
