@@ -3124,6 +3124,54 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   border-radius: var(--ft-radius-sm);
 }
 
+.ft-artifact-card-name--has-save {
+  max-width: calc(100% - 48px);
+}
+.ft-artifact-card-ext {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 5px;
+  border-radius: var(--ft-radius-sm);
+  border: var(--ft-border);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text-secondary);
+  font-size: 10px;
+  line-height: var(--ft-card-pill-line-ratio);
+  letter-spacing: 0.02em;
+  vertical-align: baseline;
+}
+.ft-artifact-card-save {
+  position: absolute;
+  top: var(--ft-card-pill-top);
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  box-sizing: border-box;
+  border-radius: var(--ft-radius-sm);
+  background: color-mix(in srgb, var(--ft-bg-elevated) 92%, transparent);
+  border: var(--ft-border-strong);
+  color: var(--ft-text);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color var(--ft-ease), background var(--ft-ease), color var(--ft-ease);
+}
+.ft-artifact-card-save:hover {
+  border-color: var(--ft-accent);
+  background: var(--ft-bg-hover);
+  color: var(--ft-accent);
+}
+.ft-artifact-card-save:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
+}
+
 /* ── Message Attachment Cards ── */
 .ft-attachment-card-group {
   display: flex;

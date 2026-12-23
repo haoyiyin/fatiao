@@ -134,6 +134,33 @@ try {
     assert(existsSync(join(root, doc.originalRef)), 'preserved original copy exists on disk')
   }
 
+  // 8. SVG import (issue #108): default → image; preferFile:true → file card
+  {
+    const { loadArtifact } = await jiti.import('./store.ts')
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="3"/></svg>'
+    writeFileSync(join(cwd, 'icon.svg'), svg)
+
+    const imgRes = await withAgentSessionId(sessionId, () =>
+      invokeTool('artifact.import', { path: 'icon.svg' }),
+    )
+    assert(imgRes && imgRes.ok === true, `svg import ok (got ${JSON.stringify(imgRes)})`)
+    assert(imgRes.value.format === 'image', `svg default import format image (got ${imgRes.value.format})`)
+    const imgDoc = await loadArtifact(imgRes.value.id)
+    assert(imgDoc && imgDoc.content.format === 'image', 'stored svg image content.format image')
+
+    const fileRes = await withAgentSessionId(sessionId, () =>
+      invokeTool('artifact.import', { path: 'icon.svg', preferFile: true }),
+    )
+    assert(fileRes && fileRes.ok === true, `svg preferFile import ok (got ${JSON.stringify(fileRes)})`)
+    assert(fileRes.value.format === 'file', `svg preferFile format file (got ${fileRes.value.format})`)
+    assert(fileRes.value.id !== imgRes.value.id, 'svg preferFile returns a distinct file card')
+    const fileDoc = await loadArtifact(fileRes.value.id)
+    assert(
+      fileDoc && fileDoc.content.format === 'file' && typeof fileDoc.content.path === 'string' && fileDoc.content.path.endsWith('icon.svg'),
+      'stored svg file card keeps path',
+    )
+  }
+
   console.log('artifactImport.selfcheck: all passed')
 } finally {
   rmSync(root, { recursive: true, force: true })

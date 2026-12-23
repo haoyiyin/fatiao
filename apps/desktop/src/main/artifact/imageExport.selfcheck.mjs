@@ -88,6 +88,16 @@ writeFileSync(join(dataRoot, realRel), realBytes)
   ok(res.filename === 'shot.png' || res.filename.endsWith('.png'), `filename ${res.filename}`)
 }
 {
+  // issue #108: SVG image artifact exports as .svg with raw SVG bytes preserved
+  const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#09f"/></svg>'
+  const svgRel = 'sessions/sess_img_test/vector.svg'
+  writeFileSync(join(dataRoot, svgRel), svgText)
+  const res = await exportArtifactFile(doc({ format: 'image', path: svgRel }, 'vector.svg'))
+  eq(res.ext, 'svg', 'export vector.svg ext svg')
+  ok(res.buffer.toString('utf8') === svgText, 'export vector.svg preserves raw SVG bytes')
+  ok(res.filename === 'vector.svg' || res.filename.endsWith('.svg'), `svg filename ${res.filename}`)
+}
+{
   // dataUrl bytes
   const b64 = Buffer.from([1,2,3,4,5]).toString('base64')
   const res = await exportArtifactFile(doc({ format: 'image', dataUrl: `data:image/png;base64,${b64}` }, 'inline.png'))

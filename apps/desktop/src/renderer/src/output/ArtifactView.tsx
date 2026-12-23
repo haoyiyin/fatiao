@@ -350,6 +350,13 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
           .filter(Boolean)
           .join(' · ')
+        const rawContent = data.content as Record<string, unknown> | null | undefined
+        const fileImagePreview =
+          rawContent &&
+          typeof rawContent['thumbDataUrl'] === 'string' &&
+          rawContent['thumbDataUrl'].startsWith('data:image/')
+            ? rawContent['thumbDataUrl']
+            : null
         const DANGEROUS_EXTS = ['.exe', '.bat', '.cmd', '.msi', '.ps1', '.com', '.scr', '.vbs', '.js', '.jse', '.wsf', '.reg', '.lnk', '.jar']
         const isDangerous = DANGEROUS_EXTS.some((ext) =>
           (c.name || c.path).toLowerCase().endsWith(ext)
@@ -363,7 +370,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           </Button>
         )
         const toolbar = (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 0', borderBottom: filePreview.hasPreview ? '1px solid var(--ant-color-border-secondary, #f0f0f0)' : undefined }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 0', borderBottom: filePreview.hasPreview || fileImagePreview ? '1px solid var(--ant-color-border-secondary, #f0f0f0)' : undefined }}>
             <Text type="secondary" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta}</Text>
             {isDangerous ? (
               <Popconfirm
@@ -382,6 +389,16 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
             </Button>
           </div>
         )
+        if (fileImagePreview) {
+          return (
+            <div className="ft-artifact-file">
+              {toolbar}
+              <div className="ft-artifact-image-wrap">
+                <img className="ft-artifact-image" src={fileImagePreview} alt={name} />
+              </div>
+            </div>
+          )
+        }
         if (filePreview.loading) {
           return (
             <div className="ft-artifact-file">

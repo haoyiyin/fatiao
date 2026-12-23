@@ -93,6 +93,27 @@ function ok(cond, label) {
   // Fire-and-forget `void window.api.artifactOpenFile(...)` alone silently swallows the coded Result.
   ok(view.includes('runFileAction') && /res\.ok === false/.test(view), 'F10: open/save failures surface via runFileAction (result checked, not discarded)')
   ok(!/onClick=\{isDangerous \? undefined : \(\) => \{\s*void window\.api\.artifactOpenFile/.test(view), 'F10: no bare fire-and-forget artifactOpenFile onClick remains')
+  // issue #108: file cards carrying a data:image thumbDataUrl (SVG/image preview) render <img> + toolbar
+  {
+    const fileStart = view.indexOf("case 'file': {")
+    const fileEnd = view.indexOf("case 'app': {", fileStart)
+    const fileBlock = view.slice(fileStart, fileEnd > fileStart ? fileEnd : view.length)
+    ok(fileBlock.includes('fileImagePreview'), '108: file branch derives fileImagePreview')
+    ok(
+      fileBlock.includes('thumbDataUrl') && fileBlock.includes("startsWith('data:image/')"),
+      '108: file preview only accepts data:image/ thumbDataUrl',
+    )
+    ok(
+      fileBlock.includes('className="ft-artifact-image-wrap"') &&
+        fileBlock.includes('className="ft-artifact-image"') &&
+        fileBlock.includes('src={fileImagePreview}'),
+      '108: file branch renders <img> preview (no raw svg DOM injection)',
+    )
+    ok(
+      fileBlock.includes('artifactSaveFile') && fileBlock.includes('artifactOpenFile'),
+      '108: image file preview keeps Open + Save As toolbar',
+    )
+  }
 }
 
 // 7. artifactGetFilePreview IPC bridge + type exists (renderer env + preload)
