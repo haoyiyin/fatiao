@@ -3,7 +3,7 @@
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
  * Runtime: the ask_user_question tool lives in the ask pack (extension.js);
  * this module is the shared host HITL plumbing (pending registry + run
- * contexts) every ask surface uses, including the pack's api.askRaise.
+ * contexts) every ask surface uses.
  *
  * Multi-session by Map<sessionId, RunCtx> + AsyncLocalStorage.
  */
@@ -164,7 +164,7 @@ function emitPrompt(p: PendingAsk): void {
 
 /**
  * Convenience entry point for callers that only need the user's answer (pack
- * pi extensions, the host-side 'askRaise' service). Rejects with a clear error
+ * pi extensions). Rejects with a clear error
  * when no run context is active; otherwise resolves with the answer, or with
  * undefined when the user cancels or the run tears the prompt down — so it can
  * never hang. Lives AFTER emitPrompt so answerAskUser stays free of any
@@ -177,7 +177,7 @@ export async function raiseAskUser(
 ): Promise<{ event: AgentEvent; answer: AskUserAnswerValue }> {
   const sid = sessionId ?? getCurrentAskUserSessionId()
   const raised = raisePromptIntent(sid, payload)
-  if (!raised.ok) throw new Error(`askRaise failed: ${raised.error}`)
+  if (!raised.ok) throw new Error(`ask failed: ${raised.error}`)
   return { event: raised.event, answer: await raised.promise }
 }
 
@@ -188,7 +188,7 @@ export type AskUserResult =
 /**
  * Raise a HITL prompt in the session's active run context. Shared entry point for
  * ask_user_question (which drives it through the fake ExtensionUIContext below)
- * and for pack pi extensions (api.askRaise / the host-side 'askRaise' service).
+ * and for pack pi extensions.
  *
  * Fail-closed, never throws: a missing run context, wrong prompt kind, or
  * malformed options resolve to { ok:false, error }. The caller owns the

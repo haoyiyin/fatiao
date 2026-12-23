@@ -85,7 +85,6 @@ export type HostBridge = {
   // running host loop to the pack: all resolve the CURRENT run, so a call with
   // no active run is a no-op (emit) or a clear throw (ask/child).
   emitAgentEvent(event: AgentEvent): void
-  askRaise(payload: unknown): Promise<unknown>
   createChildSession(opts: unknown): Promise<unknown>
   onBeforeAgentStart(fn: PackBeforeAgentStartHook): void
   onAgentSettled(fn: PackAgentSettledHook): void
@@ -255,12 +254,6 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //   ensureSessionDir  — materialize the session dir an extension writes into
 //   setPluginConfig   — persist pack config from an extension (slug-bound)
 //   getPluginConfig   — read the pack's own config from an extension (slug-bound)
-//   askRaise          — HITL prompt from an extension: the host raises through
-//                       the SAME askUserUi pending registry the ask_user_question
-//                       tool uses (no second HITL path) and returns the answer.
-//                       Needed only by the sandbox worker seat; the in-process
-//                       seat calls raiseAskUser directly. Slug-bound like the
-//                       config services; a missing run context rejects clearly.
 //   memoryOps         — cross-pack store seam (evolution → whatever pack owns
 //                       the memory store); the host only routes by service name.
 //   refineOnce        — cross-pack auto-refine seam (memory pack's N-turn review
@@ -325,7 +318,7 @@ type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<u
 // adopts it via provider.json.providerId).
 // The allowlist stays ONE LINE per name on purpose: packPiExtensions.selfcheck's
 // S14 assertions match `HOST_SERVICE_ALLOWLIST[^\n]*'<name>'`.
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus', 'providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus', 'providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──
@@ -577,16 +570,6 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
       ctx.emit(event)
     },
 
-    async askRaise(payload) {
-      // HITL through the SAME askUserUi pending registry every ask surface uses
-      // (no second path). A missing run context rejects with the same family of
-      // message raiseAskUser already produces — never a hang.
-      const ctx = getAgentToolRunContext()
-      const sessionId = ctx?.sessionId ?? getCurrentAgentSessionId() ?? undefined
-      const { raiseAskUser } = await import('../agent/askUserUi')
-      const { answer } = await raiseAskUser(payload, sessionId)
-      return answer
-    },
 
     createChildSession(opts) {
       const ctx = getAgentToolRunContext()

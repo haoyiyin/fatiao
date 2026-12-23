@@ -1382,7 +1382,7 @@ check(prompt.includes('type=select') && prompt.includes('choices'), 'systemPromp
 check(prompt.includes('配置页'), 'systemPrompt: config page first-class')
 check(prompt.includes('禁止摆设'), 'systemPrompt: reject decoration options')
 check(!prompt.includes('用户要在输入框选模型'), 'systemPrompt dropped old composer-as-SoR sentence')
-check(prompt.includes('plugin_ask_question'), 'pluginTools guidance uses plugin_ask_question')
+check(prompt.includes('ask_question'), 'pluginTools guidance uses ask_question')
 const toolsSrc = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')
 check(toolsSrc.includes('配置') && !toolsSrc.includes('用户要在输入框选模型'), 'pluginTools author describe is config-first')
 // AGENTS.md plugin paragraph still documents PLUGIN.md as SoR (P1 registry slice
@@ -1701,8 +1701,8 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'ask', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned ask',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'automation', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned automation',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })
@@ -1822,7 +1822,8 @@ rmSync(importRoot, { recursive: true, force: true })
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactorySub-'))
   const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
 
-  // Place the real subagent pack so removePlugin proceeds.
+  // Place a pack declaring the retired subagent capability + purge key so
+  // removePlugin's generic drain/wipe path still runs (the bundled pack retired in #117).
   const subPackDir = join(factoryRoot, 'agent', 'plugins', 'subagent')
   fs.mkdirSync(join(subPackDir, 'ui'), { recursive: true })
   fs.writeFileSync(
@@ -1830,8 +1831,7 @@ rmSync(importRoot, { recursive: true, force: true })
     JSON.stringify({ id: 'subagent', name: 'subagent', version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { subagent: true }, purge: ['subagents'] }),
     'utf-8',
   )
-  const seedClient = fs.readFileSync(joinPath(seedRoot, 'subagent', 'ui', 'client.js'), 'utf-8')
-  fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), seedClient, 'utf-8')
+  fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), 'export default () => () => {}\n', 'utf-8')
 
   // Fake a session dir with a populated subagents/ work tree, plus a legacy
   // pi-subagents/ one from before the rename: uninstall must clear BOTH.

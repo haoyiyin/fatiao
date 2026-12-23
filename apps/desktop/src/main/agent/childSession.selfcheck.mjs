@@ -7,8 +7,8 @@
  * tree was deleted: the child session builder is the pack-facing
  * `api.createChildSession` port and STAYS on the host (packs cannot construct pi
  * sessions). The SubagentManager/types assertions that used to live here are now
- * covered by resources/plugins/subagent/subagent.selfcheck.mjs (the pack runtime
- * is a faithful port of the deleted manager) and are intentionally not duplicated.
+ * covered by hostSubagent.selfcheck.mjs (the host runtime is a faithful port of the
+ * deleted manager) and are intentionally not duplicated.
  */
 import { readFileSync } from 'fs'
 import { dirname, join } from 'path'
@@ -61,4 +61,13 @@ assert(!banned.test(childSession), 'childSession has no local/cloud branch')
 assert(!/RpcClient\.start/.test(childSession), 'childSession has no RpcClient.start')
 assert(!/runViaRpc\(/.test(childSession), 'childSession has no runViaRpc(')
 
+// Depth=1 child sessions never receive the host parent-only tools (#117).
+for (const name of ['createHostAskExtension', 'createHostTodoExtension', 'createHostSubagentExtension']) {
+  assert(!childSession.includes(name), `childSession surface excludes ${name}`)
+}
+const worker = readFileSync(join(dir, 'sandbox', 'agentWorker.ts'), 'utf8')
+assert(/const childActiveTools = \['read', 'bash', 'edit', 'write', \.\.\.bridgedToolNames\]/.test(worker),
+  'worker childActiveTools excludes ask_question / todo / subagent_*')
+assert(/const childFactories: Array<\(pi: any\) => void> = \[\s*createWorkerToolsExtension/.test(worker),
+  'worker childFactories does not include host parent-only tool extensions')
 console.log('\nchildSession.selfcheck: all passed')

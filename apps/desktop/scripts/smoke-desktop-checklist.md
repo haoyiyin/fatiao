@@ -28,7 +28,7 @@ Reports land in `tmp_stubs/e2e-reports/<timestamp>/<entry>.log` (gitignored).
 | `runAgentE2e` | win32 (sandboxed-worker run path) + model credentials | SKIP: win32-only |
 | `sandboxQuickE2e` | win32 (restricted-token worker) + model credentials | SKIP: win32-only |
 | `bashEscapeE2e` | win32 (restricted-token worker write probes) | SKIP: win32-only |
-| `guiToolsE2e` | interactive display + `resources/plugins/browser/fixtures` | runs; `browser.dom` vs a real Chromium page (the `gui-step` half went with the deleted `decisions` pack) |
+| `guiToolsE2e` | interactive display + `e2e/fixtures` | runs; `browser.dom` vs a real Chromium page (the `gui-step` half went with the deleted `decisions` pack) |
 | `rendererClicksE2e` | interactive display + built renderer (`out/renderer/harness.html`) | runs on a display; the filmstrip count accepts `[role="option"],[role="listitem"]` (the editor renders `[role="listitem"]`, so the old `[role="option"]`-only probe always counted 0 thumbs and failed `webdeck.thumbsEqPages`) |
 | `browserFetchE2e` | network access | PASS (example.com / web.fetch / SSRF deny) |
 | `reproEconnE2e` | nothing | PASS (ECONNRESET capture + errors.log) |

@@ -216,12 +216,12 @@ const NO_SESSION = `Error: ${ASK_QUESTION_TOOL_NAME} requires an active session 
 
 export function formatAskFailure(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err)
-  const reason = raw.replace(/^askRaise failed:\s*/, '')
+  const reason = raw.replace(/^ask failed:\s*/, '')
   if (/no active ask-user (session|run) context/.test(reason)) return NO_SESSION
   return `Error: ${reason}`
 }
 
-type AskRaiseFn = (payload: unknown, sessionId?: string) => unknown | Promise<unknown>
+type AskUserFn = (payload: unknown, sessionId?: string) => unknown | Promise<unknown>
 
 function unwrapAnswer(value: unknown): unknown {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -232,42 +232,39 @@ function unwrapAnswer(value: unknown): unknown {
   return value
 }
 
-function resolveRaise(
+function resolveAsk(
   second?: unknown,
   third?: unknown,
   fourth?: unknown,
-): { sessionId?: string; askRaise?: AskRaiseFn } {
+): { sessionId?: string; askQuestion?: AskUserFn } {
   let sessionId: string | undefined
-  let askRaise: AskRaiseFn | undefined
+  let askQuestion: AskUserFn | undefined
   const take = (v: unknown, allowFunction: boolean) => {
     if (typeof v === 'string') {
       if (!sessionId) sessionId = v
       return
     }
     if (allowFunction && typeof v === 'function') {
-      askRaise = v as AskRaiseFn
+      askQuestion = v as AskUserFn
       return
     }
     if (v && typeof v === 'object') {
       const r = v as Record<string, unknown>
       if (!sessionId && typeof r.sessionId === 'string') sessionId = r.sessionId
-      if (!askRaise) {
-        if (typeof r.askRaise === 'function') askRaise = r.askRaise as AskRaiseFn
-        else if (typeof r.askUser === 'function') askRaise = r.askUser as AskRaiseFn
+      if (!askQuestion) {
+        if (typeof r.askQuestion === 'function') askQuestion = r.askQuestion as AskUserFn
+        else if (typeof r.askUser === 'function') askQuestion = r.askUser as AskUserFn
         else if (typeof r.raiseAskUser === 'function') {
           const fn = r.raiseAskUser as (...a: unknown[]) => unknown
-          askRaise = async (payload, sid) => unwrapAnswer(await fn(payload, sid))
+          askQuestion = async (payload, sid) => unwrapAnswer(await fn(payload, sid))
         }
-      }
-      if (!askRaise && r.host && typeof (r.host as Record<string, unknown>).call === 'function') {
-        // legacy bridge shape is not enough for ask; leave default below
       }
     }
   }
   take(second, true)
   take(third, true)
   take(fourth, true)
-  return { sessionId, askRaise }
+  return { sessionId, askQuestion }
 }
 
 async function defaultRaise(payload: unknown, sessionId?: string): Promise<unknown> {
@@ -277,12 +274,12 @@ async function defaultRaise(payload: unknown, sessionId?: string): Promise<unkno
 
 export async function runQuestionnaire(
   params: NormalizedAskParams,
-  askRaise: AskRaiseFn = defaultRaise,
+  askQuestion: AskUserFn = defaultRaise,
   sessionId?: string,
 ): Promise<AskQuestionnaireResult> {
   const answers: AskAnswerEntry[] = []
   const raise = async (payload: unknown): Promise<unknown> => {
-    const value = await askRaise(payload, sessionId)
+    const value = await askQuestion(payload, sessionId)
     return unwrapAnswer(value)
   }
 
@@ -368,7 +365,7 @@ export async function runQuestionnaire(
 
 /**
  * Executes one ask_question call. Flexible argument shapes:
- *   executeAskQuestion(params, sessionId?, askRaise?)
+ *   executeAskQuestion(params, sessionId?, askQuestion?)
  *   executeAskQuestion(params, ctx)
  *   executeAskQuestion(params, ctx, toolCtx)
  */
@@ -380,9 +377,9 @@ export async function executeAskQuestion(
 ): Promise<string> {
   const norm = normalizeAskUserParams(params)
   if (!norm.ok) return `Error: invalid questionnaire (${norm.error})`
-  const { sessionId, askRaise } = resolveRaise(second, third, fourth)
+  const { sessionId, askQuestion } = resolveAsk(second, third, fourth)
   try {
-    const result = await runQuestionnaire(norm.value, askRaise ?? defaultRaise, sessionId)
+    const result = await runQuestionnaire(norm.value, askQuestion ?? defaultRaise, sessionId)
     return formatForModel(result)
   } catch (err) {
     return formatAskFailure(err)
@@ -391,7 +388,7 @@ export async function executeAskQuestion(
 
 export type HostAskToolOptions = {
   sessionId?: string
-  askRaise?: AskRaiseFn
+  askQuestion?: AskUserFn
 }
 
 function piResult(text: string): {
@@ -433,7 +430,7 @@ export function createHostAskToolDef(opts: HostAskToolOptions = {}) {
       getCurrentAgentSessionId()
     const text = await executeAskQuestion(params, {
       sessionId,
-      ...(opts.askRaise ? { askRaise: opts.askRaise } : {}),
+      ...(opts.askQuestion ? { askQuestion: opts.askQuestion } : {}),
     })
     return piStyle ? piResult(text) : text
   }

@@ -25,6 +25,7 @@ import {
   PACK_AGENT_EXTENSION_FILE,
   PACK_LEGACY_PI_EXTENSION_FILE,
 } from './pluginHost/packPiExtensions'
+import { migrateLegacyDefaultSubagentPresets } from './agent/subagent/presets'
 
 const STAMP_SIZE_THRESHOLD = 65536 // 64 KiB
 
@@ -629,6 +630,12 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'notify',
   'jev',
   'soul',
+  // #117: browser / file / ask / todo / subagent moved into the host.
+  'ask',
+  'subagent',
+  'todo',
+  'browser',
+  'file',
 ])
 
 /**
@@ -809,6 +816,13 @@ export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
 export function retireBundledSlugs(dataRoot: string): number {
   const root = pluginsRoot(dataRoot)
   let parked = 0
+  // #117: migrate legacy default subagent presets into their canonical per-bot
+  // file BEFORE the retired subagent pack directory is parked aside.
+  try {
+    migrateLegacyDefaultSubagentPresets(dataRoot)
+  } catch {
+    /* best-effort: a locked/corrupt legacy config must never block retirement */
+  }
   // 1) Tombstone first: gates the seed loop below AND the workshop sync, so a
   //    lingering Steam subscription cannot re-import the pack either.
   const tombPath = join(root, 'uninstalled.json')

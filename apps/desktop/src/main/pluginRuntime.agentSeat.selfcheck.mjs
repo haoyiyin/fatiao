@@ -203,14 +203,8 @@ function check(name, cond, detail) {
   check('listPackAgentHooks exposes the before hook', hooks?.beforeAgentStart.length === 1)
   check('listPackAgentHooks exposes the settled hook', hooks?.settled.length === 1)
 
-  // agent-seat ports fail closed without a run context
-  let askErr = ''
-  try {
-    await bridge.askRaise({ kind: 'confirm', title: 'x' })
-  } catch (e) {
-    askErr = e.message
-  }
-  check('askRaise without a run context rejects clearly', /no active ask-user/.test(askErr), askErr)
+  // agent-seat ports fail closed without a run context; askRaise is removed
+  check('bridge no longer exposes askRaise', typeof bridge.askRaise !== 'function')
   let childErr = ''
   try {
     await bridge.createChildSession({ prompt: 'x' })
@@ -264,7 +258,7 @@ function check(name, cond, detail) {
         ctx.registerTool('string', async () => 'plain text')
         ctx.registerTool('object', async () => ({ ok: true }))
         ctx.registerTool('undefined', async () => undefined)
-        ctx.registerTool('ask', async () => ctx.askRaise({ title: 'x' }))
+        ctx.registerTool('ask', async () => typeof ctx.askRaise)
         ctx.registerTool('child', async () => ctx.createChildSession({ prompt: 'x' }))
       }
     `)
@@ -292,7 +286,7 @@ function check(name, cond, detail) {
     endAgentToolRunContext('s1', 'r1')
     const ask = await invoke('ask', { id: 's1' })
     const child = await invoke('child', { id: 's1' })
-    check('invoke askRaise fails closed without run ctx', !ask.ok && /active matching run context/.test(ask.message))
+    check('pack backend ctx no longer exposes askRaise', ask.ok && ask.value === 'undefined')
     check('invoke createChildSession fails closed without run ctx', !child.ok && /active matching run context/.test(child.message))
   } finally {
     rmSync(dr, { recursive: true, force: true })

@@ -150,7 +150,7 @@ const capsDoc = readFileSync(join(SKILL, 'references', 'capabilities.md'), 'utf8
 const BRIDGE_MEMBERS = [
   'require', 'host.call', 'registerTool', 'registerService', 'registerIpcChannel',
   'registerRetrieval', 'onLifecycle', 'onBeforeAgentStart', 'onAgentSettled',
-  'emitAgentEvent', 'askRaise', 'createChildSession',
+  'emitAgentEvent', 'createChildSession',
 ]
 check(
   `backend-ports.md documents every bridge member (${BRIDGE_MEMBERS.length})`,

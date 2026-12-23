@@ -79,6 +79,14 @@ import { runWithAskUserContext } from './askUserUi'
 import { armIdleCompaction, cancelIdleCompaction, abortIdleCompactionAndWait } from './idleCompaction'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
+import { ASK_QUESTION_TOOL_NAME, createHostAskExtension } from './hostAskTool'
+import { TODO_TOOL_NAME, createHostTodoExtension } from './todo/tool'
+import {
+  HostSubagentSessionRegistry,
+  SUBAGENT_TOOL_NAMES,
+  createHostSubagentExtension,
+} from './subagent/tools'
+import { readSubagentConfig } from './subagent/presets'
 import {
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
@@ -121,6 +129,34 @@ function resolveDataRoot(dataRoot?: string): string {
     return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
   }
   return join(homedir(), '.fatiao')
+}
+
+// Host-level subagent registry for the in-process seat (issue #117). The
+// per-run child factory and emitter ride the agent tool run context; the
+// registry itself stays process-wide so cancellation helpers work without any
+// pack service indirection.
+const directSubagentRegistry = new HostSubagentSessionRegistry()
+let directSubagentDataRoot = resolveDataRoot()
+directSubagentRegistry.deps = {
+  getConfig: (_sessionId, botId) => readSubagentConfig(directSubagentDataRoot, botId),
+  requireActiveRun: true,
+}
+
+/** Cancel directly-running subagent children for one session or every session. */
+export async function cancelDirectSubagents(
+  sessionId?: string,
+  reason = 'cancelled',
+): Promise<void> {
+  if (sessionId) {
+    await directSubagentRegistry.cancelSession(sessionId, reason)
+    return
+  }
+  await directSubagentRegistry.cancelAll(reason)
+}
+
+/** Clear a deleted session's subagent work (best-effort). */
+export function clearDirectSubagentSession(sessionId: string): void {
+  void directSubagentRegistry.clearSession(sessionId)
 }
 
 /**
@@ -398,15 +434,6 @@ export async function runPiGoal(
     emitEvent: (event) => {
       emit({ ...(event as object), sessionId, runId, ts: Date.now() } as AgentEvent)
     },
-    // In-process HITL: reuse the same raise path the ask_user_question tool uses.
-    // raisePromptIntent emits the ask_user event through the run context's own
-    // emitter (in-process: the run's emit), so the renderer opens its dialog; we
-    // only await the shared pending registry (answerAskUser / context teardown).
-    askRaise: async (payload) => {
-      const { raiseAskUser } = await import('./askUserUi')
-      const { answer } = await raiseAskUser(payload, sessionId)
-      return answer
-    },
     createChildSession: packCreateChildSession,
   })
   const factories: any[] = [
@@ -439,10 +466,41 @@ export async function runPiGoal(
   // Generic hook key: no capability gate — a pack that ships no agentHooks
   // contributes nothing (resolvePiFactories returns []), zero cost.
   factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
-  // Agent-seat packs (todo / ask / subagent) no longer register through PORT B.
-  // Their tools are declared in tools.json (seat:'agent') + registered by
-  // backend.js; the host wires their agent hooks (before_agent_start
-  // systemPrompt chain, agent_settled fan-out) here.
+  // Host-owned parent-only tools (issue #117): ask_question, todo helper and the
+  // subagent spawn/result/steer surface. Child sessions never receive these.
+  directSubagentDataRoot = dataRoot
+  directSubagentRegistry.deps = {
+    getConfig: (_sessionId, botId) => readSubagentConfig(dataRoot, botId),
+    requireActiveRun: true,
+  }
+  factories.push(
+    createHostAskExtension({
+      sessionId,
+      askQuestion: async (payload) => {
+        const { raiseAskUser } = await import('./askUserUi')
+        const { answer } = await raiseAskUser(payload, sessionId)
+        return answer
+      },
+    }),
+  )
+  const hostTodoExtension = createHostTodoExtension({
+    sessionId,
+    dataRoot,
+    emitAgentEvent: (event) =>
+      emit({ ...(event as object), sessionId, runId, ts: Date.now() } as AgentEvent),
+  })
+  if (hostTodoExtension) factories.push(hostTodoExtension)
+  factories.push(
+    createHostSubagentExtension({
+      registry: directSubagentRegistry,
+      dataRoot,
+      botId: opts.botId,
+      sessionCwd,
+      emitEvent: (event) =>
+        emit({ ...(event as object), sessionId, runId, ts: Date.now() } as AgentEvent),
+      createChildSession: packCreateChildSession,
+    }),
+  )
   //
   // Resident sessions reuse the FIRST run's extension factories, so the runId is
   // resolved at hook time (via the per-run agentToolRunContext keyed by the
@@ -1021,16 +1079,23 @@ export async function runPiGoal(
     })
   }
 
-  // Agent-first: pi coding tools + bridged (incl. agent-seat) tools + memory/harness.
-  // Agent-seat tools (todo / ask / subagent) are already part of
-  // listBridgedToolNames() (they are native plugin instance tools).
-  const silentAgentToolNames = new Set(listAgentSeatSilentApiNames(dataRoot))
+  // Agent-first: pi coding tools + bridged tools + host parent-only tools
+  // (ask/todo/subagent) + memory/harness.
+  const silentAgentToolNames = new Set([
+    ...listAgentSeatSilentApiNames(dataRoot),
+    ASK_QUESTION_TOOL_NAME,
+    TODO_TOOL_NAME,
+    ...SUBAGENT_TOOL_NAMES,
+  ])
   session.setActiveToolsByName([
     'read',
     'bash',
     'edit',
     'write',
     ...listBridgedToolNames(),
+    ASK_QUESTION_TOOL_NAME,
+    TODO_TOOL_NAME,
+    ...SUBAGENT_TOOL_NAMES,
     ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])

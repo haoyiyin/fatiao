@@ -95,13 +95,13 @@ const apiReturning = (values) => {
   const calls = []
   return {
     calls,
-    askRaise: async (payload) => {
+    askQuestion: async (payload) => {
       calls.push(payload)
       return values.shift()
     },
   }
 }
-const run = (ctx, params) => executeAskQuestion(params, { sessionId: 's', askRaise: ctx.askRaise })
+const run = (ctx, params) => executeAskQuestion(params, { sessionId: 's', askQuestion: ctx.askQuestion })
 
 const optionCase = apiReturning(['1. A — first'])
 const r1 = await run(optionCase, q())
@@ -164,7 +164,7 @@ const rc = await run(midCancel, multiQuestion)
 check('cancellation mid-questionnaire marks whole result cancelled', /DECLINE/.test(rc) && !/Q1/.test(rc))
 
 const badCase = apiReturning([])
-const r5 = await executeAskQuestion({ questions: [] }, { sessionId: 's', askRaise: badCase.askRaise })
+const r5 = await executeAskQuestion({ questions: [] }, { sessionId: 's', askQuestion: badCase.askQuestion })
 check('invalid params never call the host', badCase.calls.length === 0 && /invalid questionnaire \(no_questions\)/.test(r5))
 
 check('formatForModel reports errors', formatForModel({ answers: [], cancelled: true, error: 'x' }) === 'Error: x')
@@ -174,14 +174,14 @@ check('tool def exposes canonical metadata', (() => {
 })())
 {
   const registered = []
-  createHostAskExtension({ askRaise: async () => 'A' })({ registerTool: (t) => registered.push(t) })
+  createHostAskExtension({ askQuestion: async () => 'A' })({ registerTool: (t) => registered.push(t) })
   check('extension registers ask_question tool', registered.length === 1 && registered[0].name === 'ask_question')
 }
 
 // ── host failure wording (ported issue #7 N4 assertions) ──
 const unattendedFailure = formatAskFailure(
   new Error(
-    'askRaise failed: unattended run (approvals=skip): no human can answer this question. ' +
+    'ask failed: unattended run (approvals=skip): no human can answer this question. ' +
       'Decide yourself, state the assumption you made, or stop and report what you need from the user.',
   ),
 )
@@ -191,13 +191,13 @@ check('ask failure: unattended not mislabelled as no-session', !unattendedFailur
 check('ask failure: prefixed as Error', unattendedFailure.startsWith('Error: '))
 check(
   'ask failure: missing run context reads as NO_SESSION',
-  formatAskFailure(new Error('askRaise failed: no active ask-user run context for this session')).includes(
+  formatAskFailure(new Error('ask failed: no active ask-user run context for this session')).includes(
     'requires an active session context',
   ),
 )
 check(
   'ask failure: missing session context reads as NO_SESSION',
-  formatAskFailure(new Error('askRaise failed: no active ask-user session context')).includes(
+  formatAskFailure(new Error('ask failed: no active ask-user session context')).includes(
     'requires an active session context',
   ),
 )

@@ -101,6 +101,6 @@ those belong to their packs.
 
 1. Run `plugin.list`, look at `seats` (name + where + aliases) and `unopened`.
 2. Match the user's words against `where`/`aliases`; pick the closest **open** seat.
-3. No match → ask once (`plugin_ask_question`) with 2–3 nearest `where` labels plus "no UI for now".
+3. No match → ask once (`ask_question`) with 2–3 nearest `where` labels plus "no UI for now".
    Never invent a seat name, never claim a location the host does not have, never draw a fake floating
    panel (`position: fixed`).

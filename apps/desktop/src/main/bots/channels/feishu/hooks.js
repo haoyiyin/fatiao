@@ -48,7 +48,7 @@ const LONG_TOOL_RES = [
   /^web\./,
   /^browser\./,
   /^file\./,
-  /^plugin\.subagent\./,
+  /^(?:plugin\.)?subagent[._]/,
 ]
 
 const DENY_HINTS = ['阻止', '拒绝', 'denied', 'blocked', 'not allowed', 'E_ACCESS']

@@ -46,7 +46,8 @@ import {
 import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
-import { runWithAskUserContext } from '../askUserUi'
+import { raiseAskUser, runWithAskUserContext } from '../askUserUi'
+import { readSubagentConfig } from '../subagent/presets'
 
 /**
  * PORT B: writes a generic frame back to the worker (no backpressure retry —
@@ -920,12 +921,9 @@ function makeEntry(
       // / unknown name or a throwing service becomes { ok:false, error } — it
       // must never crash the run (fail-closed, never throw).
       //
-      // FIX 3: `askRaise` resolves its session from the ask-user run context
-      // (AsyncLocalStorage, single-context fallback). A worker frame carries no
-      // session identity of its own, so bind the frame's host run — the pool
-      // entry owns sessionId/runId and a pack can never supply it. Without this
-      // wrap two live runs leave contexts.size > 1 and the fallback returns
-      // undefined → askRaise rejects "no active ask-user session context".
+      // FIX 3: host services that resolve a session from the ask-user run
+      // context need the frame bound to this pool entry's session (a worker
+      // frame carries no session identity of its own).
       void (async () => {
         try {
           const value = await runWithAskUserContext(c.sessionId, () =>
@@ -945,6 +943,32 @@ function makeEntry(
             type: 'host_call_result',
             requestId: msg.requestId,
             slug: msg.slug,
+            ok: false,
+            error,
+          })
+        }
+      })()
+      return
+    }
+
+    if (msg.type === 'ask_user_raise') {
+      // #117: native ask_question in the worker asks the human through the
+      // host's shared askUserUi registry; reply with the internal HITL frame.
+      void (async () => {
+        try {
+          const { answer } = await raiseAskUser(msg.payload, c.sessionId)
+          writeWorkerFrame(entry, {
+            type: 'ask_user_raise_result',
+            requestId: msg.requestId,
+            ok: true,
+            answer,
+          })
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err)
+          appendDiag(c.dr, { phase: 'sandbox.ask_user_raise_failed', sessionId: c.sessionId, error })
+          writeWorkerFrame(entry, {
+            type: 'ask_user_raise_result',
+            requestId: msg.requestId,
             ok: false,
             error,
           })
@@ -1100,7 +1124,8 @@ function makeEntry(
       (msg as { type: string }).type !== 'queueUpdate' &&
       (msg as { type: string }).type !== 'userMessage' &&
       (msg as { type: string }).type !== 'subagents_cancelled' &&
-      (msg as { type: string }).type !== 'host_call'
+      (msg as { type: string }).type !== 'host_call' &&
+      (msg as { type: string }).type !== 'ask_user_raise'
     ) {
       const unknownType = (msg as { type: string }).type
       appendDiag(c.dr, { phase: 'sandbox.unknownFrame', type: unknownType })
@@ -1279,6 +1304,9 @@ function runOnEntry(
       ...(skillPaths !== undefined ? { skillPaths } : {}),
       // #286 — owner bot this run belongs to (drives memory/skills/model resolution).
       ...(opts.botId ? { botId: opts.botId } : {}),
+      // #117 — per-bot subagent config (presets + concurrency cap) for the
+      // worker's host-owned subagent tools.
+      subagentConfig: readSubagentConfig(dr, opts.botId ?? DEFAULT_BOT_ID),
       // #183: only a hidden run adds the field — every other payload stays
       // byte-identical to the pre-#183 frame.
       ...(opts.hiddenUserTurn === true ? { hiddenUserTurn: true } : {}),

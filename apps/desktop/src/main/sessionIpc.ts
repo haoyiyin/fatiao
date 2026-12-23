@@ -207,8 +207,15 @@ export function mapAgentMessages(
             toolCallId: tcId,
             toolRunning: true,
           }
-          // plugin.ask.question (legacy ask_user_question): surface question for UI
-          if (toolName === 'plugin.ask.question' || toolName === 'ask.user.question' || toolName === 'ask_user_question') {
+          // ask_question (host) + legacy pack ask names: surface question for UI
+          if (
+            rawName === 'ask_question' ||
+            rawName === 'plugin_ask_question' ||
+            toolName === 'ask.question' ||
+            toolName === 'plugin.ask.question' ||
+            toolName === 'ask.user.question' ||
+            toolName === 'ask_user_question'
+          ) {
             const args = toolArgs as Record<string, unknown> | null
             const direct = args?.question
             const questions = args?.questions

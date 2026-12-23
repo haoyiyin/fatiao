@@ -4,7 +4,7 @@
  *
  *   node --import tsx apps/desktop/src/main/agent/askUnattended.selfcheck.mjs
  *
- * N4: "`plugin_ask_question` 抛出选项卡后，无人值守回合就停在那里" — the transcript
+ * N4: "`ask_question` 抛出选项卡后，无人值守回合就停在那里" — the transcript
  * stopped growing and the run sat there until a human clicked, which parks every
  * scheduled automation job. The contract: a genuinely unattended run fails closed
  * *immediately* with an instruction the model can act on.
@@ -101,7 +101,7 @@ const unknown = ask.raisePromptIntent(SID, { kind: 'confirm', title: '继续？'
 ok('an unmarked run fails closed as unattended (fail-closed default)', unknown.ok === false, JSON.stringify(unknown))
 ask.endAskUserRunContext(SID)
 
-// ── 4. the pack entry point rejects for an unattended run ─────────────────────
+// ── 4. the internal raiseAskUser entry point rejects for an unattended run ─────────────────────
 ask.beginAskUserRunContext(SID, 'run-pack-skip', () => {})
 approval.rememberRunContext(SID, 'run-pack-skip', { approvals: 'skip' })
 let rejected = false
@@ -110,7 +110,7 @@ try {
 } catch (err) {
   rejected = /unattended run/.test(String(err))
 }
-ok('raiseAskUser (pack port) rejects for an unattended run', rejected)
+ok('raiseAskUser rejects for an unattended run', rejected)
 ask.endAskUserRunContext(SID)
 
 // ── 5. tearing the run down still cancels anything pending ───────────────────

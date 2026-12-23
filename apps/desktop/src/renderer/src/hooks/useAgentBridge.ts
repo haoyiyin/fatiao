@@ -105,7 +105,7 @@ type AskUserPrompt = {
   requestId: string
   sessionId: string
   runId: string
-  askKind: 'select' | 'input' | 'confirm'
+  askKind: 'select' | 'multi_select' | 'input' | 'confirm'
   title: string
   options?: string[]
   placeholder?: string
@@ -3804,7 +3804,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   }, [dispatch])
 
   const onAskUserAnswer = useCallback(
-    (requestId: string, value: string | boolean | null) => {
+    (requestId: string, value: string | string[] | boolean | null) => {
       // Clear from map by matching requestId
       for (const [sid, p] of askUserBySessionRef.current) {
         if (p.requestId === requestId) {
