@@ -238,6 +238,8 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     }
     const autoPauseReason = readText(rec.autoPauseReason)
     if (autoPauseReason) provider.autoPauseReason = autoPauseReason
+    const autoResumeAt = readText(rec.autoResumeAt)
+    if (autoResumeAt) provider.autoResumeAt = autoResumeAt
     const downgrade = normalizeChatgptDowngrade(rec.downgrade)
     if (downgrade) provider.downgrade = downgrade
     providers.push(provider)

@@ -7975,6 +7975,30 @@ html[data-platform="darwin"] .ft-bot-rail {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.ft-sharing-autopause-notice {
+  flex: 1 0 100%;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-inline-start-width: 3px;
+  border-inline-start-style: solid;
+  border-inline-start-color: var(--ft-warn);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-warn-bg);
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ft-sharing-autopause-notice--warn {
+  border-inline-start-color: var(--ft-warn);
+  background: var(--ft-warn-bg);
+  color: var(--ft-text);
+}
+.ft-sharing-autopause-notice--danger {
+  border-inline-start-color: var(--ft-danger);
+  background: var(--ft-danger-bg);
+  color: var(--ft-text);
+}
 .ft-chatgpt-recheck-error {
   flex: 1 0 100%;
   color: var(--ft-danger);

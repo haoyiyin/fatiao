@@ -267,7 +267,12 @@ const {
   isSharingEligibleProvider,
   SHARING_ELIGIBLE_PROVIDER_IDS,
 } = await import('./quotaRingModel.ts')
-const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
+const {
+  isBuiltinOAuthProviderId,
+  formatSharingAutoPauseNotice,
+  formatSharingActionError,
+  formatSharingAutoResumeTime,
+} = await import('./OAuthProvidersSection.tsx')
 
 const Runtime = globalThis.__ftReactRuntime
 const setLocale = globalThis.__ftSetLocale
@@ -788,6 +793,22 @@ for (const code of localeCodes) {
     check(`all oauth.* keys in locale-${code}/hostLocales.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
   } catch (e) {
     check(`locale-${code}/hostLocales.json readable`, false, e.message)
+  }
+}
+
+console.log('\n[9b-insufficient-balance] Balance copy refers to the provider account, never FatiaoAI')
+const balanceKeys = ['oauth.sharing.autoPause.insufficientBalance', 'oauth.sharing.error.insufficientBalance']
+for (const loc of ['zh', 'en']) {
+  for (const key of balanceKeys) {
+    const text = t(loc, key)
+    check(`${loc} ${key} does not mention FatiaoAI`, !!text && !/fatiaoai/i.test(text), text)
+  }
+}
+for (const code of localeCodes) {
+  const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
+  for (const key of balanceKeys) {
+    const text = hostLocales[code]?.[key]
+    check(`locale-${code} ${key} does not mention FatiaoAI`, !!text && !/fatiaoai/i.test(text), text)
   }
 }
 
@@ -2881,6 +2902,258 @@ console.log('\n[F13] Model sharing help popover + guide link')
   delete window.api.modelAuthSharingSetEnabled
   providersList = []
   quotasMap = {}
+}
+
+console.log('\n[F14] Issue #104 — ineligible FatiaoAI bonus copy stays hidden')
+{
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+  quotasMap = {
+    [FATIAOAI_OAUTH_PROVIDER_ID]: {
+      providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+      status: 'ok',
+      source: 'active',
+      quotaSupport: 'active',
+      windows: [
+        FATIAO_BALANCE_WINDOW(2, '$2.00'),
+        FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true }),
+      ],
+    },
+  }
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  const ineligibleCopy = t('en', 'oauth.fatiao.bonus.ineligible')
+  check('ineligible bonus renders zero [data-ft-oauth-fatiao-bonus-status] nodes in the trigger',
+    byProp(tree, 'data-ft-oauth-fatiao-bonus-status', 'ineligible').length === 0 &&
+      elements(tree).every((n) => n.props?.['data-ft-oauth-fatiao-bonus-status'] === undefined),
+    JSON.stringify(elements(tree).filter((n) => n.props?.['data-ft-oauth-fatiao-bonus-status'] !== undefined).map((n) => n.props['data-ft-oauth-fatiao-bonus-status'])))
+  check('ineligible bonus renders zero occurrences of the ineligible copy in the row',
+    !texts(tree).join(' ').includes(ineligibleCopy),
+    JSON.stringify(texts(tree).filter((x) => x.includes(ineligibleCopy))))
+  byType(tree, 'popover').find((n) => walk(n).some((k) => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))?.props.onOpenChange(true)
+  tree = render()
+  check('ineligible bonus renders zero [data-ft-oauth-fatiao-bonus-status] nodes in the opened balance menu',
+    byProp(tree, 'data-ft-oauth-fatiao-bonus-status', 'ineligible').length === 0 &&
+      elements(tree).every((n) => n.props?.['data-ft-oauth-fatiao-bonus-status'] === undefined) &&
+      !texts(tree).join(' ').includes(ineligibleCopy),
+    JSON.stringify({ count: byProp(tree, 'data-ft-oauth-fatiao-bonus-status', 'ineligible').length, hasCopy: texts(tree).join(' ').includes(ineligibleCopy) }))
+
+  const eligibleCases = [
+    ['claimable', { bonusStatus: 'claimable', availableUsd: 0, totalUsd: 5, steamLinked: true }],
+    ['stage1_granted', { bonusStatus: 'stage1_granted', availableUsd: 1, pendingUsd: 4, totalUsd: 5, steamLinked: true, ownershipDaysRequired: 14, ownershipDaysElapsed: 2 }],
+    ['unlocked', { bonusStatus: 'unlocked', grantedUsd: 5, totalUsd: 5, steamLinked: true }],
+    ['frozen', { bonusStatus: 'frozen', frozenUsd: 0.6, totalUsd: 5, steamLinked: true }],
+  ]
+  for (const [status, note] of eligibleCases) {
+    quotasMap = {
+      [FATIAOAI_OAUTH_PROVIDER_ID]: {
+        providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+        status: 'ok',
+        source: 'active',
+        quotaSupport: 'active',
+        windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW(note)],
+      },
+    }
+    Runtime.reset()
+    tree = await mount()
+    const els = byProp(tree, 'data-ft-oauth-fatiao-bonus-status', status)
+    check(`bonusStatus ${status} still renders [data-ft-oauth-fatiao-bonus-status="${status}"]`,
+      els.length === 1 && texts(walk(els[0])).join('').trim().length > 0,
+      JSON.stringify({ count: els.length, text: els[0] ? texts(walk(els[0])).join('') : null }))
+  }
+  providersList = []
+  quotasMap = {}
+}
+
+console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejection errors')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingSetEnabled = async (enabled) => {
+    calls.push({ method: 'modelAuthSharingSetEnabled', enabled })
+    return sharingSetEnabledHandler(enabled)
+  }
+  window.api.modelAuthSharingSetProviderPaused = async (providerId, paused) => {
+    calls.push({ method: 'modelAuthSharingSetProviderPaused', providerId, paused })
+    return sharingSetProviderPausedHandler(providerId, paused)
+  }
+  const mountWithSnapshot = async (snapshot, loc = 'en') => {
+    sharingSnapshot = snapshot
+    setLocale(loc)
+    Runtime.reset()
+    let tr = await mount()
+    for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+    await tick()
+    tr = render()
+    return tr
+  }
+  const rowTreeOf = (tr, providerId) => {
+    const row = elements(tr).find((n) => n.props?.['data-ft-oauth-row'] === providerId)
+    return row ? walk(row) : []
+  }
+  const now = new Date()
+  const sameDayResume = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 34, 0).toISOString()
+  const nextDayResume = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 34, 0).toISOString()
+
+  check('formatSharingAutoPauseNotice maps unknown reasons and downgrade to null',
+    formatSharingAutoPauseNotice('en', undefined) === null &&
+      formatSharingAutoPauseNotice('en', 'downgrade') === null &&
+      formatSharingAutoPauseNotice('en', 'some_unknown_reason') === null)
+  check('formatSharingAutoResumeTime formats same-day times and next-day dates',
+    (() => {
+      const sameDay = formatSharingAutoResumeTime('en', sameDayResume)
+      const nextDay = formatSharingAutoResumeTime('en', nextDayResume)
+      const invalid = formatSharingAutoResumeTime('en', 'not-a-date')
+      const sameTime = t('en', 'oauth.sharing.autoPause.quotaExhaustedResume', { time: sameDay })
+      const nextTime = t('en', 'oauth.sharing.autoPause.quotaExhaustedResume', { time: nextDay })
+      return !!sameDay && sameDay.includes('12:34') &&
+        !!nextDay && nextDay.includes('12:34') && nextDay !== sameDay &&
+        invalid === null &&
+        sameTime.includes(sameDay) && nextTime.includes(nextDay)
+    })(),
+    JSON.stringify({ same: formatSharingAutoResumeTime('en', sameDayResume), next: formatSharingAutoResumeTime('en', nextDayResume) }))
+
+  providersList = [
+    { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, status: 'connected' },
+    { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+    { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(5, '$5.00')] } }
+  const providerSnapshot = (providerId, extra) => defaultSharingSnapshot({
+    providers: [
+      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m'] },
+      { providerId, displayName: providerId, signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['m'], ...extra },
+    ],
+  })
+
+  const cases = [
+    ['quota_exhausted', { autoPauseReason: 'quota_exhausted', autoResumeAt: sameDayResume }, 'oauth.sharing.autoPause.quotaExhaustedResume', 'warn'],
+    ['quota_exhausted', { autoPauseReason: 'quota_exhausted' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn'],
+    ['quota_threshold', { autoPauseReason: 'quota_threshold' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn'],
+    ['insufficient_balance', { autoPauseReason: 'insufficient_balance' }, 'oauth.sharing.autoPause.insufficientBalance', 'danger'],
+    ['plan_expired', { autoPauseReason: 'plan_expired' }, 'oauth.sharing.autoPause.planExpired', 'danger'],
+    ['account_banned', { autoPauseReason: 'account_banned' }, 'oauth.sharing.autoPause.accountBanned', 'danger'],
+    ['quota_unavailable', { autoPauseReason: 'quota_unavailable' }, 'oauth.sharing.autoPause.quotaUnavailable', 'warn'],
+    ['rate_limited', { autoPauseReason: 'rate_limited' }, 'oauth.sharing.autoPause.rateLimited', 'warn'],
+    ['upstream_403_breaker', { autoPauseReason: 'upstream_403_breaker' }, 'oauth.sharing.autoPause.upstreamRejected', 'warn'],
+  ]
+  for (const [label, extra, key, tone] of cases) {
+    tree = await mountWithSnapshot(providerSnapshot('deepseek-oauth', extra))
+    const rowTree = rowTreeOf(tree, 'deepseek-oauth')
+    const notice = byProp(rowTree, 'data-ft-sharing-auto-pause-reason', extra.autoPauseReason)[0]
+    const expectedTime = extra.autoResumeAt ? formatSharingAutoResumeTime('en', extra.autoResumeAt) : null
+    const expectedText = expectedTime
+      ? t('en', key, { time: expectedTime })
+      : t('en', key)
+    const toggle = byProp(rowTree, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]
+    check(`autoPause ${label}${extra.autoResumeAt ? ' (with autoResumeAt)' : ''} renders localized notice`,
+      !!notice &&
+        notice.props?.className === `ft-sharing-autopause-notice ft-sharing-autopause-notice--${tone}` &&
+        notice.props?.['data-ft-sharing-auto-resume-at'] === (extra.autoResumeAt || undefined) &&
+        texts(walk(notice)).join('') === expectedText &&
+        (!extra.autoResumeAt || expectedText.includes('12:34')) &&
+        !!toggle && toggle.props?.disabled !== true,
+      JSON.stringify({ noticeClass: notice?.props?.className, noticeText: notice ? texts(walk(notice)).join('') : null, expectedText, resumeAt: notice?.props?.['data-ft-sharing-auto-resume-at'], toggleDisabled: toggle?.props?.disabled }))
+  }
+
+  // downgrade is already rendered by the dedicated notice block, so no auto-pause strip.
+  tree = await mountWithSnapshot(defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'],
+      autoPauseReason: 'downgrade',
+      downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', actualModel: 'gpt-5.6-luna', reason: 'engine_id_mismatch' },
+    }],
+  }))
+  check('downgrade autoPauseReason renders the downgrade notice and no auto-pause strip',
+    byProp(rowTreeOf(tree, 'chatgpt-api'), 'data-ft-sharing-auto-pause-reason', 'downgrade').length === 0 &&
+      byProp(rowTreeOf(tree, 'chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length === 1)
+
+  // Localized pre-enable rejection errors on both host channels.
+  const errorCases = [
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_QUOTA_EXHAUSTED', 'oauth.sharing.error.quotaExhausted', {}],
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_INSUFFICIENT_BALANCE', 'oauth.sharing.error.insufficientBalance', {}],
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_PLAN_EXPIRED', 'oauth.sharing.error.planExpired', {}],
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_ACCOUNT_BANNED', 'oauth.sharing.error.accountBanned', {}],
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_QUOTA_UNAVAILABLE', 'oauth.sharing.error.quotaUnavailable', {}],
+    ['modelAuthSharingSetProviderPaused', 'E_SHARING_NO_ELIGIBLE_QUOTA', 'oauth.sharing.error.noEligibleQuota', {}],
+    ['modelAuthSharingSetEnabled', 'E_SHARING_QUOTA_EXHAUSTED', 'oauth.sharing.error.quotaExhaustedResume', { resetsAt: sameDayResume }],
+    ['modelAuthSharingSetEnabled', 'E_SHARING_NO_ELIGIBLE_QUOTA', 'oauth.sharing.error.noEligibleQuota', {}],
+  ]
+  sharingSnapshot = providerSnapshot('deepseek-oauth', { autoPauseReason: 'quota_exhausted', autoResumeAt: sameDayResume })
+  tree = await mountWithSnapshot(sharingSnapshot)
+  check('formatSharingActionError fallback keeps raw message or generic copy',
+    formatSharingActionError('en', 'raw failure') === 'raw failure' &&
+      formatSharingActionError('en', '') === t('en', 'oauth.sharing.errorGeneric'))
+  for (const [channel, code, key, extra] of errorCases) {
+    const message = extra.resetsAt ? `${code} resetsAt=${extra.resetsAt}` : `${code}: rejected`
+    if (channel === 'modelAuthSharingSetProviderPaused') {
+      sharingSetProviderPausedHandler = async () => ({ ok: false, message })
+    } else {
+      sharingSetEnabledHandler = async () => ({ ok: false, message })
+    }
+    const button = channel === 'modelAuthSharingSetProviderPaused'
+      ? byProp(tree, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]
+      : byProp(tree, 'data-ft-sharing-master-toggle', '1')[0]
+    calls.length = 0
+    await button?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    await tick()
+    tree = render()
+    const errEl = byProp(tree, 'data-ft-sharing-error', '1')[0]
+    const expectedTime = extra.resetsAt ? formatSharingAutoResumeTime('en', extra.resetsAt) : null
+    const expectedText = expectedTime ? t('en', key, { time: expectedTime }) : t('en', key)
+    check(`${channel} ${code} rejection renders localized inline error (${key})`,
+      !!errEl && texts(walk(errEl)).join('') === expectedText &&
+        calls.some((c) => c.method === channel),
+      JSON.stringify({ err: errEl ? texts(walk(errEl)).join('') : null, expectedText, calls: calls.filter((c) => c.method === channel) }))
+  }
+
+  // The failure response may carry a refreshed snapshot with a new autoPauseReason; apply it immediately.
+  const failedSnapshot = providerSnapshot('deepseek-oauth', { autoPauseReason: 'account_banned' })
+  sharingSetProviderPausedHandler = async () => ({ ok: false, message: 'E_SHARING_ACCOUNT_BANNED', value: { status: failedSnapshot } })
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m'] },
+    ],
+  })
+  tree = await mountWithSnapshot(sharingSnapshot)
+  const toggleBeforeReject = byProp(tree, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]
+  await toggleBeforeReject?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  check('rejected toggle applies a returned snapshot so the updated autoPauseReason shows immediately',
+    byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-auto-pause-reason', 'account_banned').length === 1 &&
+      !!byProp(tree, 'data-ft-sharing-error', '1')[0],
+    JSON.stringify({ notices: byProp(tree, 'data-ft-sharing-auto-pause-reason', 'account_banned').length }))
+
+  // CSS audit for the new notice classes.
+  const noticeCssStart = appCssSrc.indexOf('.ft-sharing-autopause-notice')
+  const noticeCssEnd = appCssSrc.indexOf('.ft-giftcard-modal', noticeCssStart)
+  const noticeCssBlock = noticeCssStart >= 0 && noticeCssEnd > noticeCssStart ? appCssSrc.slice(noticeCssStart, noticeCssEnd) : ''
+  check('App.css .ft-sharing-autopause-notice uses tokens only (no box-shadow/hex/rgb/raw border/raw radius)',
+    noticeCssBlock.length > 0 &&
+      !/box-shadow\s*:/.test(noticeCssBlock) &&
+      !/#[0-9a-fA-F]{3,8}\b/.test(noticeCssBlock) &&
+      !/rgba?\(/.test(noticeCssBlock) &&
+      !/1px\s+solid\s+var\(--ft-border\)/.test(noticeCssBlock) &&
+      !/border-radius\s*:\s*[^;]*\d+px/.test(noticeCssBlock) &&
+      noticeCssBlock.includes('border-inline-start-color: var(--ft-warn)') &&
+      noticeCssBlock.includes('border-inline-start-color: var(--ft-danger)') &&
+      noticeCssBlock.includes('var(--ft-radius-sm)') &&
+      noticeCssBlock.includes('var(--ft-border)'),
+    noticeCssBlock.slice(0, 240))
+
+  delete window.api.modelAuthSharingGetStatus
+  delete window.api.modelAuthSharingSetEnabled
+  delete window.api.modelAuthSharingSetProviderPaused
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
 }
 
 console.log('\n=== SUMMARY ===')

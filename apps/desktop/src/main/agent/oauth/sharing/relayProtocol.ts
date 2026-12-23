@@ -205,7 +205,7 @@ const normalizeUsageFromResponses = normalizeUsageFromOpenAI
 
 export function mapHttpStatusToCode(status: number): RelayErrorCode {
   if (status === 429) return 'busy'
-  if (status === 401 || status === 403 || status === 404) return 'provider_unavailable'
+  if (status === 401 || status === 402 || status === 403 || status === 404) return 'provider_unavailable'
   if (status === 408) return 'upstream_timeout'
   if (status === 400 || status === 422) return 'invalid_request'
   if (status >= 500) return 'upstream_error'
@@ -213,7 +213,7 @@ export function mapHttpStatusToCode(status: number): RelayErrorCode {
   return 'upstream_error'
 }
 
-const PROVIDER_SIDE_400_RE = /model_not_supported|unsupported_model|model_not_found|unknown\s+copilot-integration-id|insufficient_quota|quota\s+exceeded|not\s+enabled\s+for\s+your/i
+const PROVIDER_SIDE_400_RE = /model_not_supported|unsupported_model|model_not_found|unknown\s+copilot-integration-id|insufficient_quota|quota\s+exceeded|not\s+enabled\s+for\s+your|insufficient_balance|account_suspended|account_deactivated|account_banned|subscription_expired|plan_expired/i
 const TRANSIENT_BODY_READ_400_RE =
   /could\s+not\s+read\s+(?:the\s+)?request\s+body|failed\s+to\s+read\s+(?:the\s+)?request\s+body|error\s+reading\s+(?:the\s+)?request\s+body|request\s+body\s+(?:read\s+)?timed?\s*out/i
 
@@ -646,6 +646,12 @@ export type RelayDispatchOptions = {
   providerId?: string
   /** Observe every raw upstream response (including 429/403) before dispatch consumes it. */
   onUpstreamResponse?: (info: { providerId: string; status: number; headers: Headers; response: Response }) => Promise<void> | void
+  /**
+   * Called ONLY for the final rejected upstream response (after any single 401/403
+   * credential refresh) with a bounded body snippet. A transient 401 that succeeds
+   * after refresh never invokes this.
+   */
+  onUpstreamRejection?: (info: { status: number; bodyText: string; res: Response; refreshedFailed?: boolean }) => Promise<void> | void
   onChunk?: (frameText: string) => void
   maxBytes?: number
   timeoutMs?: number
@@ -785,16 +791,42 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       })
     }
     await notifyUpstream(res)
+    const notifyRejection = async (
+      status: number,
+      bodyText: string,
+      response: Response,
+      refreshedFailed?: boolean,
+    ): Promise<void> => {
+      if (!opts.onUpstreamRejection) return
+      try {
+        await opts.onUpstreamRejection({
+          status,
+          bodyText,
+          res: response,
+          ...(refreshedFailed ? { refreshedFailed: true } : {}),
+        })
+      } catch { /* observer must not break dispatch */ }
+    }
+    // Capture the bounded rejection body before attempting a one-shot refresh so
+    // a failed/missing refresh can still report the original 401/403 body.
+    let preReadBodyText: string | undefined
+    let preReadRes: Response | undefined
     if ((res.status === 401 || res.status === 403) && opts.refreshCredentialOnce) {
-      await res.body?.cancel().catch(() => {})
+      preReadBodyText = await readPrefixBounded(res, 2048)
+      preReadRes = res
       try {
         const fresh = await opts.refreshCredentialOnce(credential)
         if (fresh !== undefined && fresh !== null) {
           credential = fresh
           res = await opts.callAdapter({ path: upstreamPath(opts.nativeApi), body: bodyBytes, signal, credential })
           await notifyUpstream(res)
+          // The retry response is now authoritative; never report the transient
+          // first 401/403 if the retried request succeeded.
+          preReadBodyText = undefined
+          preReadRes = undefined
         }
       } catch {
+        await notifyRejection(res.status, preReadBodyText ?? '', res, true)
         throw new RelayDispatchError('provider_unavailable', 'provider_unavailable: credential refresh failed', {
           upstreamStatus: res.status,
           errorClass: 'oauth_refresh_failed',
@@ -802,8 +834,23 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         })
       }
     }
+    if (res.status === 402) {
+      const errText = preReadBodyText !== undefined && preReadRes === res
+        ? preReadBodyText
+        : await readPrefixBounded(res, 2048)
+      const detail = sanitizeRelayError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
+      await notifyRejection(402, errText, res)
+      throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable: insufficient balance', {
+        upstreamStatus: 402,
+        errorClass: 'insufficient_balance',
+        retryable: false,
+      })
+    }
     if (res.status === 429) {
-      await res.body?.cancel().catch(() => {})
+      const errText = preReadBodyText !== undefined && preReadRes === res
+        ? preReadBodyText
+        : await readPrefixBounded(res, 2048)
+      await notifyRejection(429, errText, res)
       throw new RelayDispatchError('busy', 'busy: upstream 429', {
         upstreamStatus: 429,
         errorClass: 'upstream_rate_limited',
@@ -814,6 +861,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       const errText = await readPrefixBounded(res, 2048)
       const detail = sanitizeRelayError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
       if (PROVIDER_SIDE_400_RE.test(errText)) {
+        await notifyRejection(400, errText, res)
         throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable', {
           upstreamStatus: 400,
           errorClass: 'provider_400',
@@ -834,7 +882,10 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       })
     }
     if (res.status === 401 || res.status === 403) {
-      await res.body?.cancel().catch(() => {})
+      const errText = preReadBodyText !== undefined && preReadRes === res
+        ? preReadBodyText
+        : await readPrefixBounded(res, 2048)
+      await notifyRejection(res.status, errText, res)
       throw new RelayDispatchError('provider_unavailable', `provider_unavailable: upstream ${res.status}`, {
         upstreamStatus: res.status,
         errorClass: res.status === 401 ? 'oauth_unauthorized' : 'oauth_forbidden',
