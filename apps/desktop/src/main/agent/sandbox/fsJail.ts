@@ -231,9 +231,23 @@ function isSameOrDescendant(canonical: string, root: string): boolean {
 function buildProtectedWritePolicy(dataRootCanonical: string): (canonical: string) => boolean {
   const protectedFiles = PROTECTED_RELATIVE_FILES.map((rel) => path.join(dataRootCanonical, rel))
   const pluginsRoot = path.join(dataRootCanonical, 'agent', 'plugins')
+  const botsRoot = path.join(dataRootCanonical, 'bots')
   return (canonical: string): boolean => {
     for (const f of protectedFiles) {
       if (isSameOrSiblingFile(canonical, f)) return true
+    }
+    if (isSameOrDescendant(canonical, botsRoot)) {
+      const prefix = foldForCompare(botsRoot) + path.sep
+      const folded = foldForCompare(canonical)
+      if (folded.startsWith(prefix)) {
+        const parts = folded.slice(prefix.length).split(path.sep)
+        if (
+          parts.length === 2 &&
+          isSameOrSiblingFile(canonical, path.join(botsRoot, parts[0], 'credentials.enc'))
+        ) {
+          return true
+        }
+      }
     }
     if (isSameOrDescendant(canonical, pluginsRoot)) {
       if (foldForCompare(canonical) === foldForCompare(pluginsRoot)) return true
@@ -260,6 +274,7 @@ function buildProtectedAncestorPolicy(dataRootCanonical: string): (canonical: st
     path.join(dataRootCanonical, 'agent', 'plugins'),
   ]
   const pluginsRoot = path.join(dataRootCanonical, 'agent', 'plugins')
+  const botsRoot = path.join(dataRootCanonical, 'bots')
   return (canonical: string): boolean => {
     const c = foldForCompare(canonical)
     for (const a of ancestors) {
@@ -269,6 +284,11 @@ function buildProtectedAncestorPolicy(dataRootCanonical: string): (canonical: st
     if (c.startsWith(prefix)) {
       const rest = c.slice(prefix.length)
       if (rest && !rest.includes(path.sep)) return true // <slug> itself
+    }
+    const botsPrefix = foldForCompare(botsRoot) + path.sep
+    if (c.startsWith(botsPrefix)) {
+      const rest = c.slice(botsPrefix.length)
+      if (rest && !rest.includes(path.sep)) return true // <botId> itself
     }
     return false
   }

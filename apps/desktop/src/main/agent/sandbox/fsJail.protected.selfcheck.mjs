@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { installFsJail, uninstallFsJail, isProtectedWritePath } from './fsJail.ts'
+import { installFsJail, uninstallFsJail, isProtectedWritePath, isProtectedAncestorPath } from './fsJail.ts'
 
 let passed = 0
 function ok(label, fn) {
@@ -32,6 +32,7 @@ mkdirSync(sessionCwd, { recursive: true })
 mkdirSync(join(dataRoot, 'agent', 'plugins', 'foo', 'data'), { recursive: true })
 mkdirSync(join(dataRoot, 'agent', 'skills', 'custom'), { recursive: true })
 mkdirSync(join(dataRoot, 'bots'), { recursive: true })
+mkdirSync(join(dataRoot, 'bots', 'bot-qa', 'memory'), { recursive: true })
 
 const deniedTargets = [
   ['settings.json', join(dataRoot, 'settings.json')],
@@ -40,6 +41,8 @@ const deniedTargets = [
   ['bots.json', join(dataRoot, 'bots.json')],
   ['bots/bots.json', join(dataRoot, 'bots', 'bots.json')],
   ['bots/bots.json.bak', join(dataRoot, 'bots', 'bots.json.bak')],
+  ['bots/bot-qa/credentials.enc', join(dataRoot, 'bots', 'bot-qa', 'credentials.enc')],
+  ['bots/bot-qa/credentials.enc.tmp-123', join(dataRoot, 'bots', 'bot-qa', 'credentials.enc.tmp-123')],
   ['agent/credentials.enc', join(dataRoot, 'agent', 'credentials.enc')],
   ['agent/credentials.enc.tmp', join(dataRoot, 'agent', 'credentials.enc.tmp-9')],
   ['agent/auth.json', join(dataRoot, 'agent', 'auth.json')],
@@ -54,6 +57,7 @@ const allowedTargets = [
   ['session cwd', join(sessionCwd, 'out.txt')],
   ['agent custom skill', join(dataRoot, 'agent', 'skills', 'custom', 'x.md')],
   ['plugin data state.json', join(dataRoot, 'agent', 'plugins', 'foo', 'data', 'state.json')],
+  ['bot memory MEMORY.md', join(dataRoot, 'bots', 'bot-qa', 'memory', 'MEMORY.md')],
 ]
 
 for (const [label, target] of deniedTargets) {
@@ -66,6 +70,21 @@ for (const [label, target] of allowedTargets) {
     assert.equal(isProtectedWritePath(target, dataRoot), false)
   })
 }
+ok('isProtectedWritePath denies bots/bot-qa/credentials.enc', () => {
+  assert.equal(isProtectedWritePath(join(dataRoot, 'bots', 'bot-qa', 'credentials.enc'), dataRoot), true)
+})
+ok('isProtectedWritePath denies bots/bot-qa/credentials.enc.tmp-123', () => {
+  assert.equal(isProtectedWritePath(join(dataRoot, 'bots', 'bot-qa', 'credentials.enc.tmp-123'), dataRoot), true)
+})
+ok('isProtectedWritePath allows bots/bot-qa/memory/MEMORY.md', () => {
+  assert.equal(isProtectedWritePath(join(dataRoot, 'bots', 'bot-qa', 'memory', 'MEMORY.md'), dataRoot), false)
+})
+ok('isProtectedAncestorPath denies bots/bot-qa', () => {
+  assert.equal(isProtectedAncestorPath(join(dataRoot, 'bots', 'bot-qa'), dataRoot), true)
+})
+ok('isProtectedAncestorPath allows bots/bot-qa/memory', () => {
+  assert.equal(isProtectedAncestorPath(join(dataRoot, 'bots', 'bot-qa', 'memory'), dataRoot), false)
+})
 
 ok('installFsJail with dataRoot option installs', () => {
   assert.equal(installFsJail([dataRoot, sessionCwd], { dataRoot }), true)
@@ -235,6 +254,30 @@ try {
   uninstallFsJail()
   rmSync(externalDir, { recursive: true, force: true })
   assert.equal(installFsJail([dataRoot, sessionCwd], { dataRoot }), true)
+  {
+    uninstallFsJail()
+    const vaultRoot = mkdtempSync(join(tmpdir(), 'fatiao-fsjail-vault-'))
+    const memoryDir = join(vaultRoot, 'bots', 'bot-qa', 'memory')
+    mkdirSync(memoryDir, { recursive: true })
+    try {
+      assert.equal(installFsJail([memoryDir], { dataRoot: vaultRoot }), true)
+      fs.writeFileSync(join(memoryDir, 'MEMORY.md'), 'ok')
+      assert.equal(fs.readFileSync(join(memoryDir, 'MEMORY.md'), 'utf8'), 'ok')
+      assert.equal(throwsDenied(() => fs.writeFileSync(join(vaultRoot, 'bots', 'bot-qa', 'credentials.enc'), 'pwned')), true)
+      assert.equal(fs.existsSync(join(vaultRoot, 'bots', 'bot-qa', 'credentials.enc')), false)
+      // Even when the whole bots/ tree is a writable root, per-bot vaults stay denied.
+      uninstallFsJail()
+      assert.equal(installFsJail([join(vaultRoot, 'bots')], { dataRoot: vaultRoot }), true)
+      assert.equal(throwsDenied(() => fs.writeFileSync(join(vaultRoot, 'bots', 'bot-qa', 'credentials.enc'), 'pwned')), true)
+      assert.equal(fs.existsSync(join(vaultRoot, 'bots', 'bot-qa', 'credentials.enc')), false)
+      fs.writeFileSync(join(memoryDir, 'MEMORY.md'), 'ok2')
+      assert.equal(fs.readFileSync(join(memoryDir, 'MEMORY.md'), 'utf8'), 'ok2')
+    } finally {
+      uninstallFsJail()
+      rmSync(vaultRoot, { recursive: true, force: true })
+    }
+    assert.equal(installFsJail([dataRoot, sessionCwd], { dataRoot }), true)
+  }
 } finally {
   uninstallFsJail()
   rmSync(dataRoot, { recursive: true, force: true })
