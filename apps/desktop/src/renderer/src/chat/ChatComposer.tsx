@@ -49,6 +49,7 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
+import VaultPromptCard from './VaultPromptCard'
 import { ComposerSeatMenu } from './ComposerSeatMenu'
 import { ContextUsageBar } from './ContextUsageBar'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -1411,6 +1412,7 @@ export default function ChatComposer({
         />
       )}
       <div className="ft-input-dock-scroll">
+        <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
         <HostSlotOutlet
           name="conversation.input.dock"
           owner={{
