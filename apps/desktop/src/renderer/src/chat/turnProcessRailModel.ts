@@ -39,6 +39,20 @@ export interface TurnProcessGroup {
 
 export type WaitPhase = 'pre-first-token' | 'post-tool' | null
 
+/** Dedupe artifact ids: first-occurrence order kept, blank entries dropped. */
+function dedupeArtifactIds(ids: readonly (string | null | undefined)[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
 /** Build turn process layout from display messages. Pure deterministic grouping. */
 export function buildTurnProcessLayout(
   displayMessages: ChatMessage[],
@@ -48,11 +62,15 @@ export function buildTurnProcessLayout(
   suppressOwnThinkingIds: Set<string>
   trailingActiveRail: TurnProcessGroup | null
   consumedMessageIds: Set<string>
+  hoistedArtifactIdsByAssistantId: Map<string, string[]>
+  trailingArtifactIds: string[]
 } {
   const railByAssistantId = new Map<string, TurnProcessGroup>()
   const suppressOwnThinkingIds = new Set<string>()
   const consumedMessageIds = new Set<string>()
   let trailingActiveRail: TurnProcessGroup | null = null
+  const hoistedArtifactIdsByAssistantId = new Map<string, string[]>()
+  const trailingArtifactIds: string[] = []
 
   // Partition into chunks between user/system boundaries. `trailingBoundary`
   // records that the list ENDS on such a boundary — a trailing user/system row
@@ -262,16 +280,39 @@ export function buildTurnProcessLayout(
 
     // Populate consumedMessageIds when rail renders (assistantRows.length > 0 || isActive)
     if (assistantRows.length > 0 || isActive) {
-      // Add every tool.id in toolRows to consumedMessageIds
-      for (const tool of toolRows) {
-        consumedMessageIds.add(tool.id)
-      }
-      // For each intermediate assistant (i < assistantRows.length - 1), if trimmed content === '', add to consumedMessageIds
+      // Intermediate assistant rows with empty trimmed content are consumed by the
+      // rail, but their artifact cards must survive the consumption: hoist their
+      // artifactIds onto the segment's final assistant (or trailing rail).
+      const intermediateEmptyIds = new Set<string>()
       for (let i = 0; i < assistantRows.length - 1; i++) {
         const assistant = assistantRows[i]
         if (typeof assistant.content === 'string' && assistant.content.trim().length === 0) {
-          consumedMessageIds.add(assistant.id)
+          intermediateEmptyIds.add(assistant.id)
         }
+      }
+      const consumedInSegment: ChatMessage[] = []
+      // Add every tool.id in toolRows and every consumed intermediate assistant in
+      // chronological segment order so artifact collection preserves order too.
+      for (const msg of segment) {
+        if (msg.role === 'tool-call' || (msg.role === 'assistant' && intermediateEmptyIds.has(msg.id))) {
+          consumedMessageIds.add(msg.id)
+          consumedInSegment.push(msg)
+        }
+      }
+      if (assistantRows.length > 0) {
+        const collected = dedupeArtifactIds(
+          consumedInSegment
+            .filter((msg) => msg.role === 'assistant' && intermediateEmptyIds.has(msg.id))
+            .flatMap((msg) => msg.artifactIds ?? []),
+        )
+        if (collected.length > 0 && finalAssistant) {
+          hoistedArtifactIdsByAssistantId.set(finalAssistant.id, collected)
+        }
+      } else if (isActive) {
+        const collected = dedupeArtifactIds(
+          consumedInSegment.flatMap((msg) => msg.artifactIds ?? []),
+        )
+        trailingArtifactIds.push(...collected)
       }
     }
     // Attach to final assistant message
@@ -284,7 +325,14 @@ export function buildTurnProcessLayout(
     }
   }
 
-  return { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds }
+  return {
+    railByAssistantId,
+    suppressOwnThinkingIds,
+    trailingActiveRail,
+    consumedMessageIds,
+    hoistedArtifactIdsByAssistantId,
+    trailingArtifactIds: dedupeArtifactIds(trailingArtifactIds),
+  }
 }
 
 /** Active reader protection: collapse on finish only if user didn't interact. */

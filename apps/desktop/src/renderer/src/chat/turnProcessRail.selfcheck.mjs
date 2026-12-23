@@ -10,6 +10,7 @@ const srcDir = path.join(__dirname, '..') // renderer/src/
 
 // Import helper functions (need to mock DOM for React components)
 const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration, shouldShowPreFirstTokenPending } = await import('./turnProcessRailModel.ts')
+const { uniqueArtifactIds } = await import('../state/sessionHistory.ts')
 
 let passed = 0
 let failed = 0
@@ -487,6 +488,166 @@ test('U5 MessageBubble suppresses ft-bubble-meta with a processRail and below 50
   assert.ok(block.includes('!processRail'), 'no ft-bubble-meta when a processRail is already rendered')
   assert.ok(block.includes('message.durationMs >= 50'), 'sub-50ms durations are suppressed')
   assert.ok(block.includes("className=\"ft-bubble-meta\""), 'the badge itself is preserved')
+})
+
+// ── Issue #107 — hoist artifactIds from consumed intermediate assistant rows ──
+test('#107 consumed empty intermediate assistant row hoists artifactIds onto final reply', () => {
+  const messages = [
+    { id: 'u1', role: 'user', content: 'import it', createdAt: 1 },
+    { id: 'emptyAssistant', role: 'assistant', content: '', artifactIds: ['art_1'], createdAt: 2 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 3 },
+    { id: 'finalReply', role: 'assistant', content: 'done', createdAt: 4 },
+  ]
+  const result = buildTurnProcessLayout(messages, false)
+  assert.ok(result.consumedMessageIds.has('emptyAssistant'), 'empty intermediate assistant is consumed')
+  assert.ok(result.consumedMessageIds.has('tool1'), 'tool row is consumed')
+  assert.ok(!result.consumedMessageIds.has('finalReply'), 'final reply stays visible')
+  assert.deepStrictEqual(result.hoistedArtifactIdsByAssistantId.get('finalReply'), ['art_1'])
+  assert.strictEqual(result.hoistedArtifactIdsByAssistantId.has('emptyAssistant'), false)
+  assert.deepStrictEqual(result.trailingArtifactIds, [])
+})
+
+test('#107 multiple intermediate empty rows collect chronological deduped artifactIds (including final overlap)', () => {
+  const messages = [
+    { id: 'u1', role: 'user', content: 'go', createdAt: 1 },
+    { id: 'empty1', role: 'assistant', content: '  ', artifactIds: ['art_1', 'art_1', '', null, undefined], createdAt: 2 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.create', toolRunning: false, toolOk: true, createdAt: 3 },
+    { id: 'empty2', role: 'assistant', content: '', artifactIds: ['art_2', 'art_1'], createdAt: 4 },
+    { id: 'tool2', role: 'tool-call', toolName: 'artifact.update', toolRunning: false, toolOk: true, createdAt: 5 },
+    { id: 'finalReply', role: 'assistant', content: 'finished', artifactIds: ['art_2', 'art_3'], createdAt: 6 },
+  ]
+  const result = buildTurnProcessLayout(messages, false)
+  assert.ok(result.consumedMessageIds.has('empty1'), 'first empty assistant consumed')
+  assert.ok(result.consumedMessageIds.has('empty2'), 'second empty assistant consumed')
+  assert.deepStrictEqual(
+    result.hoistedArtifactIdsByAssistantId.get('finalReply'),
+    ['art_1', 'art_2'],
+    'first-occurrence chronological order, duplicates/blanks dropped',
+  )
+  assert.deepStrictEqual(
+    uniqueArtifactIds([...(result.hoistedArtifactIdsByAssistantId.get('finalReply') ?? []), ...(messages[5].artifactIds ?? [])]),
+    ['art_1', 'art_2', 'art_3'],
+    'merge with final reply artifactIds stays deduped in order',
+  )
+})
+
+test('#107 multi-milestone sub-segments attach hoisted artifacts strictly to their own final assistant', () => {
+  const messages = [
+    { id: 'u1', role: 'user', content: 'two stages', createdAt: 1 },
+    { id: 'empty1', role: 'assistant', content: '', artifactIds: ['art_1'], createdAt: 2 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 3 },
+    { id: 'reply1', role: 'assistant', content: 'stage one done', createdAt: 4 },
+    { id: 'empty2', role: 'assistant', content: '', artifactIds: ['art_2'], createdAt: 5 },
+    { id: 'tool2', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 6 },
+    { id: 'reply2', role: 'assistant', content: 'stage two done', createdAt: 7 },
+  ]
+  const result = buildTurnProcessLayout(messages, false)
+  assert.ok(result.consumedMessageIds.has('empty1'))
+  assert.ok(result.consumedMessageIds.has('empty2'))
+  assert.ok(result.railByAssistantId.has('reply1'), 'sub-segment 1 owns its rail')
+  assert.ok(result.railByAssistantId.has('reply2'), 'sub-segment 2 owns its rail')
+  assert.deepStrictEqual(result.hoistedArtifactIdsByAssistantId.get('reply1'), ['art_1'])
+  assert.deepStrictEqual(result.hoistedArtifactIdsByAssistantId.get('reply2'), ['art_2'])
+  assert.strictEqual(result.hoistedArtifactIdsByAssistantId.size, 2)
+})
+
+test('#107 running multi-step turn hoists art1 from consumed empty1 onto still-visible empty2', () => {
+  const messages = [
+    { id: 'u1', role: 'user', content: 'working', createdAt: 1 },
+    { id: 'empty1', role: 'assistant', content: '', artifactIds: ['art_1'], createdAt: 2 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 3 },
+    { id: 'empty2', role: 'assistant', content: '', createdAt: 4 },
+    { id: 'tool2', role: 'tool-call', toolName: 'artifact.import', toolRunning: true, createdAt: 5 },
+  ]
+  const result = buildTurnProcessLayout(messages, true)
+  assert.ok(result.consumedMessageIds.has('empty1'), 'empty1 consumed by the in-progress segment')
+  assert.ok(!result.consumedMessageIds.has('empty2'), 'empty2 remains in paintMessages mid-turn')
+  assert.deepStrictEqual(
+    result.hoistedArtifactIdsByAssistantId.get('empty2'),
+    ['art_1'],
+    'artifact card stays visible on the still-rendered assistant row',
+  )
+  assert.strictEqual(result.trailingActiveRail, null, 'assistantRows exist, so the rail attaches to empty2')
+})
+
+test('#107 reload parity: hist-* empty thinking-only assistant row hoists identically', () => {
+  const live = buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'reload me', createdAt: 10 },
+    { id: 'a-empty', role: 'assistant', content: '', thinking: 'importing', artifactIds: ['art_hist'], createdAt: 11 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 12 },
+    { id: 'a-final', role: 'assistant', content: 'all set', createdAt: 13 },
+  ], false)
+  const reloaded = buildTurnProcessLayout([
+    { id: 'hist-user', role: 'user', content: 'reload me', createdAt: 10 },
+    { id: 'hist-thinking', role: 'assistant', content: '', thinking: 'importing', artifactIds: ['art_hist'], createdAt: 11 },
+    { id: 'hist-tool', role: 'tool-call', toolName: 'artifact.import', toolRunning: false, toolOk: true, createdAt: 12 },
+    { id: 'hist-reply', role: 'assistant', content: 'all set', createdAt: 13 },
+  ], false)
+  assert.ok(reloaded.consumedMessageIds.has('hist-thinking'), 'hist empty thinking-only row is consumed')
+  assert.deepStrictEqual(reloaded.hoistedArtifactIdsByAssistantId.get('hist-reply'), ['art_hist'])
+  assert.deepStrictEqual(
+    reloaded.hoistedArtifactIdsByAssistantId.get('hist-reply'),
+    live.hoistedArtifactIdsByAssistantId.get('a-final'),
+    'reloaded and live layouts hoist identical artifact ids',
+  )
+})
+
+test('#107 single-step turns without tool calls are unaffected', () => {
+  const result = buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'hi', createdAt: 1 },
+    { id: 'a1', role: 'assistant', content: 'hello', artifactIds: ['art_own'], createdAt: 2 },
+  ], false)
+  assert.strictEqual(result.hoistedArtifactIdsByAssistantId.size, 0)
+  assert.strictEqual(result.consumedMessageIds.size, 0)
+  assert.deepStrictEqual(result.trailingArtifactIds, [])
+})
+
+test('#107 trailing active rail collects artifactIds from consumed segment rows, deduped', () => {
+  const result = buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'run', createdAt: 1 },
+    { id: 'tool1', role: 'tool-call', toolName: 'artifact.import', toolRunning: true, artifactIds: ['art_t1', 'art_t1'], createdAt: 2 },
+    { id: 'tool2', role: 'tool-call', toolName: 'artifact.import', toolRunning: true, artifactIds: ['art_t2', ''], createdAt: 3 },
+  ], true)
+  assert.ok(result.trailingActiveRail, 'tool-only active segment has trailing rail')
+  assert.deepStrictEqual(result.trailingArtifactIds, ['art_t1', 'art_t2'])
+})
+
+function verifyMessageListArtifactHoistWiring(source) {
+  assert.ok(
+    /import\s*\{[^}]*uniqueArtifactIds[^}]*\}\s*from\s*['"]\.\.\/state\/sessionHistory['"]/.test(source),
+    'MessageList imports uniqueArtifactIds from ../state/sessionHistory',
+  )
+  assert.ok(source.includes('hoistedArtifactIdsByAssistantId'), 'MessageList wires hoistedArtifactIdsByAssistantId')
+  assert.ok(source.includes('trailingArtifactIds'), 'MessageList wires trailingArtifactIds')
+  assert.ok(
+    /const\s+hoistedIds\s*=\s*m\.role\s*===\s*'assistant'\s*\?\s*hoistedArtifactIdsByAssistantId\.get\(m\.id\)/.test(source),
+    'assistant rows look up hoisted artifact ids by message id',
+  )
+  assert.ok(
+    source.includes('uniqueArtifactIds([...hoistedIds, ...messageCardIds(m)])'),
+    'hoisted ids merge with own card ids through uniqueArtifactIds',
+  )
+  assert.ok(
+    /trailingArtifactIds\.length\s*>\s*0/.test(source),
+    'trailing artifact ids render a card group when non-empty',
+  )
+}
+
+test('#107 MessageList.tsx wires hoistedArtifactIdsByAssistantId and trailingArtifactIds with uniqueArtifactIds', () => {
+  const source = fs.readFileSync(path.join(srcDir, 'chat', 'MessageList.tsx'), 'utf8')
+  verifyMessageListArtifactHoistWiring(source)
+})
+
+test('#107 mutation guard: stripping hoisted/trailing wiring fails the MessageList source guard', () => {
+  const source = fs.readFileSync(path.join(srcDir, 'chat', 'MessageList.tsx'), 'utf8')
+  const strippedHoist = source
+    .replace(/const hoistedIds =[\s\S]*?\n\s*const cardIds =[\s\S]*?\n/, 'const cardIds = messageCardIds(m)\n')
+    .replace(/\{trailingArtifactIds\.length > 0 && \([\s\S]*?\)\}/, '')
+  assert.doesNotThrow(() => verifyMessageListArtifactHoistWiring(source), 'real source passes the guard')
+  assert.throws(
+    () => verifyMessageListArtifactHoistWiring(strippedHoist),
+    'stripped wiring must fail the guard',
+  )
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
