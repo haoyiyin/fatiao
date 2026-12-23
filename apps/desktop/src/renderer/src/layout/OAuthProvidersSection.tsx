@@ -1194,7 +1194,6 @@ export function OAuthProvidersSection(
           <p className="ft-fatiao-subtitle">{t(locale, 'oauth.fatiao.sectionSubtitle')}</p>
         </div>
         <div className="ft-fatiao-header-controls">
-          {!(fatiaoRowVisible && fatiaoStatusInfo) && renderSubscribeLink(FATIAOAI_OAUTH_PROVIDER_ID, fatiaoStatusInfo?.subscribeUrl)}
           {!(fatiaoActiveConnected && fatiaoStatusInfo) && !fatiaoLoginOpen && (
             <button
               type="button"
@@ -1249,7 +1248,6 @@ export function OAuthProvidersSection(
                 {t(locale, 'oauth.fatiao.redeemGiftCardButton')}
               </button>
             )}
-            {renderSubscribeLink(FATIAOAI_OAUTH_PROVIDER_ID, fatiaoStatusInfo.subscribeUrl)}
             {fatiaoNeedsRelogin && (
               <button
                 type="button"
@@ -1645,7 +1643,6 @@ export function OAuthProvidersSection(
             </div>
             {(() => {
               const selectedStatus = mergedRows.find(r => r.id === selectedProviderId)?.statusInfo
-              if (isProviderVisibleInConnectedList(selectedStatus)) return null
               return renderSubscribeLink(selectedProviderId, selectedStatus?.subscribeUrl)
             })()}
           </div>
@@ -2098,7 +2095,6 @@ export function OAuthProvidersSection(
                   >
                     {t(locale, 'oauth.actions.manageModels')}
                   </button>
-                  {renderSubscribeLink(row.id!, statusInfo.subscribeUrl)}
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
                       setRefreshError(null)
