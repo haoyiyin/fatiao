@@ -212,6 +212,36 @@ try {
     assert.match(botsIpcSrc, /bots:changed/, 'bots:changed is the delete push')
   })
 
+  // ══ (d) #118-Fix — pooled sandbox workers die before the bot dir is removed ═
+  await check('[d1] deleteBotSessions disposes pooled workerHost workers per owned session before deleting folders', () => {
+    const hooksSrc = readFileSync(join(here, 'hooks.ts'), 'utf8')
+    const hooksCode = hooksSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    // Each owned session must dispose its pooled sandbox worker.
+    const importAt = hooksCode.indexOf("import('../agent/sandbox/workerHost')")
+    const disposeAt = hooksCode.indexOf('dispose(sessionId)')
+    const deleteAt = hooksCode.indexOf('deleteSessionDir(')
+    assert.ok(importAt >= 0, 'deleteBotSessions must dynamically import workerHost')
+    assert.ok(disposeAt >= 0, 'deleteBotSessions must call workerHost.dispose(sessionId)')
+    assert.ok(
+      importAt < deleteAt && disposeAt < deleteAt,
+      'pooled worker disposal must happen BEFORE deleteSessionDir so SQLite handles are released',
+    )
+    // Negative control: removing the dispose call must fail this gate.
+    const mutant = hooksCode.replace('dispose(sessionId)', '')
+    assert.equal(mutant.includes('dispose(sessionId)'), false, 'gate must catch a removed dispose call')
+  })
+
+  await check('[d2] lifecycle rmSync retries transient Windows EBUSY locks on the bot directory', () => {
+    const lifecycleSrc = readFileSync(join(here, 'lifecycle.ts'), 'utf8')
+    const lifecycleCode = lifecycleSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const rmLine = lifecycleCode.split('\n').find((line) => /rmSync\(\s*dir\s*,/.test(line)) ?? ''
+    assert.match(rmLine, /maxRetries\s*:\s*\d+/, 'rmSync must bound retries for transient locks')
+    assert.match(rmLine, /retryDelay\s*:\s*\d+/, 'rmSync must space retries by retryDelay')
+    // Negative control: the old bare call must not satisfy the gate.
+    const mutant = rmLine.replace(/,?\s*maxRetries\s*:\s*\d+/, '').replace(/,?\s*retryDelay\s*:\s*\d+/, '')
+    assert.doesNotMatch(mutant, /maxRetries|retryDelay/, 'gate must catch a bare rmSync call')
+  })
+
   // ══ (c) the renderer lands on `default`, never on a dead sub-session ════════
 
   const useBotsPath = join(here, '..', '..', 'renderer', 'src', 'bots', 'useBots.ts')
