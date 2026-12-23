@@ -12,6 +12,9 @@ import { botIdFromMainChatId } from '../session/paths'
 import { sessionBotIdOf } from '../session/store'
 import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 import { WEBMCP_TOOLS } from './browserWebmcp'
+import { matchDomainUrl } from '../bots/credentials/domainMatch'
+import { redactSecrets } from '../bots/credentials/redact'
+import { resolveBotCredentialForUse } from '../bots/credentials/store'
 
 // ── URL guard ──
 // Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
@@ -160,6 +163,207 @@ const TypeSchema = z.object({
 const CloseSchema = z.object({
   tabId: z.string().min(1).optional(),
 })
+
+const FillCredentialSchema = z.object({
+  credentialId: z.string().min(1),
+  usernameSelector: z.string().min(1).optional(),
+  passwordSelector: z.string().min(1).optional(),
+  usernameRef: z.string().min(1).optional(),
+  passwordRef: z.string().min(1).optional(),
+  submit: z.boolean().optional(),
+}).strict()
+
+export interface BrowserFillCredentialDeps {
+  dataRoot?: string
+  botId?: string
+  getCurrentBotId?: () => string
+  ensureBrowser?: () => unknown
+  getState?: () => { url?: string | null }
+  withDebugger?: <T>(fn: () => Promise<T>) => Promise<T>
+  cdpEval?: (expression: string) => Promise<unknown>
+  cdpSend?: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+}
+
+function refToSelector(selector: string | undefined, ref: string | undefined): string | null {
+  if (selector) return selector
+  if (!ref) return null
+  const trimmed = ref.trim()
+  if (!trimmed) return null
+  if (/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+    return `[data-fatiao-dom="${trimmed.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`
+  }
+  return trimmed
+}
+
+export function buildFillCredentialScript(args: {
+  username: string
+  password: string
+  usernameSelector?: string
+  passwordSelector?: string
+  submit?: boolean
+}): string {
+  return `(() => {
+    const USERNAME = ${JSON.stringify(args.username)};
+    const PASSWORD = ${JSON.stringify(args.password)};
+    const USER_SELECTOR = ${JSON.stringify(args.usernameSelector ?? null)};
+    const PASS_SELECTOR = ${JSON.stringify(args.passwordSelector ?? null)};
+    const SUBMIT = ${args.submit === true ? 'true' : 'false'};
+    const U_DEFAULT = 'input[autocomplete="username"], input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[type="text"]';
+    const P_DEFAULT = 'input[type="password"]';
+    const find = (selector, fallback) => {
+      if (selector) {
+        try { const el = document.querySelector(selector); if (el) return el; } catch (e) {}
+      }
+      try { return document.querySelector(fallback); } catch (e) { return null; }
+    };
+    const setNativeValue = (el, value) => {
+      if (!el) return false;
+      try {
+        const tag = el.tagName ? el.tagName.toLowerCase() : '';
+        const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        el.focus();
+        if (desc && typeof desc.set === 'function') desc.set.call(el, value);
+        else el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      } catch (e) { return false; }
+    };
+    const userEl = find(USER_SELECTOR, U_DEFAULT);
+    const passEl = find(PASS_SELECTOR, P_DEFAULT);
+    const filledUsername = setNativeValue(userEl, USERNAME);
+    const filledPassword = setNativeValue(passEl, PASSWORD);
+    let submitted = false;
+    if (SUBMIT && (passEl || userEl)) {
+      try {
+        const form = (passEl && passEl.form) || (userEl && userEl.form) || null;
+        let button = null;
+        if (form) {
+          button = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        }
+        if (button && typeof button.click === 'function') {
+          button.click();
+          submitted = true;
+        } else if (form && typeof form.requestSubmit === 'function') {
+          form.requestSubmit();
+          submitted = true;
+        } else if (form && typeof form.submit === 'function') {
+          form.submit();
+          submitted = true;
+        }
+      } catch (e) { submitted = false; }
+    }
+    return { filledUsername, filledPassword, submitted };
+  })()`
+}
+
+export async function executeBrowserFillCredential(
+  args: unknown,
+  deps: BrowserFillCredentialDeps = {},
+): Promise<Observation> {
+  const parsed = FillCredentialSchema.safeParse(args)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+  }
+  const input = parsed.data
+  let secret: string | undefined
+  const fail = (message: string): Observation => ({
+    ok: false,
+    message: redactSecrets(message, secret ? [secret] : []),
+  })
+  try {
+    const root = deps.dataRoot ?? process.env['FATIAO_DATA_ROOT'] ?? ''
+    if (!root) return fail('FATIAO_DATA_ROOT is not set')
+    const botId = deps.botId ?? (deps.getCurrentBotId ? deps.getCurrentBotId() : getCurrentBotId())
+    const resolved = resolveBotCredentialForUse(root, botId, input.credentialId)
+    if (!resolved.ok) return fail(resolved.error)
+    if (resolved.credential.meta.kind !== 'login' || !('password' in resolved.credential)) {
+      return fail('browser.fillCredential requires a login credential')
+    }
+    const meta = resolved.credential.meta
+    const password = resolved.credential.password
+    secret = password
+    const ensure = deps.ensureBrowser ?? ensureBrowser
+    ensure()
+    const state = deps.getState ? deps.getState() : browserViewHost.getState()
+    const currentUrl = state?.url
+    if (typeof currentUrl !== 'string' || !currentUrl.trim()) {
+      return fail('browser.fillCredential: no active page URL')
+    }
+    const matched = matchDomainUrl(currentUrl, meta.domains)
+    if (!matched.ok) return fail(`browser.fillCredential domain blocked: ${matched.reason}`)
+
+    const usernameSelector = refToSelector(input.usernameSelector, input.usernameRef)
+    const passwordSelector = refToSelector(input.passwordSelector, input.passwordRef)
+    const script = buildFillCredentialScript({
+      username: meta.username,
+      password,
+      usernameSelector: usernameSelector ?? undefined,
+      passwordSelector: passwordSelector ?? undefined,
+      submit: input.submit === true,
+    })
+    const run = deps.withDebugger
+      ? deps.withDebugger
+      : <T>(fn: () => Promise<T>): Promise<T> => withDebugger(fn)
+    const evalFn = deps.cdpEval ?? ((expression: string) => browserViewHost.cdpEval(expression))
+    const sendFn =
+      deps.cdpSend ??
+      ((method: string, params?: Record<string, unknown>) => browserViewHost.cdpSend(method, params))
+    const result = await run(async () => {
+      const raw = await evalFn(script)
+      if (!raw || typeof raw !== 'object') {
+        return { filledUsername: false, filledPassword: false, submitted: false, missing: true }
+      }
+      const value = raw as {
+        filledUsername?: unknown
+        filledPassword?: unknown
+        submitted?: unknown
+      }
+      const filledUsername = value.filledUsername === true
+      const filledPassword = value.filledPassword === true
+      let submitted = value.submitted === true
+      if (!filledUsername && !filledPassword) {
+        return { filledUsername, filledPassword, submitted, missing: true }
+      }
+      if (input.submit === true && !submitted) {
+        await sendFn('Input.dispatchKeyEvent', {
+          type: 'keyDown',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+          text: '\r',
+        })
+        await sendFn('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+        })
+        submitted = true
+      }
+      return { filledUsername, filledPassword, submitted, missing: false }
+    })
+    if (result.missing) {
+      return fail('browser.fillCredential: login input fields not found on the page')
+    }
+    return {
+      ok: true,
+      value: {
+        credentialId: meta.id,
+        label: meta.label,
+        domain: matched.hostname,
+        filledUsername: result.filledUsername,
+        filledPassword: result.filledPassword,
+        submitted: result.submitted,
+      },
+    }
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err))
+  }
+}
 
 
 // ── Tool defs ──
@@ -655,6 +859,13 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Type text into the browser page, optionally focusing a CSS selector first. 当需要在页面上输入文字（如搜索框、表单）时使用 / Use when you need to type text into the page (e.g. search box, form).',
     schema: TypeSchema,
     fn: typeText,
+  },
+  {
+    name: 'browser.fillCredential',
+    description:
+      'Fill a stored login credential into the current browser page without exposing the password to the model. The host verifies the active page URL against the credential’s allowlisted domains first; secrets never appear in the return value or errors. 当需要用已保存的登录凭据填写当前页面登录表单时使用（仅限凭据允许的域名，绝不返回密码）/ Use to fill a saved login credential into the active login page (allowed domains only; never returns the password).',
+    schema: FillCredentialSchema,
+    fn: (args: unknown): Promise<Observation> => executeBrowserFillCredential(args),
   },
   ...WEBMCP_TOOLS,
 ]

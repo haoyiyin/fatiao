@@ -8,8 +8,8 @@
 # never listens on a routable interface of the machine and needs no authentication —
 # see `apps/desktop/src/main/desktopView/containerDesktop.ts`.
 #
-# Build:  docker build -t fatiao/virtual-desktop:4 apps/desktop/resources/virtual-desktop
-# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:4
+# Build:  docker build -t fatiao/virtual-desktop:5 apps/desktop/resources/virtual-desktop
+# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:5
 #
 # v3 changes (issue #254 lane 2):
 #   - Apps stay CLOSED on startup (no auto-launch chromium/xfce4-terminal).
@@ -62,7 +62,8 @@ RUN apt-get update \
 # plain `docker run <image>` needs no bind mount.
 COPY fatiao.html /usr/share/novnc/fatiao.html
 COPY launcher.sh /usr/local/bin/fatiao-virtual-desktop
-RUN chmod 0755 /usr/local/bin/fatiao-virtual-desktop \
+COPY fill_credential.py /usr/local/bin/fatiao-fill-credential.py
+RUN chmod 0755 /usr/local/bin/fatiao-virtual-desktop /usr/local/bin/fatiao-fill-credential.py \
  && mkdir -p /root/.vnc /root/Desktop
 
 # noVNC is served from the distro package; keep the viewer path stable for the host

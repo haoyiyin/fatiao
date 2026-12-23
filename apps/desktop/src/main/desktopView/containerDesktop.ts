@@ -28,7 +28,7 @@
  * `docker build` takes 1–2 min, so the panel says so). Ship a prebuilt image with the
  * installer only if that build ever becomes the blocker.
  */
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -71,8 +71,17 @@ export type ContainerRunnerResult = { code: number; stdout: string; stderr: stri
 /** Injectable docker CLI (argv, never a shell string). */
 export type ContainerRunner = (args: string[], opts: { timeoutMs: number }) => Promise<ContainerRunnerResult>
 
+/** Injectable docker CLI that also receives stdin bytes (argv, never a shell). */
+export type ContainerStdinRunner = (
+  args: string[],
+  stdinData: string,
+  opts: { timeoutMs: number },
+) => Promise<ContainerRunnerResult>
+
 export interface ContainerDesktopOptions {
   runner?: ContainerRunner
+  /** Stdin-capable runner seam (defaults to real `spawn('docker', ...)`). */
+  stdinRunner?: ContainerStdinRunner
   image?: string
   /** Docker CLI timeout per call. */
   timeoutMs?: number
@@ -104,12 +113,19 @@ export interface ContainerDesktopManager {
   dispose: () => Promise<void>
   // #254 lane 2: argv-only exec and copyFrom for bot containers
   exec: (botId: string | null | undefined, argv: string[], opts?: { timeoutMs?: number }) => Promise<ContainerRunnerResult>
+  /** #120: argv-only exec with a stdin payload (secrets never in argv/env). */
+  execWithStdin: (
+    botId: string | null | undefined,
+    argv: string[],
+    stdinData: string,
+    opts?: { timeoutMs?: number },
+  ) => Promise<ContainerRunnerResult>
   copyFrom: (botId: string | null | undefined, containerPath: string, hostDestPath: string) => Promise<ContainerRunnerResult>
 }
 
 // ── Constants (the contract the image/compose spec must satisfy) ──
 
-export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:4'
+export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:5'
 /** Inside the container noVNC/websockify listens here. */
 export const VIRTUAL_DESKTOP_PORT = 6080
 /** `docker run --publish` value: loopback IP, EMPTY host port = docker picks a free one. */
@@ -270,6 +286,57 @@ const defaultRunner: ContainerRunner = (args, { timeoutMs }) =>
     })
   })
 
+const defaultStdinRunner: ContainerStdinRunner = (args, stdinData, { timeoutMs }) =>
+  new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    let timedOut = false
+    let child: ReturnType<typeof spawn> | null = null
+    const finish = (result: ContainerRunnerResult): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        child?.kill()
+      } catch {
+        // already gone
+      }
+      finish({ code: 124, stdout, stderr: stderr || `docker command timed out after ${timeoutMs}ms` })
+    }, timeoutMs)
+    try {
+      child = spawn('docker', args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    } catch (err) {
+      finish({ code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
+      return
+    }
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk)
+    })
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    child.stdin?.on('error', () => {
+      // EPIPE when the child exits early — surfaced through the exit status.
+    })
+    child.on('error', (err) => {
+      finish({ code: 1, stdout, stderr: stderr || err.message })
+    })
+    child.on('close', (code) => {
+      if (timedOut) return
+      finish({ code: typeof code === 'number' ? code : 1, stdout, stderr })
+    })
+    try {
+      child.stdin?.end(stdinData)
+    } catch {
+      // handled by child error/close path
+    }
+  })
+
 /** Real readiness probe: a 2xx from the noVNC page means websockify is actually up. */
 async function defaultProbeViewer(url: string): Promise<boolean> {
   try {
@@ -284,6 +351,7 @@ async function defaultProbeViewer(url: string): Promise<boolean> {
 
 export function createContainerDesktop(options: ContainerDesktopOptions = {}): ContainerDesktopManager {
   const runner = options.runner ?? defaultRunner
+  const stdinRunner = options.stdinRunner ?? defaultStdinRunner
   const image = options.image ?? VIRTUAL_DESKTOP_IMAGE
   const timeoutMs = options.timeoutMs ?? DEFAULT_CONTAINER_TIMEOUT_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
@@ -615,6 +683,37 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     return await run(['exec', '-e', 'DISPLAY=:1', name, ...argv], opts?.timeoutMs)
   }
 
+  // #120: argv-only exec with a stdin payload (secrets never appear in argv/env)
+  async function execWithStdin(
+    botId: string | null | undefined,
+    argv: string[],
+    stdinData: string,
+    opts?: { timeoutMs?: number },
+  ): Promise<ContainerRunnerResult> {
+    if (argv.length === 0) {
+      return { code: 1, stdout: '', stderr: 'argv must have at least one element' }
+    }
+    const name = containerNameFor(botId, image)
+    let st = await status(botId)
+    if (!st.running) {
+      st = await start(botId)
+    }
+    if (!st.running || !st.containerName) {
+      return {
+        code: 1,
+        stdout: '',
+        stderr: st.reason ?? 'virtual desktop container is not running',
+      }
+    }
+    try {
+      return await stdinRunner(['exec', '-i', name, ...argv], stdinData, {
+        timeoutMs: opts?.timeoutMs ?? timeoutMs,
+      })
+    } catch (err) {
+      return { code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   // #254 lane 2: copy a file from a bot's container to host
   async function copyFrom(
     botId: string | null | undefined,
@@ -633,5 +732,5 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     return await run(['cp', `${name}:${containerPath}`, hostDestPath])
   }
 
-  return { status, start, stop, getViewerUrl, removeBotData, dispose, exec, copyFrom }
+  return { status, start, stop, getViewerUrl, removeBotData, dispose, exec, execWithStdin, copyFrom }
 }

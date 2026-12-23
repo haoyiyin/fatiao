@@ -8,6 +8,8 @@ import { resolveSessionCwd, getSessionEntry } from '../session/store'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { botIdFromMainChatId } from '../session/paths'
 import { sessionBotIdOf } from '../session/store'
+import { resolveBotCredentialForUse } from '../bots/credentials/store'
+import { redactSecrets } from '../bots/credentials/redact'
 
 // ── Host interface ──
 export interface DesktopToolsExecResult {
@@ -20,6 +22,12 @@ export interface DesktopToolsHost {
   status: (botId: string) => Promise<{ running: boolean; state: string; containerName: string | null; viewerUrl: string | null; reason?: string }>
   start: (botId: string) => Promise<{ running: boolean; state: string; containerName: string | null; viewerUrl: string | null; reason?: string }>
   exec: (botId: string, argv: string[], opts?: { timeoutMs?: number }) => Promise<DesktopToolsExecResult>
+  execWithStdin?: (
+    botId: string,
+    argv: string[],
+    stdinData: string,
+    opts?: { timeoutMs?: number },
+  ) => Promise<DesktopToolsExecResult>
   copyFrom: (botId: string, containerPath: string, hostDestPath: string) => Promise<DesktopToolsExecResult>
 }
 
@@ -124,6 +132,7 @@ const ActionEnum = z.enum([
   'launch',
   'exec',
   'wait',
+  'fill_credential',
 ])
 
 const LaunchAppEnum = z.enum(['files', 'browser', 'terminal'])
@@ -142,6 +151,10 @@ const DesktopUseSchema = z.object({
   command: z.string().max(8000).optional(),
   ms: z.number().int().min(0).max(10000).optional(),
   filePath: z.string().optional(),
+  credentialId: z.string().min(1).optional(),
+  usernameSelector: z.string().min(1).optional(),
+  passwordSelector: z.string().min(1).optional(),
+  submit: z.boolean().optional(),
 })
 
 // ── Tool implementations ──
@@ -150,7 +163,25 @@ async function desktopUse(args: unknown, ctx?: { signal?: AbortSignal }): Promis
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
   }
-  const { action, x, y, dx, dy, amount, text, keys, app, url, command, ms, filePath } = parsed.data
+  const {
+    action,
+    x,
+    y,
+    dx,
+    dy,
+    amount,
+    text,
+    keys,
+    app,
+    url,
+    command,
+    ms,
+    filePath,
+    credentialId,
+    usernameSelector,
+    passwordSelector,
+    submit,
+  } = parsed.data
 
   const host = getHost()
   if (!host) {
@@ -321,9 +352,19 @@ async function desktopUse(args: unknown, ctx?: { signal?: AbortSignal }): Promis
             if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
               return { ok: false, message: 'URL must start with http:// or https://' }
             }
-            cmd = ['bash', '-lc', 'nohup chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu "$1" >/dev/null 2>&1 &', '_', url]
+            cmd = [
+              'bash',
+              '-lc',
+              'nohup chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 "$1" >/dev/null 2>&1 &',
+              '_',
+              url,
+            ]
           } else {
-            cmd = ['bash', '-lc', 'nohup chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu >/dev/null 2>&1 &']
+            cmd = [
+              'bash',
+              '-lc',
+              'nohup chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 >/dev/null 2>&1 &',
+            ]
           }
           break
         }
@@ -354,6 +395,77 @@ async function desktopUse(args: unknown, ctx?: { signal?: AbortSignal }): Promis
           stdout,
           stderr,
         },
+      }
+    }
+
+    case 'fill_credential': {
+      if (!credentialId) {
+        return { ok: false, message: 'credentialId is required for fill_credential' }
+      }
+      const root = process.env['FATIAO_DATA_ROOT'] ?? ''
+      if (!root) return { ok: false, message: 'FATIAO_DATA_ROOT is not set' }
+      const resolved = resolveBotCredentialForUse(root, botId, credentialId)
+      if (!resolved.ok) return { ok: false, message: resolved.error }
+      if (resolved.credential.meta.kind !== 'login' || !('password' in resolved.credential)) {
+        return { ok: false, message: 'desktop.use fill_credential requires a login credential' }
+      }
+      const meta = resolved.credential.meta
+      const password = resolved.credential.password
+      const secrets = [password]
+      const fail = (message: string) => ({ ok: false as const, message: redactSecrets(message, secrets) })
+      if (typeof host.execWithStdin !== 'function') {
+        return fail(
+          'desktop.use fill_credential requires stdin-capable container exec; refusing fallback to xdotool or clipboard',
+        )
+      }
+      const stdinPayload = JSON.stringify({
+        username: meta.username,
+        password,
+        domains: meta.domains,
+        usernameSelector,
+        passwordSelector,
+        submit: submit === true,
+      })
+      try {
+        const res = await host.execWithStdin(
+          botId,
+          ['python3', '/usr/local/bin/fatiao-fill-credential.py'],
+          stdinPayload,
+        )
+        let parsed: Record<string, unknown> | null = null
+        try {
+          parsed = JSON.parse((res.stdout ?? '').trim()) as Record<string, unknown>
+        } catch {
+          parsed = null
+        }
+        if (!parsed) {
+          if (res.code !== 0) {
+            return fail(
+              `fill_credential helper failed (exit ${res.code}): ${redactSecrets((res.stderr || res.stdout || '').slice(0, 400), secrets)}`,
+            )
+          }
+          return fail(`fill_credential helper returned invalid output: ${redactSecrets((res.stdout || '').slice(0, 400), secrets)}`)
+        }
+        if (parsed.ok !== true) {
+          const reason = typeof parsed.error === 'string' ? parsed.error : 'credential fill failed'
+          return fail(reason)
+        }
+        if (res.code !== 0) {
+          return fail(`fill_credential helper exited with code ${res.code}`)
+        }
+        return {
+          ok: true,
+          value: {
+            credentialId: meta.id,
+            label: meta.label,
+            domain: typeof parsed.domain === 'string' ? parsed.domain : '',
+            filledUsername: parsed.filledUsername === true,
+            filledPassword: parsed.filledPassword === true,
+            submitted: parsed.submitted === true,
+          },
+        }
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err))
       }
     }
 
@@ -398,7 +510,7 @@ export const DESKTOP_TOOLS: ToolDef[] = [
   {
     name: 'desktop.use',
     description:
-      'Control a virtual desktop environment (X11 tools) inside an isolated container. Actions: status, start, screenshot, click, double_click, right_click, move, drag, scroll, type, key, launch, exec, wait.',
+      'Control a virtual desktop environment (X11 tools) inside an isolated container. Actions: status, start, screenshot, click, double_click, right_click, move, drag, scroll, type, key, launch, exec, wait, fill_credential.',
     schema: DesktopUseSchema,
     fn: desktopUse,
   },
