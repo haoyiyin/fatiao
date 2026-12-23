@@ -101,11 +101,13 @@ Terminal=false
 EOF
 fi
 
-if [ ! -f /root/Desktop/browser.desktop ]; then
+# Always refresh browser.desktop so upgraded volumes get the loopback CDP endpoint
+# (127.0.0.1:9222 inside the container; never published on the host).
+if [ ! -f /root/Desktop/browser.desktop ] || ! grep -q -- '--remote-debugging-port=9222' /root/Desktop/browser.desktop 2>/dev/null; then
   cat > /root/Desktop/browser.desktop << 'EOF'
 [Desktop Entry]
 Name=Browser
-Exec=chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu
+Exec=chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1
 Icon=chromium
 Type=Application
 Terminal=false

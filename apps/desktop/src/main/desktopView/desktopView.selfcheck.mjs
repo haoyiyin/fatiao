@@ -22,7 +22,8 @@
  *   C) electron-free wiring: schemas, channel names, handler envelope, source parse_le
  */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -769,7 +770,7 @@ check('H3 docker run argv publishes loopback-only with a dynamic host port', () 
   assert.equal(args[publishAt + 1], '127.0.0.1::6080', 'loopback IP + EMPTY host port (docker picks it)')
   assert.equal(args.includes('0.0.0.0:6080:6080'), false)
   assert.equal(args[0], 'run')
-  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:4')
+  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:5')
   assert.ok(args.includes('fatiao.role=virtual-desktop'), 'the container is labelled for teardown')
   assert.ok(args.includes('fatiao.session=session-1'))
   assert.ok(args.includes('no-new-privileges'))
@@ -965,7 +966,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
   let imageExists = false
   const runner = mkRunner({
     info: { stdout: '27.0.0' },
-    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:4' }),
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:5' }),
     build: () => {
       imageExists = true
       return { stdout: 'Successfully built abc\n' }
@@ -987,7 +988,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.deepEqual(builds[0], [
       'build',
       '-t',
-      'fatiao/virtual-desktop:4',
+      'fatiao/virtual-desktop:5',
       vdSpecDir,
     ])
     const order = runner.calls.map((c) => c[0])
@@ -1231,6 +1232,118 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.equal(r7.code, 1)
     assert.ok(r7.stderr.includes('not running'))
   })
+
+  // #120: execWithStdin sends secret bytes on stdin only (never argv/env).
+  {
+    const stdinCalls = []
+    const stdinRunner = async (args, stdinData, opts) => {
+      stdinCalls.push({ args, stdinData, opts })
+      return { code: 0, stdout: '{"ok":true}', stderr: '' }
+    }
+    const runner7 = mkRunner({
+      info: { stdout: '27.0.0' },
+      inspect: { stdout: 'running\n' },
+      port: { stdout: '127.0.0.1:49156\n' },
+    })
+    const vd7 = createContainerDesktop({ runner: runner7, stdinRunner, sleep: noSleep, portAttempts: 1 })
+    await vd7.start('stdin-test')
+    const payload = JSON.stringify({ username: 'alice', password: 'SUPER-SECRET-PW' })
+    const r8 = await vd7.execWithStdin(
+      'stdin-test',
+      ['python3', '/usr/local/bin/fatiao-fill-credential.py'],
+      payload,
+      { timeoutMs: 4321 },
+    )
+    check('J8 manager.execWithStdin returns runner output', () => {
+      assert.equal(r8.code, 0)
+      assert.equal(r8.stdout, '{"ok":true}')
+    })
+    check('J8b execWithStdin argv is docker exec -i <container> <argv>', () => {
+      const call = stdinCalls[0]
+      assert.ok(call, 'stdin runner was not called')
+      assert.deepEqual(call.args.slice(0, 3), ['exec', '-i', containerNameFor('stdin-test')])
+      assert.deepEqual(call.args.slice(3), ['python3', '/usr/local/bin/fatiao-fill-credential.py'])
+      assert.equal(call.args.includes('SUPER-SECRET-PW'), false, 'secret must never be in argv')
+      assert.equal(JSON.stringify(call.args).includes('SUPER-SECRET-PW'), false)
+    })
+    check('J8c execWithStdin delivers payload via stdin and forwards timeout', () => {
+      assert.equal(stdinCalls[0].stdinData, payload)
+      assert.equal(stdinCalls[0].opts.timeoutMs, 4321)
+    })
+
+    const nonzeroRunner = async () => ({ code: 7, stdout: '', stderr: 'helper failed' })
+    const vd8 = createContainerDesktop({ runner: runner7, stdinRunner: nonzeroRunner, sleep: noSleep, portAttempts: 1 })
+    await vd8.start('stdin-fail')
+    const r9 = await vd8.execWithStdin('stdin-fail', ['python3', 'x.py'], '{}')
+    check('J9 execWithStdin preserves non-zero exit', () => {
+      assert.equal(r9.code, 7)
+      assert.equal(r9.stderr, 'helper failed')
+    })
+
+    const vd9 = createContainerDesktop({ runner: runner7, stdinRunner, sleep: noSleep, portAttempts: 1 })
+    const r10 = await vd9.execWithStdin('stdin-test', [], 'payload')
+    check('J10 execWithStdin validates argv length > 0', () => {
+      assert.equal(r10.code, 1)
+      assert.ok(r10.stderr.includes('argv'))
+    })
+  }
+
+  // #120: real default stdin runner uses spawn('docker', ['exec','-i',...])
+  // (fake docker on PATH), delivers stdin, honors non-zero exit and timeout.
+  {
+    const binDir = mkdtempSync(join(tmpdir(), 'fatiao-fake-docker-'))
+    const oldPath = process.env.PATH ?? ''
+    try {
+      const fakeDocker = join(binDir, 'docker')
+      writeFileSync(
+        fakeDocker,
+        `#!/bin/sh
+if [ "$FAKE_DOCKER_SLEEP" = "1" ]; then sleep 2; fi
+if [ "$FAKE_DOCKER_FAIL" = "1" ]; then echo "bad docker" >&2; exit 5; fi
+printf 'argv:%s\n' "$*"
+cat
+`,
+      )
+      chmodSync(fakeDocker, 0o755)
+      process.env.PATH = `${binDir}${process.platform === 'win32' ? ';' : ':'}${oldPath}`
+      const statusRunner = mkRunner({
+        info: { stdout: '27.0.0' },
+        inspect: { stdout: 'running\n' },
+        port: { stdout: '127.0.0.1:49157\n' },
+      })
+      const vd10 = createContainerDesktop({ runner: statusRunner, sleep: noSleep, portAttempts: 1 })
+      await vd10.start('real-stdin')
+      delete process.env.FAKE_DOCKER_SLEEP
+      delete process.env.FAKE_DOCKER_FAIL
+      const ok = await vd10.execWithStdin('real-stdin', ['cat'], 'hello-stdin')
+      check('J11 default spawn runner passes argv and stdin', () => {
+        assert.equal(ok.code, 0)
+        assert.ok(ok.stdout.includes('exec -i '), ok.stdout)
+        assert.ok(ok.stdout.includes(containerNameFor('real-stdin')), ok.stdout)
+        assert.ok(ok.stdout.includes('hello-stdin'), ok.stdout)
+      })
+      process.env.FAKE_DOCKER_FAIL = '1'
+      const failed = await vd10.execWithStdin('real-stdin', ['cat'], 'x')
+      delete process.env.FAKE_DOCKER_FAIL
+      check('J12 default spawn runner preserves non-zero exit', () => {
+        assert.equal(failed.code, 5)
+        assert.ok(failed.stderr.includes('bad docker'))
+      })
+      process.env.FAKE_DOCKER_SLEEP = '1'
+      const t0 = Date.now()
+      const timedOut = await vd10.execWithStdin('real-stdin', ['cat'], 'x', { timeoutMs: 80 })
+      delete process.env.FAKE_DOCKER_SLEEP
+      check('J13 default spawn runner enforces timeout', () => {
+        assert.notEqual(timedOut.code, 0)
+        assert.ok(Date.now() - t0 < 1500, `timeout took ${Date.now() - t0}ms`)
+      })
+    } finally {
+      process.env.PATH = oldPath
+      delete process.env.FAKE_DOCKER_SLEEP
+      delete process.env.FAKE_DOCKER_FAIL
+      rmSync(binDir, { recursive: true, force: true })
+    }
+  }
 }
 
 {
@@ -1423,6 +1536,14 @@ check('F18b the image installs what the launcher needs', () => {
   }
   assert.match(launcher, /websockify --web "\$\{WEB_ROOT\}" "\$\{PORT\}" 127\.0\.0\.1:5900/)
   assert.equal(/#!/.test(launcher.slice(0, 2)), true, 'launcher.sh starts with a shebang')
+  // #120: loopback-only CDP flags in desktop icon + stdin-only helper shipped.
+  assert.match(launcher, /--remote-debugging-port=9222/)
+  assert.match(launcher, /--remote-debugging-address=127\.0\.0\.1/)
+  assert.match(launcher, /grep -q -- '--remote-debugging-port=9222' \/root\/Desktop\/browser\.desktop/)
+  assert.equal(/EXPOSE\s+9222/.test(dockerfile), false, 'CDP port must never be EXPOSEd')
+  assert.match(dockerfile, /COPY fill_credential\.py \/usr\/local\/bin\/fatiao-fill-credential\.py/)
+  assert.match(dockerfile, /chmod 0755[^\n]*fatiao-fill-credential\.py/)
+  assert.equal(existsSync(join(vdDir, 'fill_credential.py')), true, 'missing fill_credential.py')
 })
 
 // #273 real-device bug: the container came up but the embedded viewer sat on TigerVNC's

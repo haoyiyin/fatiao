@@ -14,7 +14,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: fatiao/virtual-desktop:4
+    image: fatiao/virtual-desktop:5
     container_name: fatiao-vd-compose
     labels:
       fatiao.role: virtual-desktop
