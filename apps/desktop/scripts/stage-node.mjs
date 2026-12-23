@@ -163,10 +163,11 @@ async function findBadSymlinks(root, rel = '', out = []) {
   return out
 }
 
-/** Staged payload runs only where the host OS matches the target OS class. */
+/** Staged payload runs only where the host OS and CPU architecture both match the target platform. */
 function hostCanExec(platform) {
   const host = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
-  return host === platform.split('-')[0]
+  const [targetOs, targetArch] = platform.split('-')
+  return host === targetOs && process.arch === targetArch
 }
 
 /** Exec smoke: prove the staged node — and, posix, npm THROUGH ITS SYMLINK — actually runs. */
