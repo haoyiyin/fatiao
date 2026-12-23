@@ -31,7 +31,7 @@ for (const rel of [
   assert.ok(!src.includes('@earendil-works/pi-coding-agent'), `${rel} must not reference pi-coding-agent`)
 }
 
-const { toApiToolName, fromApiToolName, isMcpToolName, MEMORY_TOOL_NAMES, HARNESS_TOOL_NAMES } = await import('./agent/piToolNames.ts')
+const { toApiToolName, fromApiToolName, isMcpToolName, MEMORY_TOOL_NAMES } = await import('./agent/piToolNames.ts')
 assert.equal(toApiToolName('mouse.moveTo'), 'mouse_moveTo')
 assert.equal(fromApiToolName('mouse_moveTo'), 'mouse.moveTo')
 assert.equal(toApiToolName('plugin.weather.get-forecast'), 'plugin_weather_get-forecast')
@@ -40,7 +40,8 @@ assert.equal(toApiToolName('mcp__srv__tool'), 'mcp__srv__tool')
 assert.equal(fromApiToolName('mcp__srv__tool'), 'mcp__srv__tool')
 assert.equal(isMcpToolName('mcp__srv__tool'), true)
 assert.ok(MEMORY_TOOL_NAMES.includes('memory'))
-assert.ok(HARNESS_TOOL_NAMES.includes('harness_list'))
+assert.equal(typeof toApiToolName('skill.author'), 'string')
+assert.equal(toApiToolName('skill.author'), 'skill_author')
 
 const { readPluginManifestFile, readPluginManifestFailure } = await import('./pluginManifest.ts')
 const tmp = join(tmpdir(), `fatiao-boot-peel-${process.pid}-${Date.now()}`)

@@ -41,6 +41,12 @@ export type RunAgentGoalOpts = {
    */
   hiddenUserTurn?: boolean
   /**
+   * Generic opt-in for silent-reply handling: when true the host buffers
+   * assistant text/thinking and suppresses the `SILENT` sentinel and its
+   * background notice.
+   */
+  allowSilentReply?: boolean
+  /**
    * #249 — the bot this run belongs to. Omitted ⇒ resolved from the session
    * index / the session id shape (`main_<botId>`) ⇒ `default`. A pack that runs
    * work for another bot passes it explicitly; nothing else has to.

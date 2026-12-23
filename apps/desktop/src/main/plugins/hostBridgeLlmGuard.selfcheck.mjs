@@ -5,7 +5,7 @@
  *
  * Pins the raised per-pack LLM in-flight cap (MAX_LLM_HOST_INFLIGHT_PER_PACK = 4)
  * and proves the REAL guard path (callHostService → callLlmHostService) accepts a
- * legitimate run-end burst (review + flush + consolidate + refineOnce) while
+ * legitimate run-end burst (review + flush + consolidate) while
  * still failing closed above the cap. Imported standalone: hostBridge.ts has no
  * runtime electron/pluginManifest imports (`import type` only) and its one
  * runtime repo import (agent/agentToolRunContext) is resolved through the shim
@@ -51,7 +51,6 @@ check('cap constant is the raised value 4', MAX_LLM_HOST_INFLIGHT_PER_PACK === 4
 // One dispatch point per service; per-test handlers swap `currentHandler`.
 let currentHandler = null
 provideHostService('completeOnce', (args) => currentHandler(args))
-provideHostService('refineOnce', (args) => currentHandler(args))
 
 function makeGate() {
   let release
@@ -85,15 +84,6 @@ function makeGate() {
     fifth instanceof Error && /completeOnce busy/.test(fifth.message) && /limit 4/.test(fifth.message),
   )
 
-  const refine = await callHostService('refineOnce', { op: 'run' }, SLUG).then(
-    () => null,
-    (e) => e,
-  )
-  check(
-    'refineOnce shares the same per-pack counter and is busy while 4 completeOnce are in flight',
-    refine instanceof Error && /refineOnce busy/.test(refine.message),
-  )
-
   check('counter never exceeded the cap after the rejections', inflightLlmHostCalls(SLUG) === 4)
   release()
   const resolved = await Promise.all(four)
@@ -116,13 +106,13 @@ function makeGate() {
   const calls = [
     callHostService('completeOnce', { user: 'a' }, SLUG),
     callHostService('completeOnce', { user: 'b' }, SLUG),
-    callHostService('refineOnce', { op: 'run' }, SLUG),
-    callHostService('refineOnce', { op: 'run' }, SLUG),
+    callHostService('completeOnce', { user: 'c' }, SLUG),
+    callHostService('completeOnce', { user: 'd' }, SLUG),
   ]
-  check('mixed 2 completeOnce + 2 refineOnce accepted (shared counter)', inflightLlmHostCalls(SLUG) === 4)
+  check('4 concurrent completeOnce accepted (shared counter)', inflightLlmHostCalls(SLUG) === 4)
   release()
   await Promise.all(calls)
-  check('slots released after mixed burst', inflightLlmHostCalls(SLUG) === 0)
+  check('slots released after burst', inflightLlmHostCalls(SLUG) === 0)
 
   const boom = await callHostService('completeOnce', { user: 'boom' }, SLUG).then(
     () => null,

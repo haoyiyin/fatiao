@@ -2,8 +2,8 @@
 //
 // The host caps in-flight single-shot LLM calls per pack
 // (hostBridge.MAX_LLM_HOST_INFLIGHT_PER_PACK = 4) and rejects over-limit calls
-// with a "busy" error. A run-end learn burst (review + flush + consolidate + the
-// refineOnce seam) can exceed that, and the old code dropped each rejected call
+// with a "busy" error. A run-end learn burst (review + flush + consolidate) can
+// exceed that, and the old code dropped each rejected call
 // -> learning silently degraded.
 //
 // This module keeps the memory runtime's LLM calls SERIAL (concurrency 1, <= the

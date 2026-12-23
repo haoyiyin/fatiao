@@ -639,6 +639,32 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   // #118: memory / automation moved into the host (memory keeps data/ in place).
   'memory',
   'automation',
+  // #119: 7 locale packs, 13 API-key provider packs, 2 duplicate OAuth provider
+  // packs, the chime and the evolution pack retired into host-owned features.
+  'locale-ar',
+  'locale-es',
+  'locale-ja',
+  'locale-ko',
+  'locale-ru',
+  'locale-vi',
+  'locale-zh-hant',
+  'provider-anthropic',
+  'provider-azure',
+  'provider-deepseek',
+  'provider-google',
+  'provider-groq',
+  'provider-minimax',
+  'provider-mistral',
+  'provider-moonshot',
+  'provider-openai',
+  'provider-openrouter',
+  'provider-qwen',
+  'provider-xai',
+  'provider-zai',
+  'provider-github-copilot',
+  'provider-openai-codex',
+  'three-tone-chime',
+  'evolution',
 ])
 
 /**

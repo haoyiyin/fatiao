@@ -116,8 +116,6 @@ const PATHLESS_READ_TOOLS: ReadonlySet<string> = new Set([
   'plugin_ask_question',
   'memory_search',
   'session_search',
-  'harness_list',
-  'harness_get',
 ])
 
 /** The explicit path argument keys a read-only file tool may use. */
@@ -320,8 +318,8 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
     label: 'Tier 1 — read-only builtin tools',
     why:
       'Pure reads + bookkeeping (read / file_search / file_grep / skill_list / plugin_list / ' +
-      'plugin_knowledge_ask / todo / ask_question / memory_search / session_search / ' +
-      'harness_list / harness_get). A read cannot change the world, and the ' +
+      'plugin_knowledge_ask / todo / ask_question / memory_search / session_search). ' +
+      'A read cannot change the world, and the ' +
       'question tool is already a human gate. Wave 5 高-1: a read that carries an ' +
       'explicit path is exempt only when it stays inside the session cwd or a read ' +
       'root (see isSafeReadTool); a pathless read has nothing to contain.',

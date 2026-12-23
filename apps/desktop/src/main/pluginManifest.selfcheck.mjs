@@ -549,7 +549,7 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
     .filter((d) => d.isDirectory())
     .map((d) => d.name)
     .sort()
-  check(`bundled packs are present (${dirs.length})`, dirs.length > 10)
+  check(`bundled packs are present (${dirs.length})`, dirs.length >= 5)
   for (const name of dirs) {
     const dir = joinPath(packsRoot, name)
     if (!existsSync(joinPath(dir, 'plugin.json'))) continue

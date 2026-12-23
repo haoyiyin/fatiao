@@ -290,16 +290,21 @@ grepCheck('pluginRuntime forwards the caller slug to both key services', 'apps/d
   'saveProviderKey(args, callerSlug)',
   'providerKeyStatus(args, callerSlug)',
 ])
-grepCheck('pluginRuntime registers the three provider-OAuth services', 'apps/desktop/src/main/pluginRuntime.ts', [
-  "provideHostService('providerOAuthLogin'",
-  "provideHostService('providerOAuthLogout'",
-  "provideHostService('providerOAuthCancel'",
-])
-grepCheck('hostBridge allows the three provider-OAuth services', 'apps/desktop/src/main/plugins/hostBridge.ts', [
-  "'providerOAuthLogin'",
-  "'providerOAuthLogout'",
-  "'providerOAuthCancel'",
-])
+check(
+  'pluginRuntime no longer registers retired provider-OAuth services',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/pluginRuntime.ts'), 'utf-8')
+    return ['providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'].every((n) => !src.includes(`provideHostService('${n}'`))
+  })(),
+)
+check(
+  'hostBridge allowlist no longer admits retired provider-OAuth services',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/plugins/hostBridge.ts'), 'utf-8')
+    const line = src.split('\n').find((l) => l.includes('HOST_SERVICE_ALLOWLIST')) ?? ''
+    return ['providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'].every((n) => !line.includes(`'${n}'`))
+  })(),
+)
 grepCheck('modelAuth skips adopted packs before the URL/DNS checks', 'apps/desktop/src/main/agent/modelAuth.ts', [
   'if (provider.providerId) continue',
 ])
@@ -333,11 +338,15 @@ grepCheck('modelAuthInteraction owns the answer channel + pending registry', 'ap
   'export function createAuthInteraction',
   'const pendingPrompts = new Map',
 ])
-grepCheck('modelAuthInteraction drives rt.login/rt.logout for oauth', 'apps/desktop/src/main/agent/modelAuthInteraction.ts', [
-  "runtime.login(providerId, 'oauth'",
-  'runtime.logout(providerId)',
-  'activeAbortController.abort()',
-])
+check(
+  'modelAuthInteraction keeps host OAuth interaction and drops provider-pack login plumbing',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/agent/modelAuthInteraction.ts'), 'utf-8')
+    return src.includes('export function createAuthInteraction') &&
+      src.includes('export function rejectAllPending') &&
+      !/providerOAuthLogin|activeAbortController/.test(src)
+  })(),
+)
 check(
   'modelAuth key precedence: sealed store → static apiKey → config-key',
   (() => {

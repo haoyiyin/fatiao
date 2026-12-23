@@ -470,15 +470,16 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     'the notifyRunDone call is not fire-and-forget with a catch',
   )
   check(
-    "#183: agentIpc decides `silent` from the run's last assistant text (SILENT / empty)",
-    /silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply\(lastAssistantText\(sessionId, handle\.runId\)\)/.test(agentIpcSrc),
+    "#183: agentIpc decides `silent` from the run's last assistant text (SILENT / empty) via generic allowSilentReply",
+    /silent: ok && allowSilentReply === true && isSilentRunReply\(lastAssistantText\(sessionId, handle\.runId\)\)/.test(agentIpcSrc),
     'agentIpc stopped computing the silent flag for the notice',
   )
   check(
-    '#183: the silent flag is scoped to proactive — no other background run loses its notice',
-    /const PROACTIVE_CALLER_SLUG = 'proactive'/.test(agentIpcSrc) &&
+    '#183: the silent flag is opt-in via generic allowSilentReply — no hardcoded proactive slug',
+    /const holdSilentReply = allowSilentReply === true \|\| callerSlug === REACTION_CALLER_SLUG/.test(agentIpcSrc) &&
+      !/PROACTIVE_CALLER_SLUG/.test(agentIpcSrc) &&
       !/silent: ok && isSilentRunReply/.test(agentIpcSrc),
-    'the silent flag applies to every background run, not just proactive',
+    'the silent flag is missing the generic opt-in or still hardcodes proactive',
   )
   check(
     "the notice title comes from the session index so an automation job is named",

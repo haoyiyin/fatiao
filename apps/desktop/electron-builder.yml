@@ -84,12 +84,6 @@ extraResources:
     # 随包只剩 provider-* 与内置能力包。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
     filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!knowledge{,/**}', '!proactive{,/**}']
-  # Sound alerts (system.beep / system.playSound, owned by the notify pack).
-  # Never packaged before this change, so process.resourcesPath/sounds/done.wav
-  # could not resolve and playSound always fell back to the plain alert tone.
-  # Keep this identical in both builder configs.
-  - from: resources/sounds
-    to: sounds
   # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
   - from: resources/workshop
     to: workshop

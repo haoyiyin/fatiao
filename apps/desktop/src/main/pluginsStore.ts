@@ -33,7 +33,6 @@ import { emitHostLifecycle } from './plugins/hostBridge'
 import { bundledCatalog } from './marketplace/catalog'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
 import { closePackWindows } from './pluginHost/packWindows'
-import { buildStandardProviderClientJs } from './pluginHost/standardProviderTemplate'
 
 // ── Types ──
 
@@ -2030,8 +2029,6 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
     let clientJs: string | null = null
     if (existsSync(clientPath)) {
       clientJs = readFileSync(clientPath, 'utf-8')
-    } else if (manifest.bricks?.includes('provider')) {
-      clientJs = buildStandardProviderClientJs(pluginDir, ent.name)
     }
     if (!clientJs || !clientJs.trim()) continue
     const name = manifest.name

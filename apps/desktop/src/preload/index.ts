@@ -315,6 +315,12 @@ const api = {
   // `modelAuth:event` + `modelAuth:prompt` stay: they are the host's push
   // channels for an in-flight login and the card listens on them.
   // Custom Models
+  modelAuthListApiKeyProviders: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listApiKeyProviders'),
+  modelAuthSaveApiKeyProvider: (params: { slug: string; apiKey?: string; endpoint?: string; host?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:saveApiKeyProvider', params),
+  modelAuthClearApiKeyProvider: (params: { slug: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:clearApiKeyProvider', params),
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),
   modelAuthUpsertCustomModel: (input: unknown): Promise<unknown> =>

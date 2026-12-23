@@ -48,7 +48,6 @@ import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import { getTool, invokeTool } from './tools/registry'
 import { isDeniedToolName } from './tools/denyList'
 import { toolCapability } from './agent/bridgePolicy'
-import { readStandardProviderMeta, registerStandardProviderBackend } from './pluginHost/standardProviderTemplate'
 
 
 // ── Types ──
@@ -271,23 +270,6 @@ async function doLoadPackBackend(
   const backendFile = manifest?.backend ?? 'backend.js'
   const backendPath = join(packRoot, backendFile)
   if (!existsSync(backendPath)) {
-    // Fallback to standard provider template if manifest declares provider brick and meta is readable.
-    if (manifest?.bricks && manifest.bricks.includes('provider')) {
-      const meta = readStandardProviderMeta(packRoot, slug)
-      if (meta) {
-        const bridge = createHostBridge(slug, manifest)
-        try {
-          registerStandardProviderBackend(bridge as any, packRoot, slug)
-        } catch (err) {
-          // Roll back any partial registration before rethrowing.
-          await disposePackBackend(slug).catch(() => {})
-          throw new Error(
-            `[pluginRuntime] standard provider backend registration failed for pack '${slug}': ${err instanceof Error ? err.message : String(err)}`,
-          )
-        }
-        return
-      }
-    }
     return // backends optional; silent
   }
 
@@ -887,12 +869,21 @@ export async function provideHostServices(): Promise<void> {
     // resolution order (explicit → session index → id shape → default) lives in
     // `paths.resolveBotId`, and doing it once here means the approval audit and
     // the cascade guard see the SAME answer.
-    const a = (args && typeof args === 'object' ? args : {}) as { sessionId?: unknown; botId?: unknown }
+    const a = (args && typeof args === 'object' ? args : {}) as {
+      sessionId?: unknown
+      botId?: unknown
+      allowSilentReply?: unknown
+    }
     const sessionId = typeof a.sessionId === 'string' ? a.sessionId : ''
     const passed = typeof a.botId === 'string' && a.botId ? a.botId : undefined
+    const generic = args && typeof args === 'object' ? (args as Record<string, unknown>) : {}
+    const forwarded: Record<string, unknown> = {
+      ...generic,
+      ...(typeof a.allowSilentReply === 'boolean' ? { allowSilentReply: a.allowSilentReply } : {}),
+    }
     args = sessionId
-      ? { ...(args as object), botId: passed ?? resolveBotId(undefined, sessionBotId(sessionId), sessionId) }
-      : (args as object)
+      ? { ...forwarded, botId: passed ?? resolveBotId(undefined, sessionBotId(sessionId), sessionId) }
+      : forwarded
     // Keep the `callerSlug ? { ...(args as object), callerSlug }` shape: the
     // background-notice gate pins this passthrough textually, and the marker is
     // what tells agentIpc which silent-capable pack started the run.
@@ -1004,30 +995,10 @@ export async function provideHostServices(): Promise<void> {
     // slug-bound: ignore any slug in args, return caller's config unmasked
     return readPluginConfig(join(pluginsRoot(dataRoot), callerSlug))
   })
-  // Cross-pack store seam: the evolution pack applies memory-kind refinements
-  // through this name; the host owns the memory store now (the pack is retired),
-  // so this calls the host executor directly instead of routing to a pack.
+  // Cross-pack memory store seam: routes directly to the host executor.
   provideHostService('memoryOps', async (args) => {
     const { executeHostMemoryOps } = await import('./memory/index')
     return executeHostMemoryOps(getAutomationsDataRoot(), args)
-  })
-  // Cross-pack auto-refine seam: the memory pack fires this at its N-turn review;
-  // the evolution pack owns the reviewAutoRefine gate + one refineHarnessOnce
-  // pass. Packs cannot reach an LLM themselves (backends never import host
-  // modules, and the worker seat cannot serialize functions over host_call), so
-  // the host builds a one-shot completion here and passes it on the service
-  // call. The caller's own args stay JSON — this works from both seats.
-  provideHostService('refineOnce', async (args) => {
-    const { invokeServiceByName } = await import('./plugins/hostBridge')
-    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
-    if (a.op !== 'run') return invokeServiceByName('refineOnce', a)
-    const { makeRefineCompleteSimple } = await import('./agent/refineOnceLlm')
-    const completeSimple = await makeRefineCompleteSimple()
-    if (!completeSimple) {
-      console.warn('[hostBridge] refineOnce: no model available, auto-refine skipped')
-      return { ok: false, code: 'E_NOT_WIRED', message: 'no model available for auto-refine' }
-    }
-    return invokeServiceByName('refineOnce', { ...a, completeSimple })
   })
   // Tool-approval seam: the sandbox worker's `tool_call` hook asks the host for
   // a verdict (the worker has no session/runtime of its own for this, and one
@@ -1056,7 +1027,7 @@ export async function provideHostServices(): Promise<void> {
   // never import host modules, the worker seat cannot serialize functions over
   // host_call, and the PINNED pi (apps/desktop node_modules) ModelRegistry has
   // no `complete` (root node_modules is a newer pi; don't trust it). The host
-  // builds the SAME bridge refineOnce uses and answers with plain text so any
+  // builds a one-shot completion bridge and answers with plain text so any
   // pack can ask `completeOnce({ system, user })`.
   provideHostService('completeOnce', async (args) => {
     const a = (args && typeof args === 'object' ? args : {}) as { system?: unknown; user?: unknown }
@@ -1098,21 +1069,6 @@ export async function provideHostServices(): Promise<void> {
   provideHostService('providerKeyStatus', async (args, callerSlug) => {
     const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
     return providerKeyStatus(args, callerSlug)
-  })
-  // provider-plugin-split：provider pack 的登录/退出/取消也走宿主。交互对象仍是
-  // 被删掉那个设置页用的 createAuthInteraction（复用 modelAuth:event /
-  // modelAuth:prompt 两条窗口通道），pack 永远看不到凭证本体；callerSlug 是绑定。
-  provideHostService('providerOAuthLogin', async (args, callerSlug) => {
-    const { providerOAuthLogin } = await import('./agent/modelAuthInteraction')
-    return providerOAuthLogin(args, callerSlug)
-  })
-  provideHostService('providerOAuthLogout', async (args, callerSlug) => {
-    const { providerOAuthLogout } = await import('./agent/modelAuthInteraction')
-    return providerOAuthLogout(args, callerSlug)
-  })
-  provideHostService('providerOAuthCancel', async () => {
-    const { providerOAuthCancel } = await import('./agent/modelAuthInteraction')
-    return providerOAuthCancel()
   })
   // #177（用户决定）：主动消息（proactive）功能已删除，所以这里**不再**提供
   // `proactiveTick` —— automation pack 也不再每 30 分钟问一次「值不值得打扰」。

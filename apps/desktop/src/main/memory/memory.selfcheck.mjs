@@ -490,7 +490,7 @@ try {
     await runEndLearn(deps, 'goal + transcript')
     return calls === 1
   })
-  await check('learn: refineOnce seam fires exactly at the N-turn review', async () => {
+  await check('learn: retired refineOnce seam never fires at the N-turn review', async () => {
     resetMemoryLearn('learn-seam')
     const calls = []
     const seamDeps = {
@@ -503,17 +503,9 @@ try {
         return Promise.resolve({ ok: true, refined: false })
       },
     }
-    for (let i = 0; i < 9; i++) onAssistantTurnEnd(seamDeps, `snippet ${i}`)
-    if (calls.length !== 0) return false
-    onAssistantTurnEnd(seamDeps, 'snippet 10')
+    for (let i = 0; i < 10; i++) onAssistantTurnEnd(seamDeps, `snippet ${i}`)
     await new Promise((r) => setTimeout(r, 20))
-    return (
-      calls.length === 1 &&
-      calls[0].name === 'refineOnce' &&
-      calls[0].args.op === 'run' &&
-      calls[0].args.trigger === 'auto-refine' &&
-      calls[0].args.trajectory === 'snippet 10'
-    )
+    return calls.length === 0
   })
   await check('learn: correction save rate-limited to every 3 turns', async () => {
     resetMemoryLearn('learn-7')
@@ -566,7 +558,7 @@ try {
     await new Promise((r) => setTimeout(r, 20))
     return typeof piHandlers.get('agent_settled')[0] === 'function'
   })
-  await check('pi hook: N-turn review reaches api.hostCall(refineOnce)', async () => {
+  await check('pi hook: N-turn review never reaches hostCall(refineOnce)', async () => {
     const calls = []
     const seamApi = {
       ...api,
@@ -588,7 +580,7 @@ try {
     const message = { role: 'assistant', content: [{ type: 'text', text: 'assistant text' }] }
     for (let i = 0; i < 10; i++) seamHandlers.get('message_end')[0]({ message }, ctx)
     await new Promise((r) => setTimeout(r, 20))
-    return calls.some((c) => c.name === 'refineOnce' && c.args.op === 'run' && c.args.trigger === 'auto-refine')
+    return !calls.some((c) => c.name === 'refineOnce')
   })
   await check('pi hook: agent_settled runs learn flush (>=6 turns)', async () => {
     const handler = piHandlers.get('message_end')[0]

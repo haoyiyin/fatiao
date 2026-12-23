@@ -134,9 +134,8 @@ export interface HostMemoryOpsArgs {
 }
 
 /**
- * Host service entry point for `pluginRuntime.ts`'s `memoryOps` bridge service
- * (evolution pack finishes memory refinements through it). Mirrors the old
- * pack backend's `memoryOps` service verbatim.
+ * Host service entry point for `pluginRuntime.ts`'s `memoryOps` bridge service.
+ * Mirrors the old pack backend's `memoryOps` service verbatim.
  */
 export async function executeHostMemoryOps(dataRoot: string, rawArgs: unknown): Promise<unknown> {
   const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as HostMemoryOpsArgs

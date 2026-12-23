@@ -107,8 +107,8 @@ section('packaging config (both electron-builder ymls)')
     )
   }
   check(
-    YMLS.every((rel) => /\n\s*to:\s*sounds/.test(read(rel))),
-    'both ymls package resources/sounds → sounds (system.playSound asset)',
+    YMLS.every((rel) => !/from:\s*resources\/sounds/.test(read(rel))),
+    'both ymls no longer package the retired resources/sounds asset',
   )
   check(
     YMLS.every((rel) => /\n\s*to:\s*tray\/trayTemplate\.png/.test(read(rel))),
