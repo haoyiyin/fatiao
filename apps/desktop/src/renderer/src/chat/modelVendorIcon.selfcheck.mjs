@@ -10,8 +10,9 @@
  *      multi-vendor gateways, OAuth login sentinels, label fallback, gateway brand
  *      fallback, and unknown/empty values.
  *   2. SOURCE CONTRACT — ModelVendorIcon renders BrainIcon for unknown vendors,
- *      covers every KNOWN_MODEL_VENDORS id, uses the shared 16px viewBox/currentColor
- *      contract and has no hardcoded colours or external icon packages.
+ *      covers every KNOWN_MODEL_VENDORS id with non-empty 24x24 path data, uses the
+ *      shared 14px viewBox/currentColor/evenodd contract and has no hardcoded colours
+ *      or external icon packages.
  *   3. NEGATIVE CONTROLS — mutated sources are rejected by the same guards.
  */
 import assert from 'node:assert/strict'
@@ -308,11 +309,16 @@ function vendorIconGuardFailures(rawSrc) {
   if (!/vendor === 'unknown'[\s\S]{0,120}<BrainIcon\s*\/>/.test(src)) {
     failures.push('unknown vendors must render <BrainIcon />')
   }
-  if (!src.includes('viewBox="0 0 16 16"')) failures.push('missing 16px viewBox')
+  if (!src.includes('viewBox="0 0 24 24"')) failures.push('missing 24px viewBox')
+  if (!src.includes('width={14}')) failures.push('missing width={14}')
+  if (!src.includes('height={14}')) failures.push('missing height={14}')
+  if (!src.includes('fill="currentColor"')) failures.push('missing currentColor fill')
+  if (!src.includes('fillRule="evenodd"')) failures.push('missing fillRule=evenodd')
   if (!src.includes('aria-hidden="true"')) failures.push('missing aria-hidden')
   if (!src.includes('focusable="false"')) failures.push('missing focusable=false')
   if (!src.includes('data-ft-vendor-icon={vendor}')) failures.push('missing data-ft-vendor-icon={vendor}')
   if (!src.includes("style={{ display: 'block' }}")) failures.push('missing display block style')
+  if (src.includes('verticalAlign')) failures.push('glyphs must not use verticalAlign')
   if (!src.includes('currentColor')) failures.push('glyphs must draw with currentColor')
   if (/#[0-9a-fA-F]{3,8}\b/.test(src)) failures.push('hardcoded hex colour found')
   if (/\brgba?\s*\(/i.test(src)) failures.push('hardcoded rgb/rgba colour found')
@@ -326,11 +332,13 @@ function vendorIconGuardFailures(rawSrc) {
     }
   }
 
-  const mapMatch = /const VENDOR_GLYPHS: Record<ModelVendorId, JSX\.Element> = \{([\s\S]*?)\n\}\n/.exec(src)
+  const mapMatch = /const VENDOR_PATHS: Record<ModelVendorId, readonly VendorPath\[\]> = \{([\s\S]*?)\n\}\n/.exec(src)
   if (!mapMatch) {
-    failures.push('VENDOR_GLYPHS map not found')
+    failures.push('VENDOR_PATHS map not found')
   } else {
-    const keys = [...mapMatch[1].matchAll(/^  ([a-z]+):/gm)].map((m) => m[1])
+    const body = mapMatch[1]
+    const entries = [...body.matchAll(/^  ([a-z]+): \[\n([\s\S]*?)\n  \],$/gm)]
+    const keys = entries.map((m) => m[1])
     for (const id of KNOWN_MODEL_VENDORS) {
       if (!keys.includes(id)) failures.push(`missing glyph for ${id}`)
     }
@@ -340,8 +348,12 @@ function vendorIconGuardFailures(rawSrc) {
     if (keys.length !== KNOWN_MODEL_VENDORS.length) {
       failures.push(`glyph key count ${keys.length} != ${KNOWN_MODEL_VENDORS.length}`)
     }
-    if ((mapMatch[1].match(/currentColor/g) ?? []).length < KNOWN_MODEL_VENDORS.length) {
-      failures.push('not every vendor glyph uses currentColor')
+    for (const [, id, entryBody] of entries) {
+      const ds = [...entryBody.matchAll(/\bd:\s*"([^"]*)"/g)].map((m) => m[1])
+      if (ds.length === 0) failures.push(`glyph ${id} has no path data`)
+      for (const d of ds) {
+        if (d.trim().length === 0) failures.push(`glyph ${id} has empty path data`)
+      }
     }
   }
   return failures
@@ -369,15 +381,19 @@ check('BrainIcon.tsx uses display block for exact flex centring',
 checkThrows('NEG unknown branch loses BrainIcon fallback',
   () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'return <BrainIcon />', 'return null')), []))
 checkThrows('NEG a vendor glyph is removed',
-  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, '  omp: (', '  ompx: (')), []))
-checkThrows('NEG viewBox drifts off 16',
-  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'viewBox="0 0 16 16"', 'viewBox="0 0 24 24"')), []))
+  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, '  omp: [', '  ompx: [')), []))
+checkThrows('NEG viewBox drifts off 24',
+  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'viewBox="0 0 24 24"', 'viewBox="0 0 16 16"')), []))
+checkThrows('NEG icon size drifts off 14px',
+  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'width={14}', 'width={16}')), []))
+checkThrows('NEG fillRule dropped',
+  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'fillRule="evenodd"', 'fillRule="nonzero"')), []))
 checkThrows('NEG aria-hidden dropped',
   () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'aria-hidden="true"', 'aria-hidden="false"')), []))
 checkThrows('NEG currentColor replaced by a hex colour',
   () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'currentColor', '#123456')), []))
 checkThrows('NEG an rgb colour is injected',
-  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'stroke="currentColor"', 'stroke="rgb(1, 2, 3)"')), []))
+  () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, 'fill="currentColor"', 'fill="rgb(1, 2, 3)"')), []))
 checkThrows('NEG an external icon package import is added',
   () => assert.deepStrictEqual(vendorIconGuardFailures(mutate(iconSrc, "import { BrainIcon } from './BrainIcon'", "import { BrainIcon } from './BrainIcon'\nimport { StarOutlined } from '@ant-design/icons'")), []))
 checkThrows('NEG BrainIcon reverts to verticalAlign',
