@@ -121,7 +121,7 @@ jobs:
 
   build-macos:
     name: macOS arm64
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
@@ -177,7 +177,7 @@ jobs:
 
       - name: Assert native modules match the target platform
         working-directory: apps/desktop
-        run: node ./scripts/rebuild-native.mjs --assert-platform darwin-arm64
+        run: node ./scripts/rebuild-native.mjs --arch arm64 --assert-platform darwin-arm64
 
       - name: Build
         working-directory: apps/desktop
@@ -186,6 +186,14 @@ jobs:
       - name: Package (dmg + zip)
         working-directory: apps/desktop
         run: node ../../node_modules/electron-builder/cli.js --config electron-builder.yml --mac dmg zip --arm64 --publish never
+
+      - name: Verify packaged arm64 bundle
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          file dist-electron/mac-arm64/Fatiao.app/Contents/MacOS/Fatiao | grep -q "arm64"
+          codesign --verify --strict --verbose=2 dist-electron/mac-arm64/Fatiao.app
+          node ./scripts/verify-bundled-payloads.mjs --platform darwin-arm64 --dir dist-electron/mac-arm64/Fatiao.app/Contents/Resources/plugins
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
