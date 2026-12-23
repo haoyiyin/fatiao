@@ -27,7 +27,22 @@ export type ProviderAutoPauseRecord = {
   reason: SharingAutoPauseReason
   pausedAt: string
   autoResumeAt?: string
+  /** Internal background re-check timestamp (issue #109); never exposed as autoResumeAt. */
+  nextCheckAt?: string
   autoResumeEligible: boolean
+}
+
+/** Default background quota re-check delay when upstream omits a reset timestamp. */
+export const NO_RESET_QUOTA_RETRY_MS = 30 * 60 * 1000
+
+/** Hard terminal pause reasons; only these turn the provider switch off. */
+export function isHardSharingPauseReason(reason: SharingAutoPauseReason): boolean {
+  return (
+    reason === 'insufficient_balance' ||
+    reason === 'plan_expired' ||
+    reason === 'account_banned' ||
+    reason === 'quota_unavailable'
+  )
 }
 
 export type SharingQuotaAvailability =

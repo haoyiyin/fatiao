@@ -7,6 +7,7 @@
  */
 
 export type SharingDisplayState = 'on' | 'paused'
+export type SharingProviderDisplayState = 'on' | 'paused' | 'cooling_down' | 'downgraded'
 
 export const DEFAULT_PROVIDER_MAX_CONCURRENCY = 3
 export const DEFAULT_PROVIDER_MAX_RPM = 20
@@ -102,7 +103,7 @@ export type FatiaoSharingProviderItem = {
   providerId: string
   displayName: string
   signedIn: boolean
-  state: SharingDisplayState
+  state: SharingProviderDisplayState
   paused: boolean
   matchedModelCount: number
   matchedModels: string[]
