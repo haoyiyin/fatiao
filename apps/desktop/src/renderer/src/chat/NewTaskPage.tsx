@@ -7,7 +7,6 @@ import { t } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageBar } from './ContextUsageBar'
 import { ComposerSeatMenu } from './ComposerSeatMenu'
-import { BrainIcon } from './BrainIcon'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,

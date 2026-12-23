@@ -699,10 +699,10 @@ function toolbarIcons(label, src, pickerSrc = modelPickerSrc) {
     `${label}: PermissionControls must sit in .ft-composer-outside-left (#272)`,
   )
 
-  // model — the brain (round-2 decision #5), on the picker itself (or the seat
-  // occupant takes the slot). `BrainIcon` is a local inline SVG, not an ant-design
-  // glyph. #238 moved the markup into `ModelPicker.tsx`, so the glyph is asserted in
-  // the file that now owns it — both halves, so losing it anywhere in the chain is red.
+  // model — the model picker renders a per-vendor glyph (falling back to the brain
+  // for unknown vendors) on the picker itself (or the seat occupant takes the slot).
+  // #238 moved the markup into `ModelPicker.tsx`, so the glyph is asserted in the
+  // file that now owns it — both halves, so losing it anywhere in the chain is red.
   const modelTags = allOpenTagsOf(src, 'className="ft-composer-model"')
   need(modelTags.length === 1, `expected one model picker, found ${modelTags.length}`)
   need(/^<ModelPicker\b/.test(modelTags[0]), `the model control must be the ModelPicker listbox, got ${modelTags[0].slice(0, 40)}`)
@@ -711,12 +711,12 @@ function toolbarIcons(label, src, pickerSrc = modelPickerSrc) {
     `${label} must import ModelPicker from ./ModelPicker`,
   )
   need(
-    /import \{ BrainIcon \} from '\.\/BrainIcon'/.test(pickerSrc),
-    'ModelPicker must import BrainIcon from ./BrainIcon',
+    /import \{ ModelVendorIcon \} from '\.\/ModelVendorIcon'/.test(pickerSrc),
+    'ModelPicker must import ModelVendorIcon from ./ModelVendorIcon',
   )
   need(
-    /className="ft-model-picker-prefix"[\s\S]{0,160}?<BrainIcon\s*\/>/.test(stripTsComments(pickerSrc)),
-    'the model picker prefix slot must render <BrainIcon /> (decision #5)',
+    /className="ft-model-picker-prefix"[\s\S]{0,240}?<ModelVendorIcon\b[\s\S]{0,220}?providerId=\{selected\?\.providerId\}[\s\S]{0,120}?value=\{selected\?\.value\}[\s\S]{0,120}?label=\{selected\?\.label\}/.test(stripTsComments(pickerSrc)),
+    'the model picker prefix slot must render <ModelVendorIcon /> for the selected model',
   )
   // …and the star it replaced is gone from the whole file, prefix and rows alike.
   need(!src.includes('StarOutlined'), `${label} still references StarOutlined (decision #5 replaced it with the brain)`)
@@ -750,8 +750,13 @@ neg('an attach button with the icon stripped', (src) => toolbarIcons('ChatCompos
 // applied to the picker source and fed through the same predicate.
 neg('a model picker with the glyph stripped', (mutatedPicker) =>
   toolbarIcons('ChatComposer', chatSrc, mutatedPicker), modelPickerSrc.replace(
-  /className="ft-model-picker-prefix"[\s\S]{0,160}?<BrainIcon\s*\/>/,
-  'className="ft-model-picker-prefix"',
+  /<ModelVendorIcon[\s\S]*?\/>/,
+  '',
+))
+neg('a model picker whose vendor icon import is wrong', (mutatedPicker) =>
+  toolbarIcons('ChatComposer', chatSrc, mutatedPicker), modelPickerSrc.replace(
+  "import { ModelVendorIcon } from './ModelVendorIcon'",
+  "import { ModelVendorIcon } from './BrainIcon'",
 ))
 
 /* ── 4. both composer mounts emit the same structure ──────────────────────── */
@@ -1086,9 +1091,10 @@ function dropdownRowsHaveIcons(src, { requirePermission = false, modelPicker = m
     need(/\bft-composer-option\b/.test(body), `${name} optionRender does not use .ft-composer-option`)
     need(/\bft-composer-option-icon\b/.test(body), `${name} optionRender has no .ft-composer-option-icon slot`)
     need(/\bft-composer-option-label\b/.test(body), `${name} optionRender has no .ft-composer-option-label`)
-    // The icon slot must actually contain an imported ant icon component.
+    // The icon slot must actually contain an imported ant icon component or the
+    // local vendor-glyph component.
     const iconSlot = body.slice(body.indexOf('ft-composer-option-icon'))
-    const iconName = /<([A-Z][A-Za-z0-9]*(?:Outlined|Filled|TwoTone)|BrainIcon)\s*\/?>/.exec(iconSlot)
+    const iconName = /<([A-Z][A-Za-z0-9]*(?:Outlined|Filled|TwoTone)|ModelVendorIcon)\s*\/?>/.exec(iconSlot)
     need(iconName !== null, `${name} optionRender's icon slot is empty — a row without an icon is the D1 defect`)
     const names = new Set()
     for (const m of iconSlot.matchAll(/<([A-Z][A-Za-z0-9]*Outlined)/g)) names.add(m[1])
@@ -1103,8 +1109,13 @@ function dropdownRowsHaveIcons(src, { requirePermission = false, modelPicker = m
     // Row shape: permission is TWO-line (label + desc).
     need(/ft-composer-option-desc/.test(permission), 'the permission rows must keep their 11px description line')
   }
-  // Round-2 decision #5: the model rows carry the brain, not the star.
-  need(/<BrainIcon\s*\/>/.test(model), 'the model rows must use BrainIcon (decision #5)')
+  // Model rows carry the vendor glyph (falling back to the brain in the component),
+  // and the add-model row keeps the plus.
+  need(
+    /import \{ ModelVendorIcon \} from '\.\/ModelVendorIcon'/.test(stripTsComments(modelPicker)),
+    'ModelPicker must import ModelVendorIcon from ./ModelVendorIcon',
+  )
+  need(/<ModelVendorIcon\b/.test(model), 'the model rows must use ModelVendorIcon')
   need(/<PlusOutlined\s*\/>/.test(model), 'the add-model row must use PlusOutlined')
   // Models stay single-line (no description line under the name).
   need(!/ft-composer-option-desc/.test(model), 'model rows must stay single-line (no description line)')
@@ -1123,9 +1134,15 @@ neg('a permission dropdown whose rows lost the icon slot', (src) => dropdownRows
 neg(
   'a model dropdown whose add-model row lost its icon',
   (mutatedPicker) => dropdownRowsHaveIcons(chatSrc, { modelPicker: mutatedPicker }),
-  // #238: drop the add-model branch of the row icon ternary (leaving only the brain),
-  // so no row can still render the plus.
-  modelPickerSrc.replace('{addRow ? <PlusOutlined /> : <BrainIcon />}', '<BrainIcon />'),
+  modelPickerSrc.replace('<PlusOutlined />', ''),
+)
+neg(
+  'a model dropdown whose rows lost the vendor glyph',
+  (mutatedPicker) => dropdownRowsHaveIcons(chatSrc, { modelPicker: mutatedPicker }),
+  modelPickerSrc.replace(
+    /<ModelVendorIcon\s+providerId=\{option\.providerId\}[\s\S]*?\/>/,
+    '',
+  ),
 )
 
 /* ── 11. the dropdown panels + option rows are flat (wave-3 D1 CSS) ───────── */
@@ -1165,6 +1182,57 @@ neg('a dropdown item radius left at 6px', dropdownOptionCss, cssSrc.replace(
 neg('an option row without its 16px icon slot', dropdownOptionCss, cssSrc.replace(
   /\.ft-composer-option-icon \{[^}]*\}/,
   '.ft-composer-option-icon { display: inline-flex; }',
+))
+
+/* ── 10b. the composer toolbar aligns on one 28px line ─────────────────────── */
+
+function toolbarAlignmentCss(rawCss) {
+  const cssText = stripCssComments(rawCss)
+  const model = cssRuleBody(cssText, '.ft-composer-card .ft-composer-model {')
+  need(model !== null, 'no `.ft-composer-card .ft-composer-model` rule')
+  need(/display:\s*inline-flex/.test(model), '.ft-composer-model must be inline-flex')
+  need(/align-items:\s*center/.test(model), '.ft-composer-model must centre its trigger')
+  for (const [label, selector] of [
+    ['.ft-model-picker-trigger', '.ft-model-picker-trigger {'],
+    ['.ft-thinking-picker-trigger', '.ft-thinking-picker-trigger {'],
+  ]) {
+    const body = cssRuleBody(cssText, selector)
+    need(body !== null, `no ${label} rule`)
+    need(/height:\s*28px/.test(body), `${label} must be 28px tall`)
+    need(/box-sizing:\s*border-box/.test(body), `${label} must use border-box`)
+    need(/padding:\s*0\s+6px/.test(body), `${label} must use 0 6px padding`)
+    need(/line-height:\s*1\b/.test(body), `${label} must set line-height 1`)
+    need(/white-space:\s*nowrap/.test(body), `${label} must stay on one line`)
+  }
+  const sendBase = cssRuleBody(cssText, '.ft-composer-card .ft-composer-send.ant-btn {')
+  need(sendBase !== null, 'no `.ft-composer-card .ft-composer-send.ant-btn` base rule')
+  need(/height:\s*28px/.test(sendBase), '.ft-composer-send base rule must be 28px tall')
+  need(/width:\s*28px/.test(sendBase), '.ft-composer-send base rule must be 28px wide')
+  const sendBodies = [...cssText.matchAll(/([^{}]*\.ft-composer-send[^{}]*)\{([^}]*)\}/g)]
+  need(sendBodies.length >= 1, 'no .ft-composer-send rule in App.css')
+  for (const [, selector, body] of sendBodies) {
+    need(!/height:\s*34px/.test(body), `stale 34px send override in ${selector.trim()}`)
+  }
+  need(!cssText.includes('.ft-thinking-picker-icon'), 'obsolete .ft-thinking-picker-icon rule must be gone')
+  need(
+    /\.ft-composer-toolbar-right\s*>\s*\.ft-slot-scroll-x:empty\s*\{\s*display:\s*none;?\s*\}/.test(cssText),
+    'empty conversation.input.right slot must collapse',
+  )
+  return true
+}
+
+check('the composer toolbar controls align on one 28px line', () => toolbarAlignmentCss(cssSrc))
+neg('a model picker wrapper back to block display', toolbarAlignmentCss, cssSrc.replace(
+  '.ft-composer-card .ft-composer-model {\n  display: inline-flex;',
+  '.ft-composer-card .ft-composer-model {\n  display: block;',
+))
+neg('a thinking trigger left at 34px', toolbarAlignmentCss, cssSrc.replace(
+  '.ft-thinking-picker-trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 11em;\n  min-width: 0;\n  height: 28px;',
+  '.ft-thinking-picker-trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 11em;\n  min-width: 0;\n  height: 34px;',
+))
+neg('a stale 34px send button override', toolbarAlignmentCss, cssSrc.replace(
+  '.ft-composer-card .ft-composer-send.ant-btn {\n  height: 28px;',
+  '.ft-composer-card .ft-composer-send.ant-btn {\n  height: 34px;',
 ))
 
 check('the permission Select carries its own popup class', () => {

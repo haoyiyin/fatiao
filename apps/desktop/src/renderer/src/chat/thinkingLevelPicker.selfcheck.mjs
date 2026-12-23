@@ -228,6 +228,16 @@ function standalonePickerGuardFailures(text) {
   return failures
 }
 
+function noBrainIconGuardFailures(text) {
+  const failures = []
+  if (/import\s*\{[^}]*\bBrainIcon\b[^}]*\}\s*from\s*['"]\.\/BrainIcon['"]/.test(text)) {
+    failures.push('ThinkingLevelPicker imports BrainIcon again')
+  }
+  if (/<BrainIcon\b/.test(text)) failures.push('ThinkingLevelPicker renders BrainIcon again')
+  if (text.includes('ft-thinking-picker-icon')) failures.push('ThinkingLevelPicker reintroduced .ft-thinking-picker-icon')
+  return failures
+}
+
 function sharedStoreGuardFailures(text) {
   const failures = []
   if (!text.includes("let globalLevel: ThinkingUiLevel = DEFAULT_THINKING_UI_LEVEL")) {
@@ -344,6 +354,7 @@ function modelPickerCleanGuardFailures(text) {
 
 const GUARDS = [
   ['standalone picker markup', picker, standalonePickerGuardFailures],
+  ['no brain icon on the thinking trigger', picker, noBrainIconGuardFailures],
   ['shared global store + optimistic revert', picker, sharedStoreGuardFailures],
   ['global bridge usage', picker, (src) => bridgeUsageGuardFailures(src, model)],
   ['portal + viewport placement', picker, portalGuardFailures],
@@ -384,6 +395,12 @@ for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
 expectRed('trigger loses its data hook', picker, 'data-ft-thinking-picker="1"', 'data-ft-thinking-picker="0"', standalonePickerGuardFailures)
 expectRed('aria-checked omitted', picker, 'aria-checked={checked}', '', standalonePickerGuardFailures)
 expectRed('row control reintroduced', picker, 'export function ThinkingLevelPicker', 'export function ThinkingLevelRowControl', standalonePickerGuardFailures)
+expectRed('BrainIcon import reintroduced', picker, "import { createPortal } from 'react-dom'",
+  "import { createPortal } from 'react-dom'\nimport { BrainIcon } from './BrainIcon'", noBrainIconGuardFailures)
+expectRed('thinking picker icon span reintroduced', picker,
+  '<span className="ft-thinking-picker-value">{currentLabel}</span>',
+  '<span className="ft-thinking-picker-icon" aria-hidden="true"><BrainIcon /></span>\n        <span className="ft-thinking-picker-value">{currentLabel}</span>',
+  noBrainIconGuardFailures)
 expectRed('subscriber set removed', picker, 'const subscribers = new Set<() => void>()', 'const subscribers = new Set()', sharedStoreGuardFailures)
 expectRed('optimistic revert removed', picker, 'if (globalLevel === next) commitLevel(previous)', 'void previous', sharedStoreGuardFailures)
 expectRed('write stops sending {level}', model, 'write.call(api, { level })', 'write.call(api)', (src) => bridgeUsageGuardFailures(picker, src))

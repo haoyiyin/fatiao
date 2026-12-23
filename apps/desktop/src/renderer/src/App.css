@@ -1505,6 +1505,9 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   min-width: 0;
   flex: 0 1 auto;
 }
+.ft-composer-toolbar-right > .ft-slot-scroll-x:empty {
+  display: none;
+}
 /* Icon-only toolbar controls: 28px hit box, glyph keeps its own size. */
 .ft-composer-toolbar-btn.ant-btn {
   width: 28px;
@@ -1931,6 +1934,8 @@ html[data-platform="darwin"] .ft-sidebar-brand {
    Same box the antd Select occupied: transparent, no border, sized to its label.
    It is a real <button> so the whole control is one Tab stop. */
 .ft-composer-card .ft-composer-model {
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
   width: fit-content;
   /* Wide enough for `Add a model in Settings` and a real model name; the
@@ -1947,14 +1952,17 @@ html[data-platform="darwin"] .ft-sidebar-brand {
      widened box, otherwise the label still ellipsises at the old 10em. */
   max-width: 16em;
   min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
   margin: 0;
-  padding: 2px 4px;
+  padding: 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--ft-text);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   text-align: start;
 }
@@ -2183,14 +2191,17 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   gap: 6px;
   max-width: 11em;
   min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
   margin: 0;
-  padding: 2px 4px;
+  padding: 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--ft-text);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   text-align: start;
 }
@@ -2200,14 +2211,6 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-thinking-picker-trigger:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 1px;
-}
-.ft-thinking-picker-icon {
-  display: inline-flex;
-  flex: 0 0 16px;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
 }
 .ft-thinking-picker-value {
   overflow: hidden;
@@ -2454,28 +2457,6 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-composer-card .ft-composer-input::placeholder,
 .ft-composer-card textarea.ft-composer-input::placeholder {
   color: var(--ft-text-muted) !important;
-}
-.ft-composer-card .ft-composer-send.ant-btn {
-  height: 34px;
-  width: 34px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--ft-radius-sm);
-  color: var(--ft-text-secondary);
-}
-.ft-composer-card .ft-composer-send.ant-btn:hover {
-  color: var(--ft-text-title);
-  background: var(--ft-bg-hover);
-}
-.ft-composer-card .ft-composer-send.ant-btn:disabled {
-  color: var(--ft-text-muted);
-  background: transparent;
 }
 /* #272 — (removed) the second, stale copy of the in-card permission ramp. The picker
    is on the outside line now, so its ONE ramp lives with the project picker's. */
