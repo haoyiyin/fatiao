@@ -34,9 +34,10 @@ import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from
 import { stdinSupportsDrain } from './sandboxStdin'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, ensureLowLabel, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots, sessionBotId } from '../../session/store'
-import { resolveBotId } from '../../session/paths'
 import { resolveBotBashCredentials } from '../../bots/credentials/store'
 import { DEFAULT_BOT_ID } from '../../bots/types'
+import { botMemoryDir } from '../../bots/store'
+import { resolveBotId } from '../../session/paths'
 import { getMainSettings } from '../../settings/store'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { ensureTranscriptDir } from '../piSessionStore'
@@ -80,6 +81,19 @@ function resolveDataRoot(dataRoot?: string): string {
     return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
   }
   return join(homedir(), '.fatiao')
+}
+
+/**
+ * The per-bot memory directory a sandboxed worker may write, or null for the
+ * default bot (whose memory lives under <dataRoot>/agent/plugins/memory/data,
+ * already covered by the agent/plugins root). Never returns the bot folder or
+ * <dataRoot>/bots itself: the bot folder holds credentials.enc (#120) and must
+ * stay outside worker write roots.
+ */
+export function resolveBotMemorySandboxDir(dataRoot: string, botId: string | undefined): string | null {
+  const resolved = resolveBotId(botId, undefined, undefined)
+  if (resolved === DEFAULT_BOT_ID) return null
+  return botMemoryDir(dataRoot, resolved)
 }
 
 /**
@@ -1301,6 +1315,8 @@ function runOnEntry(
     // Relocated artifacts (Windows sandbox fallback, #89): the worker writes its
     // transcripts AND its subagent work dirs there, so the jail needs the root.
     const relocatedRoot = readSessionArtifactRoot(sessionStoreDir)
+    const resolvedBotId = resolveBotId(opts.botId, sessionBotId(sessionId), sessionId)
+    const customBotMemDir = resolveBotMemorySandboxDir(dr, resolvedBotId)
     return {
       type: 'start',
       goal,
@@ -1341,6 +1357,7 @@ function runOnEntry(
         join(dr, 'agent', 'skills', 'custom'),
         // Pack-owned runtime stores: agent/plugins/<slug>/data.
         join(dr, 'agent', 'plugins'),
+        ...(customBotMemDir ? [customBotMemDir] : []),
       ],
       sandboxHardening: getMainSettings().sandboxHardening !== false,
       editLastUser: opts.editLastUser,
@@ -1543,6 +1560,8 @@ export async function runSandboxedWorker(
 
   const dr = resolveDataRoot(dataRoot)
   const llm = resolveLlmConfig({ dataRoot: dr, override: modelOverride, botId: opts.botId })
+  const resolvedBotId = resolveBotId(opts.botId, sessionBotId(sessionId), sessionId)
+  const customBotMemDir = resolveBotMemorySandboxDir(dr, resolvedBotId)
 
   // 1. Worker script must exist — fail closed before any spawn.
   let workerPath: string
@@ -1671,6 +1690,17 @@ export async function runSandboxedWorker(
       pooled.idleTimer = null
     }
     appendDiag(dr, { phase: 'sandbox.reuse', pid: pooled.child.pid })
+    if (process.platform === 'win32' && customBotMemDir) {
+      mkdirSync(customBotMemDir, { recursive: true })
+      const bmT0 = Date.now()
+      await applyLowIntegrityLabel(dr, customBotMemDir)
+      appendDiag(dr, {
+        phase: 'sandbox.icacls.botMemory.end',
+        sessionId,
+        runId,
+        ms: Date.now() - bmT0,
+      })
+    }
     const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
     return runOnEntry(pooled, {
       goal,
@@ -1708,6 +1738,7 @@ export async function runSandboxedWorker(
     sessionCwd,
     transcriptDir,
     sessionId,
+    botId: resolvedBotId,
     inUse: true,
   })
   entry.inUse = true
@@ -1944,6 +1975,7 @@ async function spawnFreshWorker(args: {
   sessionCwd: string
   transcriptDir: string
   sessionId: string
+  botId?: string
   /**
    * A RUN spawn (not a warmup) must own the entry from the moment it is in the
    * pool: between `workerPool.set` and the caller's `entry.inUse = true`, a
@@ -1956,6 +1988,8 @@ async function spawnFreshWorker(args: {
   const { workerPath, dr, llm, identity, runId, sessionCwd, transcriptDir, sessionId } = args
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
   mkdirSync(privateTmp, { recursive: true })
+  const resolvedBotId = resolveBotId(args.botId, sessionBotId(sessionId), sessionId)
+  const customBotMemDir = resolveBotMemorySandboxDir(dr, resolvedBotId)
 
   if (process.platform === 'win32') {
     const agentDirPath = join(dr, 'agent')
@@ -1999,6 +2033,17 @@ async function spawnFreshWorker(args: {
     const srT0 = Date.now()
     await applyLowIntegrityLabel(dr, join(dr, 'sessions'), { recursive: false })
     appendDiag(dr, { phase: 'sandbox.icacls.sessionsRoot.end', sessionId, runId, ms: Date.now() - srT0 })
+    if (customBotMemDir) {
+      mkdirSync(customBotMemDir, { recursive: true })
+      const bmT0 = Date.now()
+      await applyLowIntegrityLabel(dr, customBotMemDir)
+      appendDiag(dr, {
+        phase: 'sandbox.icacls.botMemory.end',
+        sessionId,
+        runId,
+        ms: Date.now() - bmT0,
+      })
+    }
     const gT0 = Date.now()
     await ensureLowIlLabels(globalStampDirs, dr)
     appendDiag(dr, { phase: 'sandbox.icacls.global.end', sessionId, runId, ms: Date.now() - gT0, totalMs: Date.now() - icaclsT0 })
@@ -2171,6 +2216,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
       sessionCwd,
       transcriptDir,
       sessionId,
+      botId: resolveBotId(opts.botId, sessionBotId(sessionId), sessionId),
     })
     // Wait for worker boot ('ready') before treating it as warm. Leaves the
     // worker idle (no start message written) and arms the 8min idle timer.
