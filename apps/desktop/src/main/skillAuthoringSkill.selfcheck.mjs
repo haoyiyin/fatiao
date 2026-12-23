@@ -95,16 +95,21 @@ check(
   /function skillsRoot[\s\S]{0,300}'agent', 'skills'/.test(store) &&
     /'bots', id, 'skills'/.test(store),
 )
-check('doc path agent/evolution/skills is still scanned', /evolution['"]?\s*,\s*['"]skills|evolution\/skills/.test(store))
+check('host skill.author writes to the active bot skills root', (() => {
+  const hostTool = rel('src/main/tools/skillAuthor.ts')
+  return /export const SKILL_AUTHOR_TOOL_NAME = 'skill\.author'/.test(hostTool) &&
+    /export function registerSkillAuthorTool/.test(hostTool) &&
+    /skillsRoot\(\s*dataRoot\s*,\s*botId\s*\)/.test(hostTool) &&
+    /registerSkillAuthorTool/.test(rel('src/main/tools/index.ts'))
+})())
 check('disabled.json is still the disable list', /disabled\.json/.test(store) && /disabled\.json/.test(refDoc))
 check('uninstalled.json tombstones still exist', /uninstalled\.json/.test(store) && /uninstalled\.json/.test(refDoc))
 
 // ── the mechanisms the doc tells the agent to use ───────────────────────────
 
-const evolutionExt = rel('resources/plugins/evolution/extension.js')
-check('skill_author tool still registered by the evolution pack', /skill_author/.test(evolutionExt))
-const evolutionManifest = rel('resources/plugins/evolution/plugin.json')
-check('evolution pack still ships the skill-saving prompt appendix', /promptAppendix/.test(evolutionManifest) && /skill_author/.test(evolutionManifest))
+const skillAuthorTool = rel('src/main/tools/skillAuthor.ts')
+check('host skill.author tool is registered by the host tools index', /SKILL_AUTHOR_TOOL_NAME = 'skill\.author'/.test(skillAuthorTool) && /registerSkillAuthorTool\(\)/.test(rel('src/main/index.ts')))
+check('skill authoring prompt docs still reference skill_author', /skill_author/.test(refDoc))
 check('plugin-authoring skill exists (the doc points at it as the plugin route)',
   existsSync(join(desktop, 'resources', 'skills', 'plugin-authoring', 'SKILL.md')))
 check('artifact.import is still the way to surface a deliverable',

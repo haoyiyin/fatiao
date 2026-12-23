@@ -53,7 +53,6 @@ export type HostToWorker =
       /** OAuth bridge for signed-in providers (main→worker pass-through). */
       oauthBridge?: WorkerOAuthBridge
       agentMemory?: boolean
-      agentSelfImprove: boolean
       /**
        * #183: this run's trigger turn is hidden — the worker must report the pi
        * session ENTRY id of the run's first user message (`hiddenTurn` frame) so

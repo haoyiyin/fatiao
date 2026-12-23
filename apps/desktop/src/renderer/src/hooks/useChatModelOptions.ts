@@ -62,10 +62,17 @@ export function formatProviderModelLabel(
   return `${providerLabel} / ${modelName ?? modelId}`
 }
 
+const LEGACY_PROVIDER_PACK_PREFIX = 'plugin_provider-'
+function normalizeLegacyProviderId(providerId: string): string {
+  return providerId.startsWith(LEGACY_PROVIDER_PACK_PREFIX)
+    ? `apikey_${providerId.slice(LEGACY_PROVIDER_PACK_PREFIX.length)}`
+    : providerId
+}
+
 export function parseModelValue(v: string): ModelOverride | null {
   const idx = v.indexOf('::')
   if (idx === -1) return null
-  return { providerId: v.slice(0, idx), modelId: v.slice(idx + 2) }
+  return { providerId: normalizeLegacyProviderId(v.slice(0, idx)), modelId: v.slice(idx + 2) }
 }
 
 export function orderFreeModelsFirst<
@@ -77,7 +84,7 @@ export function orderFreeModelsFirst<
 
 export function modelValueFromOverride(o: ModelOverride | null | undefined): string | undefined {
   if (!o) return undefined
-  return `${o.providerId}::${o.modelId}`
+  return `${normalizeLegacyProviderId(o.providerId)}::${o.modelId}`
 }
 
 // Module cache: NewTaskPage remount must NOT flip Select loading=true (antd spinner steals caret).
@@ -375,7 +382,7 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
   const persisted = await persistedChatSelection()
   const catalogPromise: Promise<unknown> | undefined =
     window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: false })
-  let [listRes, customRes, statusRes, providersRes, catalogRes] = await Promise.all([
+  let [listRes, customRes, statusRes, providersRes, apiKeyProvidersRes, catalogRes] = await Promise.all([
     settleResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
       window.api.modelAuthListModels(undefined, persisted ?? undefined),
     ),
@@ -399,6 +406,11 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
     settleResult<{ providers: Array<{ providerId: string; name?: string }> }>(
       window.api.modelAuthListProviders(),
     ),
+    settleResult<{ providers: Array<{ providerId: string; name: string; nameZh?: string }> }>(
+      typeof window.api.modelAuthListApiKeyProviders === 'function'
+        ? window.api.modelAuthListApiKeyProviders()
+        : Promise.resolve(undefined),
+    ),
     settleResult<FatiaoCatalogValue>(catalogPromise),
   ])
   // When the catalogue refresh reports that the host invalidated the runtime model
@@ -414,6 +426,13 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
   if (providersRes.ok && Array.isArray(providersRes.value.providers)) {
     for (const p of providersRes.value.providers) {
       if (p.name) providerNames.set(p.providerId, p.name)
+    }
+  }
+  if (apiKeyProvidersRes.ok && Array.isArray(apiKeyProvidersRes.value.providers)) {
+    const isZh = String(resolvedLocale || '').trim().toLowerCase().startsWith('zh')
+    for (const p of apiKeyProvidersRes.value.providers) {
+      const name = isZh ? (p.nameZh || p.name) : p.name
+      if (name) providerNames.set(p.providerId, name)
     }
   }
 

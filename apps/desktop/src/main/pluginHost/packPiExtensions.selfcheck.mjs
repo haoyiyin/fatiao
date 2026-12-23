@@ -530,20 +530,16 @@ export async function createExtensions(api) {
       !/HOST_SERVICE_ALLOWLIST[^\n]*'askRaise'/.test(HOST_BRIDGE_SRC),
     )
     check(
-      'S14 host HOST_SERVICE_ALLOWLIST admits refineOnce',
-      /HOST_SERVICE_ALLOWLIST[^\n]*'refineOnce'/.test(HOST_BRIDGE_SRC),
-    )
-    check(
-      'S14 refineOnce routes by service name via invokeServiceByName',
-      /provideHostService\('refineOnce'/.test(PLUGIN_RUNTIME_SRC) &&
-        /invokeServiceByName\('refineOnce'/.test(PLUGIN_RUNTIME_SRC),
+      'S14 host HOST_SERVICE_ALLOWLIST drops retired refineOnce',
+      !/HOST_SERVICE_ALLOWLIST[^\n]*'refineOnce'/.test(HOST_BRIDGE_SRC) &&
+        !/provideHostService\('refineOnce'/.test(PLUGIN_RUNTIME_SRC),
     )
     check(
       'S14 host HOST_SERVICE_ALLOWLIST admits completeOnce',
       /HOST_SERVICE_ALLOWLIST[^\n]*'completeOnce'/.test(HOST_BRIDGE_SRC),
     )
     check(
-      'S14 completeOnce builds the same completion bridge as refineOnce',
+      'S14 completeOnce builds the completion bridge',
       /provideHostService\('completeOnce'/.test(PLUGIN_RUNTIME_SRC) &&
         /completeOnce[\s\S]{0,600}makeRefineCompleteSimple/.test(PLUGIN_RUNTIME_SRC),
     )
@@ -729,9 +725,9 @@ export async function createExtensions(api) {
     // is what silently degraded memory learning; this replaces the ad-hoc check
     // with one that tests the new contract.)
     check(
-      'S16 completeOnce/refineOnce get the long LLM budget (map)',
+      'S16 completeOnce gets the long LLM budget (map)',
       workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.completeOnce === 600_000 &&
-        workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.refineOnce === 600_000,
+        workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.refineOnce === undefined,
     )
     check(
       'S16 askRaise is not in the host-call service map (HITL uses ask_user_raise)',
@@ -763,11 +759,12 @@ export async function createExtensions(api) {
       llmMessage,
     )
 
-    // FIX 14: the sandbox seat reads the capability gate, not the host setting.
+    // #119: evolution/selfImprove host hardcoding retired.
     check(
-      "S16 sandbox selfImprove gate = capabilityEnabled(dr, 'selfImprove')",
-      /agentSelfImprove: capabilityEnabled\(dr, 'selfImprove'\)/.test(WORKER_HOST_SRC) &&
-        !/agentSelfImprove: getMainSettings\(\)\.agentSelfImprove/.test(WORKER_HOST_SRC),
+      'S16 sandbox worker protocol and host drop agentSelfImprove',
+      !/agentSelfImprove/.test(WORKER_HOST_SRC) &&
+        !/agentSelfImprove/.test(readFileSync(new URL('../agent/sandbox/agentWorker.ts', import.meta.url), 'utf8')) &&
+        !/agentSelfImprove/.test(readFileSync(new URL('../agent/sandbox/protocol.ts', import.meta.url), 'utf8')),
     )
   }
 
@@ -776,13 +773,11 @@ export async function createExtensions(api) {
     const hb = await import(pathToFileURL(join(HERE, '..', 'plugins', 'hostBridge.ts')).href)
     // Real services map is empty in this process; provide controllable fakes.
     const gates = []
-    hb.provideHostService('completeOnce', (args) =>
-      new Promise((resolve, reject) => {
+    hb.provideHostService('completeOnce', (args) => {
+      if (args && args.user === 'boom-refine') throw new Error('boom-refine')
+      return new Promise((resolve, reject) => {
         gates.push({ args, resolve, reject })
-      }),
-    )
-    hb.provideHostService('refineOnce', () => {
-      throw new Error('boom-refine')
+      })
     })
 
     // Oversized payload rejected before any model work.
@@ -849,7 +844,7 @@ export async function createExtensions(api) {
     const refineMsgs = []
     for (let i = 0; i < 3; i++) {
       try {
-        await hb.callHostService('refineOnce', { op: 'run', trajectory: 't' }, 'pack-c')
+        await hb.callHostService('completeOnce', { user: 'boom-refine' }, 'pack-c')
       } catch (err) {
         refineMsgs.push(err.message)
       }
@@ -874,7 +869,7 @@ export async function createExtensions(api) {
 
     // Host-side deadline: a wedged provider call must not hold the in-flight slot
     // (the worker abandons its own frame long before the SDK gives up, and nothing
-    // else frees it). Asserted at the source level: completeOnce/refineOnce are
+    // else frees it). Asserted at the source level: completeOnce is
     // already provided by earlier stubs here, and provideHostService is
     // deliberately idempotent, so a behavioural wedge cannot be set up in-process.
     check('S17 host LLM deadline is a bounded constant', typeof hb.LLM_HOST_CALL_TIMEOUT_MS === 'number' && hb.LLM_HOST_CALL_TIMEOUT_MS >= 60_000, String(hb.LLM_HOST_CALL_TIMEOUT_MS))

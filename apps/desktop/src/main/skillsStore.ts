@@ -1,6 +1,5 @@
 import { join, resolve, relative, isAbsolute, basename } from 'path'
 import { createHash } from 'crypto'
-import { capabilityEnabled, capabilityOwnerSlugs } from './pluginHost/capabilityRegistry'
 import {
   existsSync,
   readdirSync,
@@ -619,28 +618,6 @@ export function resolveEnabledSkillPaths(
     // FACTORY_SKILLS already added; custom and any other
     paths.push(dir)
     seen.add(dir)
-  }
-
-  // evolution products: whichever ENABLED pack declares `capabilities.selfImprove`
-  // owns the mirror inside its OWN data dir (<plugins>/<slug>/data/evolution/skills).
-  // Resolving the owner by capability — instead of the literal `evolution`
-  // directory — is what lets a replacement or renamed pack still feed pi's loader.
-  // Gated on the capability: nobody declaring it → no evolution skills at all.
-  // Slugs already emitted from the skills root win (no duplicate registration).
-  if (capabilityEnabled(dataRoot, 'selfImprove')) {
-    const emittedSlugs = new Set(paths.map((p) => basename(p)))
-    for (const owner of capabilityOwnerSlugs(dataRoot, 'selfImprove')) {
-      const evolutionRoot = join(dataRoot, 'agent', 'plugins', owner, 'data', 'evolution', 'skills')
-      if (!existsSync(evolutionRoot)) continue
-      for (const ent of readdirSync(evolutionRoot, { withFileTypes: true })) {
-        if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
-        if (disabled.has(ent.name) || emittedSlugs.has(ent.name)) continue
-        const dir = join(evolutionRoot, ent.name)
-        if (!existsSync(join(dir, 'SKILL.md'))) continue
-        paths.push(dir)
-        emittedSlugs.add(ent.name)
-      }
-    }
   }
 
   return paths

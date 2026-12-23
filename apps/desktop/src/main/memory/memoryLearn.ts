@@ -1,7 +1,6 @@
 // Memory auto-learn loop: correction detect, background review, flush, consolidate.
 // Host-owned port of the legacy memory pack memoryLearn.js.
-// The caller injects the LLM call (`completeSimple`) and the optional
-// cross-pack `refineOnce` seam (`hostCall`).
+// The caller injects the LLM call (`completeSimple`).
 
 import { scanMemoryContent } from './contentScanner'
 import { detectCorrection, type CorrectionMatch } from './correctionDetect'
@@ -24,12 +23,10 @@ import { ensureSessionIndex } from './sessionIndex'
 import { createHash } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { isBusyAfterRetry } from './llmQueue'
 
 export const DEFAULT_REVIEW_INTERVAL = 10
 export const DEFAULT_FLUSH_MIN_TURNS = 6
 export const DEFAULT_CONSOLIDATE_ENTRY_CAP = 80
-const AUTO_REFINE_TRAJECTORY_CAP = 6000
 
 export interface MemoryOp {
   action: 'add' | 'replace' | 'remove'
@@ -48,7 +45,6 @@ export interface LearnDeps {
   sessionRoot?: string
   completeSimple: (prompt: string) => Promise<string>
   signal?: AbortSignal
-  hostCall?: (name: string, args: unknown) => unknown
 }
 
 export interface LearnState {
@@ -473,15 +469,13 @@ function consolidatePrompt(entries: string[]): string {
 
 /**
  * If turn % N === 0, fire-and-forget an LLM review that may add memory entries.
- * Fail-soft. The same N-turn point fires the auto-refine seam (`refineOnce`).
+ * Fail-soft.
  */
 export function maybeBackgroundReview(deps: LearnDeps, opts: { turn: number; messagesSnippet: string }): void {
   const { turn, messagesSnippet } = opts
   if (turn % DEFAULT_REVIEW_INTERVAL !== 0) return
   if (!messagesSnippet || !messagesSnippet.trim()) return
   if (deps.signal?.aborted) return
-
-  fireAutoRefine(deps, messagesSnippet)
 
   void (async () => {
     try {
@@ -495,28 +489,6 @@ export function maybeBackgroundReview(deps: LearnDeps, opts: { turn: number; mes
       console.warn('[memoryLearn] background review failed:', err instanceof Error ? err.message : String(err))
     }
   })()
-}
-
-/**
- * Fire-and-forget cross-pack auto-refine seam. Never throws, never awaited.
- */
-function fireAutoRefine(deps: LearnDeps, trajectory: string): void {
-  try {
-    const p = deps.hostCall?.('refineOnce', {
-      op: 'run',
-      trajectory: trajectory.slice(0, AUTO_REFINE_TRAJECTORY_CAP),
-      trigger: 'auto-refine',
-    })
-    if (p && typeof (p as Promise<unknown>).then === 'function') {
-      ;(p as Promise<unknown>).catch((err) => {
-        if (isBusyAfterRetry(err)) {
-          console.warn('[memoryLearn] auto-refine skipped: host LLM port busy after retry')
-        }
-      })
-    }
-  } catch {
-    /* best-effort seam */
-  }
 }
 
 // ── End-of-run flush ───────────────────────────────────────────────

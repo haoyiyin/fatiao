@@ -30,6 +30,11 @@ import { assertResolvedIp } from '../tools/urlGuard'
 import { registerModelProvider } from '../pluginHost/modelPort'
 import { effectiveLimits } from './customModels/store'
 import {
+  API_KEY_PROVIDER_PREFIX,
+  buildApiKeyProviderRuntimeConfigs,
+  migrateLegacyApiKeyProviders,
+} from './apiKeyProviders/index'
+import {
   applyModelCatalogPatch,
   filterRetiredModels,
   modelCatalogOverlayEnabled,
@@ -127,7 +132,7 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
   let root = dataRootOverride
   if (!root) {
     try {
-      root = getModelAuthDataRoot()
+      root = getModelAuthDataRootInternal()
     } catch {
       root = resolveLlmDataRoot()
     }
@@ -342,13 +347,51 @@ export async function ensureCustomProvidersRegistered(
   let root = dataRootOverride
   if (!root) {
     try {
-      root = getModelAuthDataRoot()
+      root = getModelAuthDataRootInternal()
     } catch {
       // no root — plugin providers unavailable, do not throw
     }
   }
   if (!root) return
   const pluginRoot: string = root
+
+  // ── host-owned apikey_* providers (#119) ──
+  try {
+    migrateLegacyApiKeyProviders(root)
+  } catch {
+    /* safe no-op if safeStorage is unavailable in a worker */
+  }
+  const apiKeyRows = buildApiKeyProviderRuntimeConfigs(root)
+  const apiKeyReadyIds = new Set(apiKeyRows.map((row) => row.id))
+  try {
+    for (const p of rt.getProviders()) {
+      if (!p.id.startsWith(API_KEY_PROVIDER_PREFIX)) continue
+      if (apiKeyReadyIds.has(p.id)) continue
+      const heldKey = runtimeHasApiKey(rt, p.id)
+      rt.unregisterProvider(p.id)
+      if (heldKey) {
+        try {
+          await rt.removeRuntimeApiKey(p.id)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  } catch {
+    /* getProviders missing/throws — skip stale walk */
+  }
+  for (const row of apiKeyRows) {
+    rt.registerProvider(row.id, row.config as any)
+    if (typeof row.apiKey === 'string' && row.apiKey.length > 0) {
+      await rt.setRuntimeApiKey(row.id, row.apiKey)
+    } else if (runtimeHasApiKey(rt, row.id)) {
+      try {
+        await rt.removeRuntimeApiKey(row.id)
+      } catch {
+        /* none stored */
+      }
+    }
+  }
 
   let enabled: Array<{
     slug: string
@@ -600,14 +643,18 @@ export function setModelAuthDataRoot(root: string): void {
   dataRoot = root
 }
 
-function getModelAuthDataRoot(): string {
+function getModelAuthDataRootInternal(): string {
   if (!dataRoot) throw new Error('modelAuth data root not set — call setModelAuthDataRoot first')
   return dataRoot
 }
 
+export function getModelAuthDataRoot(): string {
+  return getModelAuthDataRootInternal()
+}
+
 export function tryModelAuthDataRoot(): string | undefined {
   try {
-    return getModelAuthDataRoot()
+    return getModelAuthDataRootInternal()
   } catch {
     return undefined
   }
@@ -660,7 +707,7 @@ async function loadModelRuntimeCtor(): Promise<typeof ModelRuntime> {
 
 export function getModelAuthRuntime(): Promise<ModelRuntime> {
   if (runtimePromise) return runtimePromise
-  const root = getModelAuthDataRoot()
+  const root = getModelAuthDataRootInternal()
   mkdirSync(agentDir(root), { recursive: true })
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   runtimePromise = (async () => {
@@ -755,7 +802,7 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
 /** Legacy llm.json apiKey for a run, mirroring old migrateLegacyLlmJsonIfNeeded binding:
  *  key bound to file-locked provider; unbound key → env-locked provider or base provider. custom_* never. */
 export function resolveLegacyRunOverride(root: string, provider: string): string | undefined {
-  if (!provider || provider.startsWith('custom_') || provider.startsWith('plugin_')) return undefined
+  if (!provider || provider.startsWith('custom_') || provider.startsWith('plugin_') || provider.startsWith('apikey_')) return undefined
   const legacy = readLegacyFileApiKey(root)
   if (!legacy.key) return undefined
   if (legacy.provider) return legacy.provider === provider ? legacy.key : undefined
@@ -788,7 +835,7 @@ export async function persistApiKey(providerId: string, apiKey: string): Promise
   if (!providerId) throw new Error('persistApiKey: providerId required')
   if (typeof apiKey !== 'string' || apiKey.length === 0) throw new Error('persistApiKey: apiKey required')
 
-  const root = getModelAuthDataRoot()
+  const root = getModelAuthDataRootInternal()
   mkdirSync(agentDir(root), { recursive: true })
   // Preserve the non-secret env block a previous credential carried (Cloudflare
   // account/gateway ids etc.) — replacing a key must not drop provider config.
@@ -811,7 +858,7 @@ export async function persistApiKey(providerId: string, apiKey: string): Promise
  */
 export function hasStoredApiKey(providerId: string): boolean {
   try {
-    const root = getModelAuthDataRoot()
+    const root = getModelAuthDataRootInternal()
     return getCredentialStore(root).resolveApiKey(providerId) !== undefined
   } catch {
     return false
@@ -926,7 +973,7 @@ export function isActiveOAuthRuntimeProvider(runtime: Pick<ModelRuntime, 'getReg
 }
 
 export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
-  const root = getModelAuthDataRoot()
+  const root = getModelAuthDataRootInternal()
   const llm = resolveLlmConfig({ dataRoot: root })
   const runtime = await getModelAuthRuntime()
 
@@ -1022,13 +1069,13 @@ export async function hasConfiguredPiAuth(): Promise<boolean> {
 /** Check whether a specific provider can authenticate for pi mode.
  *  custom_* never inherits env/legacy keys (auth.json / runtime only). */
 export async function providerHasPiAuth(providerId: string): Promise<boolean> {
-  const root = getModelAuthDataRoot()
+  const root = getModelAuthDataRootInternal()
   const runtime = await getModelAuthRuntime()
 
   if (runtime.hasConfiguredAuth(providerId)) return true
 
   // custom providers must use stored/runtime auth only — no env/legacy misbind
-  if (providerId.startsWith('custom_') || providerId.startsWith('plugin_')) return false
+  if (providerId.startsWith('custom_') || providerId.startsWith('plugin_') || providerId.startsWith('apikey_')) return false
 
   const envKey = process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
   if (envKey) {
@@ -1037,7 +1084,7 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
     // Unbound env key: only for settings/file base provider — NEVER invent deepseek
     try {
       const s = getMainSettings()
-      const file = readLegacyFileApiKey(getModelAuthDataRoot())
+      const file = readLegacyFileApiKey(getModelAuthDataRootInternal())
       const base = (s.llmProvider || file.provider || '').trim()
       return !!base && providerId === base
     } catch {

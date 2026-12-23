@@ -31,7 +31,6 @@ import { getTool } from '../tools/registry'
 import { parametersForRegistry } from './toolTypebox'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
-import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import { loadPackPiExtensions, resolvePiFactories } from '../pluginHost/packPiExtensions'
 import { callHostService, listPackAgentHooks, requireHostModule } from '../plugins/hostBridge'
 import { listAgentSeatSilentApiNames } from '../pluginRuntime'
@@ -88,10 +87,7 @@ import {
   createHostSubagentExtension,
 } from './subagent/tools'
 import { readSubagentConfig } from './subagent/presets'
-import {
-  HARNESS_TOOL_NAMES,
-  MEMORY_TOOL_NAMES,
-} from './piToolNames'
+import { MEMORY_TOOL_NAMES } from './piToolNames'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -465,12 +461,9 @@ export async function runPiGoal(
       botId: opts.botId,
       sessionId,
       completeOnce: async (args) => callHostService('completeOnce', args, 'memory'),
-      refineOnce: async (args) => callHostService('refineOnce', args, 'memory'),
       log: (...args) => console.warn('[memory]', ...args),
     }),
   )
-  const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
-  if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
   // Generic hook key: no capability gate — a pack that ships no agentHooks
   // contributes nothing (resolvePiFactories returns []), zero cost.
   factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
@@ -711,8 +704,6 @@ export async function runPiGoal(
     bridgedToolCount: bridgedToolNames.length,
     bridgedToolNames,
     agentMemory: true,
-    agentSelfImprove: selfImproveWanted,
-    selfImproveOn: selfImproveWanted,
     hasConfiguredAuth: hasConfiguredAuthVal,
     modelResolve: modelResolveMsg,
   })
@@ -1105,7 +1096,6 @@ export async function runPiGoal(
     TODO_TOOL_NAME,
     ...SUBAGENT_TOOL_NAMES,
     ...MEMORY_TOOL_NAMES,
-    ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
 
   // Slice 1b: per-turn assistant delta sequence. 1-based, monotonic within

@@ -5,6 +5,7 @@ import { getMainSettings } from '../settings/store'
 import { listEnabledPluginProviders, resolvePluginChatModel } from '../pluginsStore'
 import { DEFAULT_BOT_ID } from '../bots/types'
 import { getBot } from '../bots/store'
+import { normalizeLegacyApiKeyProviderId } from './apiKeyProviders/catalog'
 
 export type LlmConfig = {
   provider: string
@@ -84,12 +85,12 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
   const envModel = process.env['FATIAO_LLM_MODEL']?.trim()
   const envIdsLocked = !!(envProvider && envModel)
 
-  const provider = (
+  const provider = normalizeLegacyApiKeyProviderId((
     opts?.override?.providerId ||
     botProvider ||
     (envIdsLocked ? envProvider : '') ||
     ''
-  ).trim()
+  ).trim())
   let model = (
     opts?.override?.modelId ||
     botModel ||
@@ -118,9 +119,9 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
 
   // Base default provider (ignoring override) for unbound key gates
   // No hard-coded deepseek fallback — only settings/file for legacy key binding
-  const baseProvider = (settingsProvider || file.provider || '').trim()
+  const baseProvider = normalizeLegacyApiKeyProviderId((settingsProvider || file.provider || '').trim())
 
-  if (provider.startsWith('custom_') || provider.startsWith('plugin_')) {
+  if (provider.startsWith('custom_') || provider.startsWith('plugin_') || provider.startsWith('apikey_')) {
     apiKey = undefined
   } else if (apiKeyFromEnv) {
     const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()

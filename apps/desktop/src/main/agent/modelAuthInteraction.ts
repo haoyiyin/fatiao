@@ -1,47 +1,15 @@
 /**
- * modelAuthInteraction — the auth interaction the OLD settings page used, plus
- * the three provider-OAuth host services packs call instead (#provider-plugin-split).
+ * modelAuthInteraction — host OAuth prompt/event interaction.
  *
- * WHY THIS FILE EXISTS
- *   `createAuthInteraction` (and the pending-prompt map + the single in-flight
- *   login/abort-controller it rides on) used to live in `modelAuthIpc.ts`,
- *   reachable only from the deleted 设置 → 模型 builtin-provider UI. Provider
- *   packs now do the login themselves, through host services:
- *
- *     providerOAuthLogin({ providerId })   → rt.login(providerId, 'oauth', interaction)
- *     providerOAuthLogout({ providerId })  → rt.logout + drop the sealed credential
- *     providerOAuthCancel()                → abort the in-flight login
- *
- *   The interaction is the SAME one the deleted page used: it reuses the
- *   `modelAuth:event` / `modelAuth:prompt` window channels, so a pack's card can
- *   render the device code / select prompt without any new IPC surface. Nothing
- *   in the renderer-facing channel names changed.
- *
- * BINDING
- *   `plugin_*` only for the caller's own id (`plugin_<callerSlug>`); a builtin id
- *   only when an enabled pack ADOPTS it (`provider.json.providerId`), because
- *   that is the only case where a pack's card stands for the builtin provider.
- *
- * TIMEOUTS
- *   `oauth` is left BLOCKING (the device-code/authorize step is human-paced) but
- *   fully cancellable: `providerOAuthCancel` aborts the controller the interaction
- *   carries, which rejects every pending prompt. The deleted handler's
- *   "8s-then-accept" path was api-key-only and stays gone with it — an api key
- *   is written by `persistApiKey` through the pack's `saveProviderKey` service.
+ * `oauth/ipc.ts` uses `createAuthInteraction` for subscription-account logins;
+ * it reuses the `modelAuth:event` / `modelAuth:prompt` window channels and the
+ * `modelAuth:answer` prompt-answer channel. This file owns only that shared
+ * interaction and pending-prompt registry.
  */
 import { ipcMain, shell, type BrowserWindow } from 'electron'
 import { randomUUID } from 'crypto'
 import type { AuthInteraction, AuthPrompt, AuthEvent } from '@earendil-works/pi-ai'
-import {
-  assertOpenExternalUrl,
-  getCredentialStore,
-  getModelAuthRuntime,
-  invalidateModelAuthRuntime,
-  tryModelAuthDataRoot,
-} from './modelAuth'
-import { listEnabledPluginProviders } from '../pluginsStore'
-import { pluginProviderId } from '../pluginProviders'
-import { pluginIdRefusal } from './credentials/providerKeyHost'
+import { assertOpenExternalUrl } from './modelAuth'
 import { isTrustedSenderForEvent } from '../ipcSender'
 
 // ── Result envelope (same shape the other host services answer with) ──
@@ -66,16 +34,6 @@ let getMainWindow: () => BrowserWindow | null = () => null
 
 export function setAuthInteractionWindow(fn: () => BrowserWindow | null): void {
   getMainWindow = fn
-}
-
-function sendEvent(payload: unknown): void {
-  const win = getMainWindow()
-  if (win && !win.isDestroyed()) win.webContents.send('modelAuth:event', payload)
-}
-
-/** Same broadcast `notifyProvidersChanged()` does, inlined to avoid an import cycle. */
-function broadcastProvidersChanged(): void {
-  sendEvent({ type: 'custom_models_changed' })
 }
 
 // ── pending prompt registry ──
@@ -159,11 +117,8 @@ export function resolveAuthPrompt(requestId: string, value: string): boolean {
 /**
  * The `modelAuth:answer` channel.
  *
- * §3.6 deleted the builtin provider UI and with it the OLD handler — but the FLOW
- * still needs an answer path: both builtin OAuth flows prompt (openai-codex asks
- * which login method before it can start; github-copilot asks for the enterprise
- * domain), and `providerOAuthLogin` is blocking. Removing the channel would make
- * those logins hang until the user cancels.
+ * Subscription-account OAuth flows prompt (method / enterprise domain); this
+ * channel resolves those pending prompts so a blocking login can finish.
  *
  * It lives HERE, beside the registry it resolves, instead of in modelAuthIpc.ts
  * (which no longer owns any login state). Registered by `registerModelAuthIpc`.
@@ -265,135 +220,3 @@ export function createAuthInteraction(
     },
   }
 }
-
-// ── login state (single in-flight login, cancellable) ──
-
-let loginInProgress = false
-let activeAbortController: AbortController | null = null
-let activeProviderId: string | null = null
-
-// ── binding ──
-
-const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
-
-function str(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-/**
- * May this caller drive OAuth for `providerId`?
- *  - `plugin_*`  → only its own (`plugin_<callerSlug>`), same rule as the key services.
- *  - builtin id → only when an ENABLED pack adopts it via `provider.json.providerId`.
- */
-function oauthRefusal(providerId: string, callerSlug: string | undefined): string | null {
-  if (!PROVIDER_ID_RE.test(providerId)) return 'providerId is not a valid provider id'
-  const ownRefusal = pluginIdRefusal(providerId, callerSlug)
-  if (ownRefusal) return ownRefusal
-  if (providerId.startsWith('plugin_')) return null
-  const root = tryModelAuthDataRoot()
-  if (!root) return 'model auth data root not set'
-  let adopted = false
-  try {
-    adopted = listEnabledPluginProviders(root).some((row) => row.provider.providerId === providerId)
-  } catch {
-    adopted = false
-  }
-  return adopted ? null : `provider '${providerId}' is not managed by an enabled provider pack`
-}
-
-function readProviderId(args: unknown): string {
-  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
-  return str(a.providerId)
-}
-
-// ── host services ──
-
-/** `providerOAuthLogin({ providerId })` — blocking, cancellable via providerOAuthCancel. */
-export async function providerOAuthLogin(
-  args: unknown,
-  callerSlug?: string,
-): Promise<Result<{ providerId: string }>> {
-  const providerId = readProviderId(args)
-  if (!providerId) return failure('providerId required')
-  const refusal = oauthRefusal(providerId, callerSlug)
-  if (refusal) return failure(refusal)
-  if (loginInProgress) return failure('Login already in progress')
-
-  loginInProgress = true
-  const abortController = new AbortController()
-  activeAbortController = abortController
-  activeProviderId = providerId
-  try {
-    const runtime = await getModelAuthRuntime()
-    await runtime.login(providerId, 'oauth', createAuthInteraction(abortController.signal, providerId))
-    invalidateModelAuthRuntime()
-    // Disk is the SoR — do not await a status rebuild (it refreshes every catalog).
-    sendEvent({ type: 'login_done', providerId })
-    broadcastProvidersChanged()
-    return success({ providerId })
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : String(err))
-  } finally {
-    loginInProgress = false
-    activeAbortController = null
-    activeProviderId = null
-    // Only this login's prompts; another provider's prompt must survive.
-    rejectAllPending('Login completed', providerId)
-  }
-}
-
-/** `providerOAuthLogout({ providerId })` — rt.logout, drop the sealed credential, refresh. */
-export async function providerOAuthLogout(
-  args: unknown,
-  callerSlug?: string,
-): Promise<Result<{ providerId: string }>> {
-  const providerId = readProviderId(args)
-  if (!providerId) return failure('providerId required')
-  const refusal = oauthRefusal(providerId, callerSlug)
-  if (refusal) return failure(refusal)
-  try {
-    const runtime = await getModelAuthRuntime()
-    const status = runtime.getProviderAuthStatus(providerId)
-    if (status.source === 'environment') {
-      return failure('Cannot logout environment-configured provider')
-    }
-    await runtime.logout(providerId)
-    // Belt and braces: the sealed file is the SoR the runtimes read, so make
-    // sure the entry is gone even if the provider had no logout path.
-    try {
-      const root = tryModelAuthDataRoot()
-      if (root) await getCredentialStore(root).delete(providerId)
-    } catch {
-      /* already gone / store locked */
-    }
-    invalidateModelAuthRuntime()
-    broadcastProvidersChanged()
-    return success({ providerId })
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : String(err))
-  }
-}
-
-/** `providerOAuthCancel()` — abort the in-flight login (rejects every pending prompt). */
-export async function providerOAuthCancel(): Promise<Result<{ cancelled: boolean }>> {
-  try {
-    if (!activeAbortController) return success({ cancelled: false })
-    const providerId = activeProviderId ?? undefined
-    activeAbortController.abort()
-    activeAbortController = null
-    activeProviderId = null
-    loginInProgress = false
-    rejectAllPending('Login cancelled', providerId)
-    return success({ cancelled: true })
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : String(err))
-  }
-}
-
-/** The three names, for wiring checks. */
-export const PROVIDER_OAUTH_HOST_SERVICE_NAMES = [
-  'providerOAuthLogin',
-  'providerOAuthLogout',
-  'providerOAuthCancel',
-] as const
-

@@ -100,12 +100,6 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     aliases: ['知识库页', '知识库面板'],
   },
   {
-    name: 'shell.main.evolution',
-    kind: 'single',
-    where: '设置里进化页',
-    aliases: ['进化页', '自改进页'],
-  },
-  {
     name: 'shell.main.plugin',
     kind: 'list',
     where: '插件整页（每个插件一页；左栏 nav item 或页签选择）',

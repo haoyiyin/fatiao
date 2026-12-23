@@ -22,7 +22,9 @@ registerHooks({
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+      !/\.(ts|mjs|cjs|js|json|node)$/.test(specifier) &&
+      typeof context.parentURL === 'string' &&
+      context.parentURL.includes('/apps/desktop/src/')
     ) {
       return nextResolve(specifier + '.ts', context)
     }
@@ -1701,8 +1703,8 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'evolution', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned evolution',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'voice-input', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned voice-input',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })
@@ -1947,8 +1949,12 @@ rmSync(importRoot, { recursive: true, force: true })
     'P1b-3 seed enum excludes retired automation',
   )
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),
-    'P1b-3 seed enum includes evolution',
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),
+    'P1b-3 seed enum excludes retired evolution',
+  )
+  check(
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'voice-input', 'plugin.json')),
+    'P1b-3 seed enum includes active bundled voice-input',
   )
   rmSync(seedData, { recursive: true, force: true })
 }
@@ -2321,11 +2327,18 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
     (await invokePluginService('fix11', 'ping', {})) === 'v1',
     'FIX 11: fresh backend service is reachable without an app restart',
   )
+  // tsx caches .js modules by pathname ignoring `?v=`; use a new backend file
+  // name + manifest pointer so the reload still proves stale-registration swap
+  // under both plain node and --import tsx.
   fs.writeFileSync(
-    join(fix11Dir, 'backend.js'),
+    join(fix11Dir, 'backend-v2.js'),
     "export function register(bridge) { bridge.registerService('ping', () => 'v2') }\n",
     'utf-8',
   )
+  const fix11ManifestPath = join(fix11Dir, 'plugin.json')
+  const fix11Manifest = JSON.parse(fs.readFileSync(fix11ManifestPath, 'utf-8'))
+  fix11Manifest.backend = 'backend-v2.js'
+  fs.writeFileSync(fix11ManifestPath, JSON.stringify(fix11Manifest, null, 2), 'utf-8')
   await reloadPackBackend(fix11Root, 'fix11')
   check(
     (await invokePluginService('fix11', 'ping', {})) === 'v2',

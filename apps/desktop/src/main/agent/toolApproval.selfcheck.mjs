@@ -111,9 +111,9 @@ const safeDecision = await decideToolCall(req({ toolName: 'read', args: { path: 
 check('read is allowed by code (source=safe)', safeDecision.allow && safeDecision.source === 'safe')
 check('safe list keeps side-effecting tools out', !SAFE_READ_TOOLS.has('bash') && !SAFE_READ_TOOLS.has('write'))
 check('memory/session/harness READS are tier-1',
-  ['memory_search', 'session_search', 'harness_list', 'harness_get'].every((n) => SAFE_READ_TOOLS.has(n)))
+  ['memory_search', 'session_search'].every((n) => SAFE_READ_TOOLS.has(n)) && !SAFE_READ_TOOLS.has('harness_list'))
 check('their WRITE siblings stay out of tier-1',
-  ['memory', 'harness_upsert', 'harness_remove', 'harness_refine', 'harness_rollback', 'skill_author']
+  ['memory', 'skill_author']
     .every((n) => !SAFE_READ_TOOLS.has(n)))
 const memRead = await decideToolCall(req({ toolName: 'session_search', args: { query: 'deck' } }))
 check('session_search is allowed by code', memRead.allow && memRead.source === 'safe')
@@ -314,7 +314,7 @@ check('跳过 writes one audit row per run', skipLogged)
     'a failed run must not claim a run id')
   // submitGoal returns executeGoal's result verbatim, so the id reaches agentRun.
   check('B2: submitGoal returns executeGoal\'s result verbatim (runId rides through)',
-    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId(?:, mentions)?\)/.test(ic) &&
+    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId(?:, mentions)?(?:, allowSilentReply)?\)/.test(ic) &&
       /\n\s*return result\n/.test(ic))
   // The queued path: `{ok:true, queued:true}` must carry NO runId key at all. The
   // queue-drain resolves the pending promise with executeGoal's own result, so a

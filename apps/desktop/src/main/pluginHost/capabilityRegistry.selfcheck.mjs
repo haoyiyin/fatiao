@@ -340,32 +340,24 @@ check(
     firstCapabilityOwner(undefined, ['retrieval'], 'fallback') === 'fallback',
 )
 
-// The evolution mirror must follow the pack that declares selfImprove, not a dir name.
-const skillsRootDir = join(dataRoot, 'agent', 'skills')
-mkdirSync(skillsRootDir, { recursive: true })
+// #119: evolution/selfImprove host hardcoding retired — resolveEnabledSkillPaths
+// no longer scans any pack-owned data/evolution/skills mirror.
 writePack(dataRoot, 'evo-owner', { capabilities: { selfImprove: true } })
-writePack(dataRoot, 'evo-bare', { capabilities: { retrieval: true } }) // no selfImprove ⇒ its mirror must be ignored
 function writeMirror(slug, skill) {
   const dir = join(dataRoot, 'agent', 'plugins', slug, 'data', 'evolution', 'skills', skill)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${skill}\ndescription: test\n---\n\nbody\n`)
 }
 writeMirror('evo-owner', 'mirrored-skill')
-writeMirror('evo-bare', 'ignored-skill')
-
 const resolved = resolveEnabledSkillPaths(dataRoot)
 check(
-  'resolveEnabledSkillPaths follows the selfImprove owner pack',
-  resolved.some((p) => p.includes(join('plugins', 'evo-owner', 'data', 'evolution', 'skills', 'mirrored-skill'))),
-)
-check(
-  'resolveEnabledSkillPaths ignores a mirror under a pack without the capability',
-  !resolved.some((p) => p.includes('ignored-skill')),
+  'resolveEnabledSkillPaths ignores retired evolution/skills mirrors',
+  !resolved.some((p) => p.includes(join('data', 'evolution', 'skills'))),
 )
 
 // Wiring guards: nobody may hardcode those pack names again.
 const storeSrc = readSrc('apps/desktop/src/main/skillsStore.ts')
-check('skillsStore resolves the mirror via capabilityOwnerSlugs', /capabilityOwnerSlugs\(dataRoot, 'selfImprove'\)/.test(storeSrc))
+check('skillsStore no longer resolves a selfImprove mirror', !/capabilityOwnerSlugs\(dataRoot, 'selfImprove'\)/.test(storeSrc))
 check('skillsStore no longer joins a literal evolution pack path', !/'agent'\s*,\s*'plugins'\s*,\s*'evolution'/.test(storeSrc))
 const shellSrc = readSrc('apps/desktop/src/main/pluginHost/knowledgeShell.ts')
 check('knowledgeShell resolves its owner via firstCapabilityOwner', /firstCapabilityOwner\(dataRoot, \['knowledge', 'retrieval'\]/.test(shellSrc))

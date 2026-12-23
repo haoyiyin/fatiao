@@ -1,6 +1,6 @@
 # Seats — where a plugin may draw UI
 
-22 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
+21 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
 `SlotHost.tsx`. Registering an undeclared name throws (`validateClientJs` fails the dry-run), and
 `plugin.list` returns the live list with `where` labels for humans.
 
@@ -29,7 +29,6 @@ ctx.slots.register({ name: 'conversation.input.dock', id: 'my-row', order: 30, r
 | `conversation.composer.dock` | list | below the composer | same as `conversation.input.dock` |
 | `shell.nav.item` | list | left-nav item | `{ onMainViewChange, mainView, collapsed, preventSidebarFocus }` |
 | `shell.main.knowledge` | single | knowledge page | *(none)* — taken by the knowledge pack |
-| `shell.main.evolution` | single | evolution page (inside Settings) | *(none)* |
 | `shell.main.plugin` | list | **generic plugin page** — one per plugin (see below) | *(none)*; filtered by `id` (= slug) |
 | `shell.output` | single | right workspace page | *(none)* — declared, **not wired** by the host today |
 | `shell.output.header` | list | workspace header | *(none)* — not wired |
@@ -80,11 +79,10 @@ the host's generic screen (pin switch + description), and the real UI belongs on
 your nav item** (`fatiao:open-plugin-page` carries `detail.pluginId`; there is no cross-plugin tab
 strip). The nav item also receives `pluginPageId` in its owner props: highlight yourself only when
 `mainView === 'plugin' && pluginPageId === '<slug>'`, or every plugin that has a page lights up at
-once. Never register `shell.main.knowledge` / `shell.main.evolution` —
-those belong to their packs.
+once. Never register `shell.main.knowledge` — it belongs to the knowledge pack.
 
-`shell.main.plugin` is generic, but `shell.main.knowledge` / `shell.main.evolution`
-are owned by their packs — never register those.
+`shell.main.plugin` is generic, but `shell.main.knowledge`
+is owned by the knowledge pack — never register it.
 
 ## Pins and gating
 

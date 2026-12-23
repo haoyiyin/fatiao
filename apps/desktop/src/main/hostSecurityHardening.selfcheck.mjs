@@ -85,6 +85,28 @@ for (const [rel, label] of a4Files) {
   check(`A4 ${label} imports/uses isTrustedSenderForEvent`,
     /isTrustedSenderForEvent/.test(src) && /import\s*\{[^}]*isTrustedSenderForEvent[^}]*\}\s*from\s*'\.\.\/ipcSender'/.test(src))
 }
+const modelAuthIpcSrc = read('agent/modelAuthIpc.ts')
+const apiKeyHandler = (channel) => {
+  const start = modelAuthIpcSrc.indexOf(`ipcMain.handle('${channel}'`)
+  if (start < 0) return ''
+  const next = modelAuthIpcSrc.indexOf('\n  ipcMain.handle(', start + 10)
+  return modelAuthIpcSrc.slice(start, next === -1 ? undefined : next)
+}
+const listKeyBlock = apiKeyHandler('modelAuth:listApiKeyProviders')
+const saveKeyBlock = apiKeyHandler('modelAuth:saveApiKeyProvider')
+const clearKeyBlock = apiKeyHandler('modelAuth:clearApiKeyProvider')
+check('A4 modelAuth:listApiKeyProviders is sender-gated',
+  listKeyBlock.length > 0 && listKeyBlock.includes('isTrustedSenderForEvent'))
+check('A4 modelAuth:saveApiKeyProvider is sender-gated + Zod-validated',
+  saveKeyBlock.length > 0 &&
+    saveKeyBlock.includes('isTrustedSenderForEvent') &&
+    saveKeyBlock.includes('SaveApiKeyProviderSchema.safeParse') &&
+    /const SaveApiKeyProviderSchema = z\.object\(\{[\s\S]{0,300}MAX_API_KEY_PROVIDER_KEY_CHARS/.test(modelAuthIpcSrc))
+check('A4 modelAuth:clearApiKeyProvider is sender-gated + Zod-validated',
+  clearKeyBlock.length > 0 &&
+    clearKeyBlock.includes('isTrustedSenderForEvent') &&
+    clearKeyBlock.includes('ClearApiKeyProviderSchema.safeParse'))
+
 const msgSrc = read('pluginHost/messageIpc.ts')
 check('A4 messageStreamGateAllows fails closed on missing dataRoot',
   /if\s*\(\s*!dataRoot\s*\)\s*return\s+false/.test(msgSrc))

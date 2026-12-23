@@ -27,7 +27,7 @@ import {
   registerAutomationTools,
 } from './automation/index'
 import { invokePluginService, callHostService, emitHostLifecycle } from './plugins/hostBridge'
-import { registerKnowledgeTools, registerSkillTools, registerPluginTools, registerBrowserTools, registerFileSearchTools } from './tools'
+import { registerKnowledgeTools, registerSkillTools, registerSkillAuthorTool, registerPluginTools, registerBrowserTools, registerFileSearchTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { registerCustomModelTools } from './agent/customModels/tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
@@ -981,6 +981,7 @@ function bootstrap(): void {
     // Fatiao host tools: static STAGE1 skill.* / plugin.* defs — registered once
     // here (was lost when registerCoreTools left the boot path in f91c405).
     registerSkillTools()
+    registerSkillAuthorTool()
     registerPluginTools()
     registerBrowserTools()
     registerFileSearchTools()

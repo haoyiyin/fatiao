@@ -24,7 +24,6 @@ const V1_CHILDREN = {
   'sidebar.footer.action': { kind: 'list' as const, scope: 'root' as const },
   'shell.nav.item': { kind: 'list' as const, scope: 'root' as const },
   'shell.main.knowledge': { kind: 'single' as const, scope: 'root' as const },
-  'shell.main.evolution': { kind: 'single' as const, scope: 'root' as const },
   'shell.main.plugin': { kind: 'list' as const, scope: 'root' as const },
   'shell.output': { kind: 'single' as const, scope: 'session' as const },
   'shell.output.header': { kind: 'list' as const, scope: 'session' as const },
