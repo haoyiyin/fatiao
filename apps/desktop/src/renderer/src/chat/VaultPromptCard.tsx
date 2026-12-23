@@ -97,6 +97,38 @@ export function applyVaultPromptLog(
   return [...queue]
 }
 
+export function rehydrateVaultPromptQueue(
+  events: readonly unknown[],
+  sessionId: string | null | undefined,
+): VaultPromptPending[] {
+  let q: VaultPromptPending[] = []
+  for (const ev of events) {
+    q = applyVaultPromptLog(q, ev, sessionId)
+  }
+  return q
+}
+
+/**
+ * Merge replayed ring-buffer prompts with any live prompts already queued.
+ * Preserves order (replayed first), drops resolved requestIds, and deduplicates
+ * by requestId so a live + replayed overlap renders once.
+ */
+export function mergeVaultPromptQueues(
+  replayed: readonly VaultPromptPending[],
+  live: readonly VaultPromptPending[],
+  resolvedIds: ReadonlySet<string>,
+): VaultPromptPending[] {
+  const out: VaultPromptPending[] = []
+  const seen = new Set<string>()
+  for (const p of [...replayed, ...live]) {
+    if (resolvedIds.has(p.requestId)) continue
+    if (seen.has(p.requestId)) continue
+    seen.add(p.requestId)
+    out.push(p)
+  }
+  return out
+}
+
 export function createVaultPromptForm(req: VaultPromptRequestView): VaultPromptFormState {
   const domains =
     req.kind === 'login'
@@ -219,10 +251,50 @@ export function VaultPromptCard({
     setSubmitError(null)
     setSubmitting(false)
     if (!sessionId) return
+    let cancelled = false
+    let liveTerminal = false
+    const liveResolvedIds = new Set<string>()
     const off = window.api.onAgentLog((payload) => {
+      const rec = asRecord(payload)
+      if (rec && rec.sessionId === sessionId) {
+        const kind = typeof rec.kind === 'string' ? rec.kind : ''
+        if (kind === 'done' || kind === 'cancelled' || kind === 'error') liveTerminal = true
+        if (kind === 'vault_prompt_resolved') {
+          const resolved = asRecord(rec.vaultPromptResolved)
+          const rid =
+            resolved && typeof resolved.requestId === 'string'
+              ? resolved.requestId
+              : typeof rec.requestId === 'string'
+                ? rec.requestId
+                : ''
+          if (rid) liveResolvedIds.add(rid)
+        }
+      }
       setQueue((prev) => applyVaultPromptLog(prev, payload, sessionId))
     })
+    void (async () => {
+      try {
+        const res = (await window.api.agentSubscribe?.({ sessionId })) as
+          | { ok?: boolean; value?: { status?: string; events?: unknown[] } }
+          | undefined
+        if (
+          !cancelled &&
+          !liveTerminal &&
+          res?.ok &&
+          res.value?.status === 'running' &&
+          Array.isArray(res.value.events)
+        ) {
+          const replayed = rehydrateVaultPromptQueue(res.value.events, sessionId)
+          if (replayed.length > 0) {
+            setQueue((prev) => mergeVaultPromptQueues(replayed, prev, liveResolvedIds))
+          }
+        }
+      } catch {
+        // Rehydration is best-effort; live onAgentLog events still drive the card.
+      }
+    })()
     return () => {
+      cancelled = true
       off?.()
     }
   }, [sessionId])

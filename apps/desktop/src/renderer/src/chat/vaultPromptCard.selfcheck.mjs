@@ -15,6 +15,8 @@ const read = (...parts) => readFileSync(join(HERE, ...parts), 'utf8')
 const {
   parseDomainInput,
   applyVaultPromptLog,
+  rehydrateVaultPromptQueue,
+  mergeVaultPromptQueues,
   createVaultPromptForm,
   validateVaultPromptForm,
   buildVaultPromptPayload,
@@ -169,6 +171,54 @@ check('vault prompt CSS stays on semantic --ft tokens with no hex or shadows', (
   assert.ok(!/box-shadow\s*:/.test(block))
   assert.ok(!/rgba?\(|hsla?\(/.test(block))
   assert.ok(!/--ft-[a-z-]+\s*:/.test(block))
+})
+
+check('rehydrate restores an unresolved vault_prompt from replayed events', () => {
+  const events = [
+    { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: loginReq },
+    { sessionId: 'other', kind: 'vault_prompt', vaultPrompt: { ...loginReq, requestId: 'other_1' } },
+  ]
+  const replayed = rehydrateVaultPromptQueue(events, 'sess_1')
+  assert.deepEqual(replayed.map((p) => p.requestId), ['req_1'])
+  assert.equal(replayed[0].sessionId, 'sess_1')
+})
+
+check('rehydrate drops resolved and terminal-replayed prompts', () => {
+  const base = [
+    { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: loginReq },
+    { sessionId: 'sess_1', kind: 'vault_prompt', vaultPrompt: { ...loginReq, requestId: 'req_2' } },
+  ]
+  const resolved = rehydrateVaultPromptQueue(
+    [
+      ...base,
+      { sessionId: 'sess_1', kind: 'vault_prompt_resolved', requestId: 'req_1', vaultPromptResolved: { requestId: 'req_1' } },
+    ],
+    'sess_1',
+  )
+  assert.deepEqual(resolved.map((p) => p.requestId), ['req_2'])
+  for (const kind of ['done', 'cancelled', 'error']) {
+    const after = rehydrateVaultPromptQueue([...base, { sessionId: 'sess_1', kind }], 'sess_1')
+    assert.deepEqual(after, [], `${kind} replay must clear pending prompts`)
+  }
+})
+
+check('merge deduplicates live + replayed and omits live-resolved requestIds', () => {
+  const replayed = [
+    { sessionId: 'sess_1', requestId: 'req_1', request: loginReq },
+    { sessionId: 'sess_1', requestId: 'req_2', request: { ...loginReq, requestId: 'req_2' } },
+  ]
+  const live = [
+    { sessionId: 'sess_1', requestId: 'req_2', request: { ...loginReq, requestId: 'req_2' } },
+    { sessionId: 'sess_1', requestId: 'req_3', request: { ...loginReq, requestId: 'req_3' } },
+  ]
+  const merged = mergeVaultPromptQueues(replayed, live, new Set(['req_1']))
+  assert.deepEqual(merged.map((p) => p.requestId), ['req_2', 'req_3'])
+})
+
+check('card calls agentSubscribe on session mount/change', () => {
+  assert.ok(/window\.api\.agentSubscribe\?\.\(\{\s*sessionId\s*\}\)/.test(src), 'must rehydrate via agentSubscribe')
+  assert.ok(src.includes('rehydrateVaultPromptQueue(res.value.events, sessionId)'), 'must replay events through helper')
+  assert.ok(src.includes('mergeVaultPromptQueues(replayed, prev, liveResolvedIds)'), 'must merge with live queue')
 })
 
 check('NEG: dropping the session filter leaks another session prompt', () => {
