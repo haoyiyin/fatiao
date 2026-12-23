@@ -255,6 +255,8 @@ export type MessageKey =
   | 'oauth.sharing.viewDetails'
   | 'oauth.sharing.statusOn'
   | 'oauth.sharing.statusPaused'
+  | 'oauth.sharing.statusCoolingDown'
+  | 'oauth.sharing.statusDowngraded'
   | 'oauth.sharing.earningsSummary'
   | 'oauth.sharing.providerToggleAria'
   | 'oauth.sharing.errorGeneric'
@@ -1379,16 +1381,18 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.viewDetails': '共享明细',
   'oauth.sharing.statusOn': '开启',
   'oauth.sharing.statusPaused': '暂停',
+  'oauth.sharing.statusCoolingDown': '额度冷却中',
+  'oauth.sharing.statusDowngraded': '降智中',
   'oauth.sharing.earningsSummary': '共享收益 {amount}',
   'oauth.sharing.providerToggleAria': '切换 {name} 的模型共享',
   'oauth.sharing.errorGeneric': '共享状态更新失败，请稍后再试。',
-  'oauth.sharing.autoPause.quotaExhaustedResume': '共享额度已用尽，将于 {time} 自动恢复。',
-  'oauth.sharing.autoPause.quotaExhausted': '共享额度已用尽，请等待额度重置或手动重试。',
+  'oauth.sharing.autoPause.quotaExhaustedResume': '额度冷却中，后台已跳过调用，将于 {time} 自动恢复。',
+  'oauth.sharing.autoPause.quotaExhausted': '额度冷却中，后台已跳过调用，等待额度重置后自动恢复。',
   'oauth.sharing.autoPause.insufficientBalance': '账号余额不足，共享已自动暂停。',
   'oauth.sharing.autoPause.planExpired': '订阅已过期，共享已自动暂停。',
   'oauth.sharing.autoPause.accountBanned': '账号已被封禁，共享已自动暂停。',
   'oauth.sharing.autoPause.quotaUnavailable': '暂时无法读取账号额度，共享已自动暂停。',
-  'oauth.sharing.autoPause.rateLimited': '请求过于频繁，共享暂时受限。',
+  'oauth.sharing.autoPause.rateLimited': '请求频率触发临时冷却，后台已跳过调用，稍后自动恢复。',
   'oauth.sharing.autoPause.upstreamRejected': '上游服务拒绝了共享请求，共享已自动暂停。',
   'oauth.sharing.error.quotaExhaustedResume': '无法开启共享：共享额度已用尽，将于 {time} 恢复。',
   'oauth.sharing.error.quotaExhausted': '无法开启共享：共享额度已用尽。',
@@ -2515,16 +2519,18 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.viewDetails': 'Sharing Details',
   'oauth.sharing.statusOn': 'On',
   'oauth.sharing.statusPaused': 'Paused',
+  'oauth.sharing.statusCoolingDown': 'Quota cooling down',
+  'oauth.sharing.statusDowngraded': 'Downgraded',
   'oauth.sharing.earningsSummary': 'Sharing earnings {amount}',
   'oauth.sharing.providerToggleAria': 'Toggle model sharing for {name}',
   'oauth.sharing.errorGeneric': 'Could not update sharing status. Please try again.',
-  'oauth.sharing.autoPause.quotaExhaustedResume': 'Sharing quota is exhausted. It will resume automatically at {time}.',
-  'oauth.sharing.autoPause.quotaExhausted': 'Sharing quota is exhausted. Wait for it to reset or try again manually.',
+  'oauth.sharing.autoPause.quotaExhaustedResume': 'Quota is cooling down. Requests are skipped in the background and will resume automatically at {time}.',
+  'oauth.sharing.autoPause.quotaExhausted': 'Quota is cooling down. Requests are skipped in the background and will resume automatically after reset.',
   'oauth.sharing.autoPause.insufficientBalance': 'Account balance is insufficient. Sharing was paused automatically.',
   'oauth.sharing.autoPause.planExpired': 'Your subscription has expired. Sharing was paused automatically.',
   'oauth.sharing.autoPause.accountBanned': 'This account is banned. Sharing was paused automatically.',
   'oauth.sharing.autoPause.quotaUnavailable': 'Account quota is temporarily unavailable. Sharing was paused automatically.',
-  'oauth.sharing.autoPause.rateLimited': 'Too many requests. Sharing is temporarily rate-limited.',
+  'oauth.sharing.autoPause.rateLimited': 'Temporarily rate-limited. Requests are skipped in the background and will resume automatically shortly.',
   'oauth.sharing.autoPause.upstreamRejected': 'The upstream service rejected sharing requests. Sharing was paused automatically.',
   'oauth.sharing.error.quotaExhaustedResume': 'Cannot enable sharing: sharing quota is exhausted and resets at {time}.',
   'oauth.sharing.error.quotaExhausted': 'Cannot enable sharing: sharing quota is exhausted.',

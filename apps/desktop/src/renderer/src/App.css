@@ -7887,6 +7887,12 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-warn-bg);
   border-color: var(--ft-border-color);
 }
+.ft-sharing-badge--cooling_down,
+.ft-sharing-badge--downgraded {
+  color: var(--ft-warn);
+  background: var(--ft-warn-bg);
+  border-color: var(--ft-border-color);
+}
 .ft-sharing-master-toggle,
 .ft-sharing-provider-toggle {
   position: relative;

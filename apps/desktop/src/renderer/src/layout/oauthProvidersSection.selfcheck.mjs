@@ -2325,7 +2325,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
     return row ? walk(row) : []
   }
 
-  // 1. Downgraded ChatGPT: notice, locked switch, enabled re-check + successful recovery.
+  // 1. Downgraded ChatGPT: downgraded badge, switch still on/enabled, notice, re-check + recovery.
   const downgrade = {
     downgraded: true,
     requestedModel: 'gpt-6.3-astra',
@@ -2336,7 +2336,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   quotasMap = {}
   sharingSnapshot = defaultSharingSnapshot({
     providers: [{
-      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'downgraded', paused: false,
       matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade,
     }],
   })
@@ -2352,19 +2352,37 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   check('downgrade notice includes requested and actual models',
     noticeText.includes('gpt-6.3-astra') && noticeText.includes('gpt-5.6-luna'), JSON.stringify(noticeText))
 
-  const lockedToggle = byProp(rowTree('chatgpt-api'), 'data-ft-sharing-provider-toggle', 'chatgpt-api')[0]
-  check('downgraded ChatGPT sharing switch is disabled and marked downgrade-locked',
-    !!lockedToggle && lockedToggle.props?.disabled === true && lockedToggle.props?.['aria-disabled'] === true && lockedToggle.props?.['data-ft-sharing-locked'] === 'downgrade',
-    JSON.stringify(lockedToggle?.props))
+  const downgradeBadge = elements(rowTree('chatgpt-api')).find((n) => n.props?.['data-ft-sharing-provider-state'] === 'downgraded')
+  const downgradeBadgeText = downgradeBadge ? texts(walk(downgradeBadge)).join('') : ''
+  check('downgraded ChatGPT row displays Downgraded badge',
+    !!downgradeBadge && downgradeBadgeText === 'Downgraded' && downgradeBadgeText === t('en', 'oauth.sharing.statusDowngraded'),
+    JSON.stringify({ badge: downgradeBadgeText }))
+
+  const downgradeToggle = byProp(rowTree('chatgpt-api'), 'data-ft-sharing-provider-toggle', 'chatgpt-api')[0]
+  check('downgraded ChatGPT sharing switch stays enabled, unlocked, and aria-checked=true',
+    !!downgradeToggle && downgradeToggle.props?.disabled !== true && downgradeToggle.props?.['aria-checked'] === true && downgradeToggle.props?.['aria-disabled'] === undefined && downgradeToggle.props?.['data-ft-sharing-locked'] === undefined,
+    JSON.stringify(downgradeToggle?.props))
+  setLocale('zh')
+  tree = await mountSharing()
+  const zhDowngradeBadge = elements(rowTree('chatgpt-api')).find((n) => n.props?.['data-ft-sharing-provider-state'] === 'downgraded')
+  check('zh downgraded ChatGPT row displays 降智中 badge with switch still on',
+    !!zhDowngradeBadge && texts(walk(zhDowngradeBadge)).join('') === '降智中' && byProp(rowTree('chatgpt-api'), 'data-ft-sharing-provider-toggle', 'chatgpt-api')[0]?.props?.['aria-checked'] === true,
+    JSON.stringify({ badge: zhDowngradeBadge ? texts(walk(zhDowngradeBadge)).join('') : null }))
+  setLocale('en')
+  tree = await mountSharing()
+  const toggleTarget = byProp(rowTree('chatgpt-api'), 'data-ft-sharing-provider-toggle', 'chatgpt-api')[0]
   calls.length = 0
-  if (lockedToggle) {
-    await lockedToggle.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  if (toggleTarget) {
+    await toggleTarget.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
     await tick()
     tree = render()
   }
-  check('attempting to toggle downgraded ChatGPT does NOT call SetProviderPaused',
-    !calls.some((c) => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'chatgpt-api'),
+  check('toggling downgraded ChatGPT off calls SetProviderPaused(chatgpt-api, true)',
+    calls.some((c) => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'chatgpt-api' && c.paused === true),
     JSON.stringify(calls.filter((c) => c.method === 'modelAuthSharingSetProviderPaused')))
+  check('downgrade notice stays rendered after toggling the switch',
+    byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length === 1,
+    `count=${byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length}`)
 
   const recheckBtn = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-recheck-btn', '1')[0]
   check('downgraded ChatGPT renders enabled re-check button when no cooldown',
@@ -2395,7 +2413,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   // 2. Active probe cooldown disables the button and shows remaining time.
   sharingSnapshot = defaultSharingSnapshot({
     providers: [{
-      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'downgraded', paused: false,
       matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'],
       downgrade: { ...downgrade, probeCooldownUntil: new Date(Date.now() + 90000).toISOString() },
     }],
@@ -2410,7 +2428,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   // 3. Re-check error returns inline error.
   sharingSnapshot = defaultSharingSnapshot({
     providers: [{
-      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'downgraded', paused: false,
       matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade,
     }],
   })
@@ -2446,7 +2464,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   // 4b. Candy-probe downgrade (no actualModel) uses the probe-specific notice.
   sharingSnapshot = defaultSharingSnapshot({
     providers: [{
-      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'downgraded', paused: false,
       matchedModelCount: 1, matchedModels: [],
       downgrade: { downgraded: true, requestedModel: 'gpt-6.3-astra', reason: 'probe_candy_wrong_answer' },
     }],
@@ -3024,26 +3042,29 @@ console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejec
     { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' },
   ]
   quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(5, '$5.00')] } }
-  const providerSnapshot = (providerId, extra) => defaultSharingSnapshot({
-    providers: [
-      { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m'] },
-      { providerId, displayName: providerId, signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['m'], ...extra },
-    ],
-  })
+  const providerSnapshot = (providerId, extra, state = 'paused') => {
+    const paused = state === 'paused'
+    return defaultSharingSnapshot({
+      providers: [
+        { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m'] },
+        { providerId, displayName: providerId, signedIn: true, state, paused, matchedModelCount: 1, matchedModels: ['m'], ...extra },
+      ],
+    })
+  }
 
   const cases = [
-    ['quota_exhausted', { autoPauseReason: 'quota_exhausted', autoResumeAt: sameDayResume }, 'oauth.sharing.autoPause.quotaExhaustedResume', 'warn'],
-    ['quota_exhausted', { autoPauseReason: 'quota_exhausted' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn'],
-    ['quota_threshold', { autoPauseReason: 'quota_threshold' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn'],
-    ['insufficient_balance', { autoPauseReason: 'insufficient_balance' }, 'oauth.sharing.autoPause.insufficientBalance', 'danger'],
-    ['plan_expired', { autoPauseReason: 'plan_expired' }, 'oauth.sharing.autoPause.planExpired', 'danger'],
-    ['account_banned', { autoPauseReason: 'account_banned' }, 'oauth.sharing.autoPause.accountBanned', 'danger'],
-    ['quota_unavailable', { autoPauseReason: 'quota_unavailable' }, 'oauth.sharing.autoPause.quotaUnavailable', 'warn'],
-    ['rate_limited', { autoPauseReason: 'rate_limited' }, 'oauth.sharing.autoPause.rateLimited', 'warn'],
-    ['upstream_403_breaker', { autoPauseReason: 'upstream_403_breaker' }, 'oauth.sharing.autoPause.upstreamRejected', 'warn'],
+    ['quota_exhausted', { autoPauseReason: 'quota_exhausted', autoResumeAt: sameDayResume }, 'oauth.sharing.autoPause.quotaExhaustedResume', 'warn', 'cooling_down'],
+    ['quota_exhausted', { autoPauseReason: 'quota_exhausted' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn', 'cooling_down'],
+    ['quota_threshold', { autoPauseReason: 'quota_threshold' }, 'oauth.sharing.autoPause.quotaExhausted', 'warn', 'cooling_down'],
+    ['insufficient_balance', { autoPauseReason: 'insufficient_balance' }, 'oauth.sharing.autoPause.insufficientBalance', 'danger', 'paused'],
+    ['plan_expired', { autoPauseReason: 'plan_expired' }, 'oauth.sharing.autoPause.planExpired', 'danger', 'paused'],
+    ['account_banned', { autoPauseReason: 'account_banned' }, 'oauth.sharing.autoPause.accountBanned', 'danger', 'paused'],
+    ['quota_unavailable', { autoPauseReason: 'quota_unavailable' }, 'oauth.sharing.autoPause.quotaUnavailable', 'warn', 'paused'],
+    ['rate_limited', { autoPauseReason: 'rate_limited' }, 'oauth.sharing.autoPause.rateLimited', 'warn', 'cooling_down'],
+    ['upstream_403_breaker', { autoPauseReason: 'upstream_403_breaker' }, 'oauth.sharing.autoPause.upstreamRejected', 'warn', 'paused'],
   ]
-  for (const [label, extra, key, tone] of cases) {
-    tree = await mountWithSnapshot(providerSnapshot('deepseek-oauth', extra))
+  for (const [label, extra, key, tone, state] of cases) {
+    tree = await mountWithSnapshot(providerSnapshot('deepseek-oauth', extra, state))
     const rowTree = rowTreeOf(tree, 'deepseek-oauth')
     const notice = byProp(rowTree, 'data-ft-sharing-auto-pause-reason', extra.autoPauseReason)[0]
     const expectedTime = extra.autoResumeAt ? formatSharingAutoResumeTime('en', extra.autoResumeAt) : null
@@ -3051,15 +3072,44 @@ console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejec
       ? t('en', key, { time: expectedTime })
       : t('en', key)
     const toggle = byProp(rowTree, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]
-    check(`autoPause ${label}${extra.autoResumeAt ? ' (with autoResumeAt)' : ''} renders localized notice`,
+    const badge = elements(rowTree).find((n) => n.props?.['data-ft-sharing-provider-state'] === state)
+    const badgeText = badge ? texts(walk(badge)).join('') : ''
+    const expectedBadge = t('en', state === 'cooling_down' ? 'oauth.sharing.statusCoolingDown' : 'oauth.sharing.statusPaused')
+    check(`autoPause ${label}${extra.autoResumeAt ? ' (with autoResumeAt)' : ''} renders ${state} badge, notice, and matching switch`,
       !!notice &&
         notice.props?.className === `ft-sharing-autopause-notice ft-sharing-autopause-notice--${tone}` &&
         notice.props?.['data-ft-sharing-auto-resume-at'] === (extra.autoResumeAt || undefined) &&
         texts(walk(notice)).join('') === expectedText &&
         (!extra.autoResumeAt || expectedText.includes('12:34')) &&
-        !!toggle && toggle.props?.disabled !== true,
-      JSON.stringify({ noticeClass: notice?.props?.className, noticeText: notice ? texts(walk(notice)).join('') : null, expectedText, resumeAt: notice?.props?.['data-ft-sharing-auto-resume-at'], toggleDisabled: toggle?.props?.disabled }))
+        !!badge && badgeText === expectedBadge &&
+        !!toggle && toggle.props?.disabled !== true &&
+        toggle.props?.['aria-checked'] === (state !== 'paused'),
+      JSON.stringify({ noticeClass: notice?.props?.className, noticeText: notice ? texts(walk(notice)).join('') : null, expectedText, badge: badgeText, expectedBadge, resumeAt: notice?.props?.['data-ft-sharing-auto-resume-at'], toggleDisabled: toggle?.props?.disabled, toggleChecked: toggle?.props?.['aria-checked'] }))
   }
+
+  tree = await mountWithSnapshot(providerSnapshot('deepseek-oauth', { autoPauseReason: 'quota_exhausted', autoResumeAt: sameDayResume }, 'cooling_down'), 'zh')
+  const zhCoolingRow = rowTreeOf(tree, 'deepseek-oauth')
+  const zhCoolingBadge = elements(zhCoolingRow).find((n) => n.props?.['data-ft-sharing-provider-state'] === 'cooling_down')
+  const zhCoolingNotice = byProp(zhCoolingRow, 'data-ft-sharing-auto-pause-reason', 'quota_exhausted')[0]
+  const zhCoolingTime = formatSharingAutoResumeTime('zh', sameDayResume)
+  check('zh cooling-down row shows 额度冷却中 badge, switch on, and standby notice with time',
+    !!zhCoolingBadge && texts(walk(zhCoolingBadge)).join('') === '额度冷却中' &&
+      byProp(zhCoolingRow, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]?.props?.['aria-checked'] === true &&
+      !!zhCoolingNotice && texts(walk(zhCoolingNotice)).join('') === t('zh', 'oauth.sharing.autoPause.quotaExhaustedResume', { time: zhCoolingTime }) &&
+      texts(walk(zhCoolingNotice)).join('').includes('冷却中') &&
+      texts(walk(zhCoolingNotice)).join('').includes(zhCoolingTime),
+    JSON.stringify({ badge: zhCoolingBadge ? texts(walk(zhCoolingBadge)).join('') : null, notice: zhCoolingNotice ? texts(walk(zhCoolingNotice)).join('') : null, zhCoolingTime }))
+
+  tree = await mountWithSnapshot(providerSnapshot('deepseek-oauth', { autoPauseReason: 'plan_expired' }, 'paused'), 'zh')
+  const zhPausedRow = rowTreeOf(tree, 'deepseek-oauth')
+  const zhPausedBadge = elements(zhPausedRow).find((n) => n.props?.['data-ft-sharing-provider-state'] === 'paused')
+  const zhPausedNotice = byProp(zhPausedRow, 'data-ft-sharing-auto-pause-reason', 'plan_expired')[0]
+  check('zh hard-paused row shows 暂停 badge, switch off, and danger notice',
+    !!zhPausedBadge && texts(walk(zhPausedBadge)).join('') === '暂停' &&
+      byProp(zhPausedRow, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]?.props?.['aria-checked'] === false &&
+      !!zhPausedNotice && zhPausedNotice.props?.className === 'ft-sharing-autopause-notice ft-sharing-autopause-notice--danger' &&
+      texts(walk(zhPausedNotice)).join('') === t('zh', 'oauth.sharing.autoPause.planExpired'),
+    JSON.stringify({ badge: zhPausedBadge ? texts(walk(zhPausedBadge)).join('') : null, notice: zhPausedNotice ? texts(walk(zhPausedNotice)).join('') : null }))
 
   // downgrade is already rendered by the dedicated notice block, so no auto-pause strip.
   tree = await mountWithSnapshot(defaultSharingSnapshot({

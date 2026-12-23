@@ -33,6 +33,7 @@ export interface FatiaoSharingModalProps {
 }
 
 export type SharingDisplayStateView = 'on' | 'paused'
+export type SharingProviderDisplayStateView = 'on' | 'paused' | 'cooling_down' | 'downgraded'
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -65,6 +66,16 @@ function readNumber(value: unknown): number {
 function normalizeDisplayState(value: unknown, fallbackEnabled: boolean): SharingDisplayStateView {
   if (value === 'on') return 'on'
   if (value === 'paused') return 'paused'
+  return fallbackEnabled ? 'on' : 'paused'
+}
+
+export function normalizeProviderDisplayState(
+  value: unknown,
+  fallbackEnabled: boolean,
+): SharingProviderDisplayStateView {
+  if (value === 'on' || value === 'paused' || value === 'cooling_down' || value === 'downgraded') {
+    return value
+  }
   return fallbackEnabled ? 'on' : 'paused'
 }
 
@@ -224,7 +235,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       providerId,
       displayName: readText(rec.displayName) ?? providerId,
       signedIn: rec.signedIn === true,
-      state: normalizeDisplayState(rec.state, !paused),
+      state: normalizeProviderDisplayState(rec.state, !paused),
       paused,
       matchedModelCount: readNumber(rec.matchedModelCount ?? matchedModels.length),
       matchedModels,
@@ -370,18 +381,19 @@ export function sharingMasterState(status: FatiaoSharingStatusSnapshot | null): 
 export function sharingProviderState(
   status: FatiaoSharingStatusSnapshot | null,
   providerId: string,
-): SharingDisplayStateView {
+): SharingProviderDisplayStateView {
   if (!isSharingEligibleProvider(providerId)) return 'paused'
   if (!status || !status.enabled) return 'paused'
   const item = status.providers.find((p) => p.providerId === providerId)
+  if (item?.paused === true) return 'paused'
   if (
     providerId === 'chatgpt-api' &&
     (item?.downgrade?.downgraded === true || status.chatgptDowngrade?.downgraded === true)
   ) {
-    return 'paused'
+    return 'downgraded'
   }
-  if (!item) return normalizeDisplayState(status.state, status.enabled)
-  return normalizeDisplayState(item.state, !item.paused)
+  if (!item) return normalizeProviderDisplayState(status.state, status.enabled)
+  return normalizeProviderDisplayState(item.state, !item.paused)
 }
 
 export function isValidBscAddress(address: string): boolean {
