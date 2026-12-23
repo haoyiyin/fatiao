@@ -356,6 +356,7 @@ interface FatiaoSharingProviderItem {
   maxConcurrency: number
   maxRpm: number
   autoPauseReason?: string
+  autoResumeAt?: string
   downgrade?: ChatgptDowngradeStatus
 }
 
