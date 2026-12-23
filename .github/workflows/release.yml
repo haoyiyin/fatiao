@@ -57,23 +57,29 @@ jobs:
 
       - name: Stage payloads
         working-directory: apps/desktop
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
           node ./scripts/stage-office-engine.mjs --platform win32-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node ./scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node ./scripts/stage-node.mjs --platform win32-x64
-          for attempt in 1 2 3; do
-            if node ./scripts/stage-voice-input.mjs; then
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stageVoiceOk = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            node ./scripts/stage-voice-input.mjs
+            if ($LASTEXITCODE -eq 0) {
+              $stageVoiceOk = $true
               break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "stage-voice-input.mjs failed after 3 attempts" >&2
+            }
+            if ($attempt -eq 3) {
+              [Console]::Error.WriteLine("stage-voice-input.mjs failed after 3 attempts")
               exit 1
-            fi
-            echo "stage-voice-input.mjs failed (attempt $attempt/3); retrying in 15s..." >&2
-            sleep 15
-          done
+            }
+            Write-Host "stage-voice-input.mjs failed (attempt $attempt/3); retrying in 15s..."
+            Start-Sleep -Seconds 15
+          }
+          if (-not $stageVoiceOk) { exit 1 }
 
       # backend.js `bundledDriverArchive()` looks for the raw archive inside
       # vendor/win32-x64/ — ship it as-is, never extracted.
