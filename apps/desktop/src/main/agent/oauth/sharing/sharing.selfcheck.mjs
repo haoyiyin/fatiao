@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
-import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
+import { SharingManager, DesktopSyncError, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
 
@@ -3929,6 +3929,254 @@ try {
 
 function autoMsgsOpen(msgs) {
   return msgs.some((m) => m.type === 'provider.hello')
+}
+
+
+// ── desktop sync 409 conflict / revocation handling (no infinite reconnect loop) ──
+{
+  const NODE_CRED_KEY = 'fatiaoai-sharing-node'
+  const syncJsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+
+  class SyncFakeWs {
+    static instances = []
+    constructor(url, opts) {
+      this.url = url
+      this.opts = opts
+      this.readyState = 0
+      this.listeners = new Map()
+      this.sent = []
+      this.closed = false
+      SyncFakeWs.instances.push(this)
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) ?? []
+      list.push(fn)
+      this.listeners.set(type, list)
+    }
+    emit(type, ev) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev)
+    }
+    send(raw) { this.sent.push(JSON.parse(raw)) }
+    close() { this.closed = true; this.readyState = 3 }
+    open() { this.readyState = 1; this.emit('open', {}) }
+    serverClose() { this.readyState = 3; this.emit('close', { code: 1006 }) }
+  }
+
+  const makeSyncFixture = (cfg = {}) => {
+    SyncFakeWs.instances = []
+    const creds = new Map(cfg.creds ?? [])
+    const syncCalls = []
+    let settings = {
+      enabled: cfg.enabled ?? true,
+      deviceId: cfg.deviceId ?? 'sync-device-default',
+      pausedProviders: {},
+      maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+      providerLimits: {},
+      ...(cfg.settings ?? {}),
+    }
+    const setSettings = (partial) => {
+      const current = settings
+      const next = {
+        ...current,
+        ...partial,
+        pausedProviders: { ...(current.pausedProviders ?? {}), ...(partial.pausedProviders ?? {}) },
+      }
+      if (Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')) {
+        next.providerAutoPause = { ...(partial.providerAutoPause ?? {}) }
+      }
+      settings = next
+      return settings
+    }
+    const mgr = new SharingManager({
+      dataRoot: tmpdir(),
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => {
+          const next = await fn(creds.get(id))
+          if (next) creds.set(id, next)
+          return next
+        },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin: 'https://fatiaoai.example',
+      getAccessToken: async () => ({ accessToken: 'access-sync-test', origin: 'https://fatiaoai.example' }),
+      WebSocketCtor: SyncFakeWs,
+      listProviders: async () => [],
+      listAdapterModels: async () => [],
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => syncJsonRes({}, 404),
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/sync')) {
+          const body = JSON.parse(init?.body ?? '{}')
+          syncCalls.push(body)
+          if (cfg.onSync) return await cfg.onSync(body, syncCalls.length)
+          return syncJsonRes({ nodePublicId: `fpn_desktop_${body.deviceId}`, secret: `fatiao_node_SYNC_${syncCalls.length}`, nodeId: 'node-sync' })
+        }
+        if (u.includes('/v2/provider/desktop/status')) {
+          return syncJsonRes({ sharableModels: [] })
+        }
+        return syncJsonRes({})
+      },
+      getSettings: () => settings,
+      setSettings,
+      nowFn: () => Date.now(),
+      backoffMs: [10, 10],
+    })
+    return { mgr, creds, syncCalls, getSettings: () => settings }
+  }
+
+  // 1. E_NODE_PUBLIC_ID_CONFLICT rotates deviceId once and succeeds on retry
+  {
+    let fixture
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'old-device-id',
+      onSync: (body, idx) => {
+        if (idx === 1) return syncJsonRes({ error: { code: 'E_NODE_PUBLIC_ID_CONFLICT', message: 'owned by another account' } }, 409)
+        ok(!fixture.creds.has(NODE_CRED_KEY), 'stale node secret cleared before conflict retry')
+        return syncJsonRes({ nodePublicId: `fpn_desktop_${body.deviceId}`, secret: 'fatiao_node_NEW_SECRET', nodeId: 'node-new' })
+      },
+    })
+    fixture = h
+    h.creds.set(NODE_CRED_KEY, { type: 'oauth', access: 'fatiao_node_OLD_SECRET', extra: { nodePublicId: 'fpn_desktop_old-device-id' } })
+    const res = await h.mgr.sync({ enabled: true })
+    eq(res.secret, 'fatiao_node_NEW_SECRET')
+    eq(h.syncCalls.length, 2, 'conflict retries exactly once')
+    eq(h.syncCalls[0].deviceId, 'old-device-id')
+    ok(h.syncCalls[1].deviceId !== 'old-device-id', 'retry uses rotated deviceId')
+    eq(h.getSettings().deviceId, h.syncCalls[1].deviceId, 'rotated deviceId persisted')
+    ok(!Object.prototype.hasOwnProperty.call(h.syncCalls[1], '_conflictRetried'), '_conflictRetried stays local')
+    const cred = h.creds.get(NODE_CRED_KEY)
+    ok(cred && cred.access === 'fatiao_node_NEW_SECRET', 'node secret replaced with new secret')
+    ok(!JSON.stringify(cred).includes('fatiao_node_OLD_SECRET'), 'old secret not retained')
+    eq(h.mgr.lastError, undefined, 'lastError cleared after successful retry')
+    await h.mgr.dispose()
+  }
+
+  // 2. Persistent E_NODE_PUBLIC_ID_CONFLICT stops reconnecting after one retry
+  {
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'conflict-device-id',
+      onSync: () => syncJsonRes({ error: { code: 'E_NODE_PUBLIC_ID_CONFLICT', message: 'still owned elsewhere' } }, 409),
+    })
+    await h.mgr.connect()
+    eq(h.syncCalls.length, 2, 'initial sync + one conflict retry')
+    eq(h.mgr.reconnectTimer, null, 'no reconnect timer scheduled on persistent conflict')
+    ok(/E_NODE_PUBLIC_ID_CONFLICT/.test(h.mgr.lastError ?? ''), 'lastError records conflict code')
+    ok(h.syncCalls[1].deviceId !== 'conflict-device-id', 'deviceId rotated once before final failure')
+    await new Promise((r) => setTimeout(r, 60))
+    eq(h.syncCalls.length, 2, 'no infinite retry loop after persistent conflict')
+    eq(h.mgr.reconnectTimer, null)
+    await h.mgr.dispose()
+  }
+
+  // 3a. E_NODE_REVOKED never rotates deviceId and clears stale node secret
+  {
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'revoked-device-id',
+      onSync: () => syncJsonRes({ error: { code: 'E_NODE_REVOKED', message: 'node revoked' } }, 409),
+    })
+    h.creds.set(NODE_CRED_KEY, { type: 'oauth', access: 'fatiao_node_REVOKED_STALE', extra: { nodePublicId: 'fpn_desktop_revoked-device-id' } })
+    let err
+    try { await h.mgr.sync({ enabled: true }) } catch (e) { err = e }
+    ok(err instanceof DesktopSyncError, 'revoked sync throws DesktopSyncError')
+    eq(err.status, 409)
+    eq(err.code, 'E_NODE_REVOKED')
+    eq(err.nonRetryable, true)
+    eq(h.getSettings().deviceId, 'revoked-device-id', 'revoked node keeps deviceId')
+    eq(h.syncCalls.length, 1, 'revoked node does not retry')
+    ok(!h.creds.has(NODE_CRED_KEY), 'stale node secret deleted on revocation')
+    eq(h.mgr.reconnectTimer, null)
+    await h.mgr.dispose()
+  }
+
+  // 3b. E_NODE_REVOKED via connect stops reconnect loop (stays at 1 sync call)
+  {
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'revoked-connect-device',
+      onSync: () => syncJsonRes({ error: { code: 'E_NODE_REVOKED', message: 'node revoked on connect' } }, 409),
+    })
+    await h.mgr.connect()
+    eq(h.syncCalls.length, 1, 'connect revoked sync sent once')
+    eq(h.getSettings().deviceId, 'revoked-connect-device', 'connect revocation does not rotate deviceId')
+    eq(h.mgr.reconnectTimer, null, 'connect revocation schedules no reconnect')
+    ok(/E_NODE_REVOKED/.test(h.mgr.lastError ?? ''), 'connect lastError records revocation')
+    await new Promise((r) => setTimeout(r, 60))
+    eq(h.syncCalls.length, 1, 'connect revocation stays at 1 sync call after wait')
+    eq(h.mgr.reconnectTimer, null)
+    await h.mgr.dispose()
+  }
+
+  // 3c. WS close before open triggers rotateCredential sync; E_NODE_REVOKED halts reconnect
+  {
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'revoked-close-device',
+      creds: [[NODE_CRED_KEY, { type: 'oauth', access: 'fatiao_node_VALID', extra: { nodePublicId: 'fpn_desktop_revoked-close-device' } }]],
+      onSync: () => syncJsonRes({ error: { code: 'E_NODE_REVOKED', message: 'node revoked on close' } }, 409),
+    })
+    await h.mgr.connect()
+    eq(h.syncCalls.length, 0, 'existing node secret connects without sync')
+    const ws = SyncFakeWs.instances[0]
+    ok(ws, 'fake websocket constructed')
+    ws.serverClose()
+    await waitFor(() => h.syncCalls.length === 1)
+    eq(h.syncCalls[0].rotateCredential, true, 'close before open triggers rotateCredential sync')
+    eq(h.getSettings().deviceId, 'revoked-close-device', 'close-before-open revocation does not rotate deviceId')
+    ok(!h.creds.has(NODE_CRED_KEY), 'close-before-open revocation deletes stale node secret')
+    eq(h.mgr.reconnectTimer, null, 'close-before-open revocation cancels reconnect')
+    ok(/E_NODE_REVOKED/.test(h.mgr.lastError ?? ''), 'close-before-open lastError records revocation')
+    await new Promise((r) => setTimeout(r, 60))
+    eq(h.syncCalls.length, 1, 'close-before-open revocation does not retry')
+    eq(h.mgr.reconnectTimer, null)
+    await h.mgr.dispose()
+  }
+
+  // 4. E_NODE_PUBLIC_ID_CONFLICT with enabled: false does not rotate or retry
+  {
+    const h = makeSyncFixture({
+      enabled: false,
+      deviceId: 'disabled-device-id',
+      onSync: () => syncJsonRes({ error: { code: 'E_NODE_PUBLIC_ID_CONFLICT', message: 'conflict on disable' } }, 409),
+    })
+    h.creds.set(NODE_CRED_KEY, { type: 'oauth', access: 'fatiao_node_DISABLED_STALE' })
+    let err
+    try { await h.mgr.sync({ enabled: false }) } catch (e) { err = e }
+    ok(err instanceof DesktopSyncError, 'disabled conflict throws DesktopSyncError')
+    eq(err.status, 409)
+    eq(err.code, 'E_NODE_PUBLIC_ID_CONFLICT')
+    eq(err.nonRetryable, true)
+    eq(h.getSettings().deviceId, 'disabled-device-id', 'disabled conflict does not rotate deviceId')
+    eq(h.syncCalls.length, 1, 'disabled conflict sends only one sync request')
+    ok(!h.creds.has(NODE_CRED_KEY), 'disabled conflict clears stale node secret')
+    eq(h.mgr.reconnectTimer, null)
+    await h.mgr.dispose()
+  }
+
+  // 5. deleteNodeSecretForLogout clears deviceId after draining with the old deviceId
+  {
+    const h = makeSyncFixture({
+      enabled: true,
+      deviceId: 'logout-device-id',
+      creds: [[NODE_CRED_KEY, { type: 'oauth', access: 'fatiao_node_LOGOUT_OLD', extra: { nodePublicId: 'fpn_desktop_logout-device-id' } }]],
+      onSync: (body) => syncJsonRes({ nodePublicId: `fpn_desktop_${body.deviceId}`, secret: 'fatiao_node_LOGOUT_SYNC', nodeId: 'node-logout' }),
+    })
+    await h.mgr.deleteNodeSecretForLogout()
+    const drainSync = h.syncCalls.find((b) => b.enabled === false)
+    ok(drainSync, 'logout syncs enabled:false during drain')
+    eq(drainSync.deviceId, 'logout-device-id', 'drain sync uses outgoing deviceId before clearing it')
+    eq(h.getSettings().enabled, false, 'logout disables sharing')
+    eq(h.getSettings().deviceId, undefined, 'logout clears deviceId for next account')
+    ok(!h.creds.has(NODE_CRED_KEY), 'logout deletes node secret')
+    await h.mgr.dispose()
+  }
 }
 
 console.log(`sharing.selfcheck: ${n} assertions passed`)
