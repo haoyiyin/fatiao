@@ -650,6 +650,19 @@ export class SharingManager {
    * quota standby, a whole-provider in-memory cooldown, or all pools cooled.
    * A partial multi-pool cooldown with >= 1 healthy pool is NOT fully cooled.
    */
+  /** Earliest finite due timestamp across an auto-pause entry's resume/check fields. */
+  private autoResumeEntryDueMs(entry: ProviderAutoPauseRecord | undefined): number | undefined {
+    if (!entry) return undefined
+    let earliest: number | undefined
+    for (const raw of [entry.autoResumeAt, entry.nextCheckAt]) {
+      if (typeof raw !== 'string' || raw.trim() === '') continue
+      const ms = Date.parse(raw)
+      if (!Number.isFinite(ms)) continue
+      if (earliest === undefined || ms < earliest) earliest = ms
+    }
+    return earliest
+  }
+
   private isProviderFullyCoolingDown(providerId: string, now: number, settings: SharingSettings): boolean {
     if ((settings.pausedProviders ?? {})[providerId] === true) return false
     if (this.isProviderInQuotaStandby(providerId, settings)) return true
@@ -1734,10 +1747,8 @@ export class SharingManager {
       .filter(([providerId, entry]) => {
         if (!entry || duePaused[providerId] === true) return false
         if (entry.reason !== 'quota_exhausted') return false
-        const rawDue = entry.nextCheckAt ?? entry.autoResumeAt
-        if (typeof rawDue !== 'string') return false
-        const dueMs = Date.parse(rawDue)
-        return Number.isFinite(dueMs) && dueMs <= now
+        const dueMs = this.autoResumeEntryDueMs(entry)
+        return dueMs !== undefined && dueMs <= now
       })
       .map(([providerId]) => providerId)
     if (dueIds.length === 0) {
@@ -1758,10 +1769,8 @@ export class SharingManager {
       const map = this.getProviderAutoPauseMap(settings)
       const entry = map[providerId]
       if (!entry || entry.reason !== 'quota_exhausted') continue
-      const rawDue = entry.nextCheckAt ?? entry.autoResumeAt
-      if (typeof rawDue !== 'string') continue
-      const dueMs = Date.parse(rawDue)
-      if (!Number.isFinite(dueMs) || dueMs > now) continue
+      const dueMs = this.autoResumeEntryDueMs(entry)
+      if (dueMs === undefined || dueMs > now) continue
       if (!signedIn.has(providerId)) {
         delete map[providerId]
         this.autoPauseReasons.delete(providerId)
@@ -1864,8 +1873,12 @@ export class SharingManager {
     if ((settings.pausedProviders ?? {})[snap.providerId] === true) return
     const now = this.now()
     const avail = evaluateSharingQuotaAvailability(snap.providerId, snap, now)
+    const wasCooling = this.isProviderFullyCoolingDown(snap.providerId, now, settings)
+    const prevPoolKeys = this.activePoolCooldowns(snap.providerId, now).map(poolCooldownKey).sort().join('|')
     this.evaluateQuotaBackoff(snap.providerId, snap)
     const inStandby = this.isProviderInQuotaStandby(snap.providerId, settings)
+    const nowCooling = this.isProviderFullyCoolingDown(snap.providerId, now, this.getSettings())
+    const nextPoolKeys = this.activePoolCooldowns(snap.providerId, now).map(poolCooldownKey).sort().join('|')
     if (inStandby && avail.available) {
       const current = this.getSettings()
       const providerAutoPause = this.getProviderAutoPauseMap(current)
@@ -1891,6 +1904,17 @@ export class SharingManager {
     if (!inStandby && !avail.available && avail.reason === 'quota_exhausted') {
       await this.enterQuotaCooldownStandby(snap.providerId, { autoResumeAt: avail.autoResumeAt })
     }
+    if (inStandby || (!avail.available && avail.reason === 'quota_exhausted')) return
+    if (wasCooling === nowCooling && prevPoolKeys === nextPoolKeys) return
+    if (wasCooling && !nowCooling) await this.rebuildMappings().catch(() => {})
+    try {
+      await this.sync({ enabled: true })
+    } catch (err) {
+      this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+    }
+    if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
+    const status = await this.getStatus().catch(() => undefined)
+    if (status) this.emit(status)
   }
 
   async handlePlatformRequest(msg: Record<string, unknown>): Promise<void> {

@@ -1785,7 +1785,7 @@ try {
         }
         assert.ok(observedDowngrade, 'initOAuthHost must route passive ChatGPT downgrade observations into the sharing manager')
         assert.equal(observedDowngrade.chatgptDowngrade.downgraded, true, 'downgrade flag must be persisted')
-        assert.equal(observedDowngrade.pausedProviders['chatgpt-api'], true, 'downgraded chatgpt-api must be locked out')
+        assert.notEqual(observedDowngrade.pausedProviders?.['chatgpt-api'], true, 'passive downgrade keeps chatgpt-api switch ON (not hard-paused)')
 
         await disposeOAuthHost()
         settingsStoreWire.setSharingSettings({ chatgptDowngrade: undefined })

@@ -327,6 +327,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     <div
       ref={rootRef}
       className="ft-artifact-card"
+      data-ft-has-save={showSaveAction ? '1' : undefined}
       role="button"
       tabIndex={0}
       aria-label={displayTitle}
@@ -395,16 +396,11 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       ) : (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb--skeleton" aria-hidden="true" />
       )}
-      <span
-        className={`ft-artifact-card-name${showSaveAction ? ' ft-artifact-card-name--has-save' : ''}`}
-      >
-        {displayTitle}
-        {fileExt ? (
-          <span className="ft-artifact-card-ext" data-ft-artifact-ext={fileExt}>
-            {fileExt}
-          </span>
-        ) : null}
-      </span>
+      {fileExt ? (
+        <span className="ft-artifact-card-ext" data-ft-artifact-ext={fileExt}>
+          {fileExt}
+        </span>
+      ) : null}
       {showSaveAction ? (
         <button
           type="button"
@@ -418,6 +414,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
           <DownloadOutlined />
         </button>
       ) : null}
+      <span className="ft-artifact-card-name">{displayTitle}</span>
     </div>
   )
 }

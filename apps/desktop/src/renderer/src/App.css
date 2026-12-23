@@ -3124,12 +3124,15 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   border-radius: var(--ft-radius-sm);
 }
 
-.ft-artifact-card-name--has-save {
+.ft-artifact-card[data-ft-has-save="1"] .ft-artifact-card-name {
   max-width: calc(100% - 48px);
 }
 .ft-artifact-card-ext {
-  display: inline-block;
-  margin-inline-start: 6px;
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  z-index: 2;
+  pointer-events: none;
   padding: 0 5px;
   border-radius: var(--ft-radius-sm);
   border: var(--ft-border);
@@ -3138,7 +3141,6 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   font-size: 10px;
   line-height: var(--ft-card-pill-line-ratio);
   letter-spacing: 0.02em;
-  vertical-align: baseline;
 }
 .ft-artifact-card-save {
   position: absolute;

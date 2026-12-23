@@ -3834,6 +3834,61 @@ try {
       eq(p?.state, 'paused')
       eq(p?.autoPauseReason, undefined)
     })
+
+    // ── #109 edge: earliest due timestamp across autoResumeAt/nextCheckAt, and multi-pool recovery reactive sync/emit ──
+    await withQManager({
+      providers: ['kimi-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'kimi-oauth': false },
+        providerAutoPause: {
+          'kimi-oauth': {
+            reason: 'quota_exhausted',
+            pausedAt: new Date(Q_NOW - 60_000).toISOString(),
+            autoResumeAt: new Date(Q_NOW).toISOString(),
+            nextCheckAt: new Date(Q_NOW + 30 * 60 * 1000).toISOString(),
+            autoResumeEligible: true,
+          },
+        },
+      }),
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 10, 100)]]),
+    }, async ({ mgr, settingsBox }) => {
+      const syncIdx = qSyncBodies.length
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth'], undefined, 'due autoResumeAt earlier than nextCheckAt is picked up by runDueAutoResumes')
+      ok(qSyncBodies.length > syncIdx, 'due autoResumeAt re-syncs provider models')
+      const st = await mgr.getStatus()
+      eq(st.providers.find((x) => x.providerId === 'kimi-oauth')?.state, 'on', 'due autoResumeAt recovers even with future nextCheckAt')
+      mgr.startAutoResumeScheduler()
+      eq(mgr.autoResumeTimer, null, 'cleared due entry leaves no spinning 0ms timer')
+    })
+
+    await withQManager({
+      providers: ['google-antigravity-acp'],
+      settings: qSettings({ enabled: true, pausedProviders: { 'google-antigravity-acp': false } }),
+      quota: new Map([['google-antigravity-acp', qPools('google-antigravity-acp', 100, 0)]]),
+      emitEvent: (ev) => { if (ev?.type === 'fatiaoai_sharing_changed' && ev.status?.providers) statusEmits.push(ev.status) },
+    }, async ({ mgr, quotaMap }) => {
+      await mgr.setEnabled(true)
+      await mgr.sync({ enabled: true })
+      const allSnap = qPools('google-antigravity-acp', 100, 100)
+      quotaMap.set('google-antigravity-acp', allSnap)
+      mgr.evaluateQuotaBackoff('google-antigravity-acp', allSnap)
+      await mgr.sync({ enabled: true })
+      const stCool = await mgr.getStatus()
+      eq(stCool.providers.find((x) => x.providerId === 'google-antigravity-acp')?.state, 'cooling_down', 'setup: all-pools-exhausted is cooling_down')
+      const syncIdx = qSyncBodies.length
+      statusEmits.length = 0
+      const oneRecovered = qPools('google-antigravity-acp', 0, 100)
+      quotaMap.set('google-antigravity-acp', oneRecovered)
+      await mgr.handleQuotaSnapshotUpdated(oneRecovered)
+      ok(qSyncBodies.length > syncIdx, 'multi-pool snapshot recovering all-exhausted to one-healthy re-syncs immediately')
+      ok(qSyncBodies.at(-1).models.some((m) => m.modelId === 'claude-sonnet-5-5'), 'recovered pool model re-synced immediately')
+      ok(!qSyncBodies.at(-1).models.some((m) => m.modelId === 'gemini-4-neon'), 'still-exhausted pool model stays excluded')
+      ok(statusEmits.some((s) => s.providers.find((x) => x.providerId === 'google-antigravity-acp')?.state === 'on'), 'multi-pool recovery emits on status immediately')
+      const stOn = await mgr.getStatus()
+      eq(stOn.providers.find((x) => x.providerId === 'google-antigravity-acp')?.state, 'on', 'multi-pool recovery restores on status')
+    })
   } finally {
     for (const s of qSockets) { try { s.destroy() } catch {} }
     await new Promise((resolve) => qServer.close(resolve))
