@@ -432,6 +432,13 @@ function statusPayloadHasGiftCards(payload: unknown): boolean {
   return src.giftCards !== undefined || src.gift_cards !== undefined
 }
 
+function extractApiErrorCode(payload: unknown): string | undefined {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const err = rec(root.error ?? data.error)
+  return str(err.code) ?? str(root.code) ?? str(data.code)
+}
+
 function extractApiError(payload: unknown, fallback: string): string {
   const root = rec(payload)
   const data = rec(root.data)
@@ -441,6 +448,20 @@ function extractApiError(payload: unknown, fallback: string): string {
   const parts = [code, message].filter((v): v is string => !!v && v.trim() !== '')
   const detail = parts.filter((v, i) => parts.indexOf(v) === i).join(': ')
   return sanitizeOAuthError(redactGiftCardCodes(detail || fallback))
+}
+
+export class DesktopSyncError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly nonRetryable: boolean
+
+  constructor(message: string, opts: { status: number; code?: string; nonRetryable: boolean }) {
+    super(message)
+    this.name = 'DesktopSyncError'
+    this.status = opts.status
+    this.code = opts.code
+    this.nonRetryable = opts.nonRetryable
+  }
 }
 
 export class SharingManager {
@@ -998,7 +1019,7 @@ export class SharingManager {
     )
   }
 
-  async sync(opts?: { rotateCredential?: boolean; enabled?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
+  async sync(opts?: { rotateCredential?: boolean; enabled?: boolean; _conflictRetried?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
     const settings = this.getSettings()
     if (!settings.deviceId) {
       try { this.setSettings({ deviceId: randomUUID() }) } catch {}
@@ -1014,7 +1035,31 @@ export class SharingManager {
     }
     const res = await this.apiFetch('/v2/provider/desktop/sync', { method: 'POST', body: JSON.stringify(body) })
     const payload = await res.json().catch(() => null)
-    if (!res.ok) throw new Error(extractApiError(payload, `desktop sync failed: ${res.status}`))
+    if (!res.ok) {
+      const code = extractApiErrorCode(payload)
+      const message = extractApiError(payload, `desktop sync failed: ${res.status}`)
+      if (res.status === 409 && code === 'E_NODE_PUBLIC_ID_CONFLICT') {
+        if (enabled === true && opts?._conflictRetried !== true) {
+          const nextDeviceId = randomUUID()
+          try { this.setSettings({ deviceId: nextDeviceId }) } catch {}
+          await this.deleteNodeSecret()
+          return await this.sync({ ...opts, _conflictRetried: true })
+        }
+        await this.deleteNodeSecret()
+        this.cancelReconnect()
+        throw new DesktopSyncError(message, { status: res.status, code, nonRetryable: true })
+      }
+      if (res.status === 409 && code === 'E_NODE_REVOKED') {
+        await this.deleteNodeSecret()
+        this.cancelReconnect()
+        throw new DesktopSyncError(message, { status: res.status, code, nonRetryable: true })
+      }
+      if (res.status === 409) {
+        this.cancelReconnect()
+        throw new DesktopSyncError(message, { status: res.status, code, nonRetryable: true })
+      }
+      throw new DesktopSyncError(message, { status: res.status, code, nonRetryable: false })
+    }
     this.lastSyncedModelsSig = enabled ? this.syncModelsSignature(models) : null
     this.lastError = undefined
     if (payload) {
@@ -1162,7 +1207,7 @@ export class SharingManager {
           this.ws = null
           this.stopHeartbeat()
           for (const c of this.inFlight.values()) { try { c.abort() } catch {} }
-          if (!wasOpen) void this.maybeRotateOnce().then(() => this.scheduleReconnect())
+          if (!wasOpen) void this.maybeRotateOnce().then((shouldReconnect) => { if (shouldReconnect) this.scheduleReconnect() })
           else this.scheduleReconnect()
         }) as never)
         on('error', (() => {
@@ -1172,7 +1217,11 @@ export class SharingManager {
       } catch (err) {
         this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
         this.ws = null
-        this.scheduleReconnect()
+        if (err instanceof DesktopSyncError && err.nonRetryable) {
+          this.cancelReconnect()
+        } else {
+          this.scheduleReconnect()
+        }
       } finally {
         this.connecting = null
       }
@@ -1180,11 +1229,28 @@ export class SharingManager {
     return this.connecting
   }
 
-  private async maybeRotateOnce(): Promise<void> {
-    if (this.rotatedOnceThisConnect) return
+  private async maybeRotateOnce(): Promise<boolean> {
+    if (this.rotatedOnceThisConnect) return true
     this.rotatedOnceThisConnect = true
-    if (!this.getSettings().enabled || this.draining || this.disposed) return
-    try { await this.sync({ rotateCredential: true }) } catch {}
+    if (!this.getSettings().enabled || this.draining || this.disposed) return true
+    try {
+      await this.sync({ rotateCredential: true })
+      return true
+    } catch (err) {
+      if (err instanceof DesktopSyncError && err.nonRetryable) {
+        this.lastError = sanitizeOAuthError(err.message)
+        this.cancelReconnect()
+        return false
+      }
+      return true
+    }
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
   }
 
   private scheduleReconnect(): void {
@@ -2941,7 +3007,7 @@ export class SharingManager {
   async deleteNodeSecretForLogout(): Promise<void> {
     await this.stopAndDrain(2000).catch(() => {})
     this.lastSyncedModelsSig = null
-    this.setSettings({ enabled: false })
+    this.setSettings({ enabled: false, deviceId: undefined })
     await this.deleteNodeSecret()
     const s = await this.getStatus().catch(() => undefined)
     if (s) this.emit(s)
