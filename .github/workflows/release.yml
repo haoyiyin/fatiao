@@ -57,11 +57,23 @@ jobs:
 
       - name: Stage payloads
         working-directory: apps/desktop
+        shell: bash
         run: |
+          set -euo pipefail
           node ./scripts/stage-office-engine.mjs --platform win32-x64
           node ./scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only
           node ./scripts/stage-node.mjs --platform win32-x64
-          node ./scripts/stage-voice-input.mjs
+          for attempt in 1 2 3; do
+            if node ./scripts/stage-voice-input.mjs; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "stage-voice-input.mjs failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "stage-voice-input.mjs failed (attempt $attempt/3); retrying in 15s..." >&2
+            sleep 15
+          done
 
       # backend.js `bundledDriverArchive()` looks for the raw archive inside
       # vendor/win32-x64/ — ship it as-is, never extracted.
@@ -103,7 +115,7 @@ jobs:
 
   build-macos:
     name: macOS arm64
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,10 +135,22 @@ jobs:
 
       - name: Stage payloads
         working-directory: apps/desktop
+        shell: bash
         run: |
+          set -euo pipefail
           node ./scripts/stage-office-engine.mjs --platform darwin-arm64
           node ./scripts/stage-node.mjs --platform darwin-arm64
-          node ./scripts/stage-voice-input.mjs
+          for attempt in 1 2 3; do
+            if node ./scripts/stage-voice-input.mjs; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "stage-voice-input.mjs failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "stage-voice-input.mjs failed (attempt $attempt/3); retrying in 15s..." >&2
+            sleep 15
+          done
 
       # backend.js `bundledDriverArchive()` looks for the raw archive inside
       # vendor/darwin/ — ship it as-is, never extracted.
@@ -208,21 +232,20 @@ jobs:
           TAG: ${{ steps.ref.outputs.tag }}
         run: |
           set -euo pipefail
-          printf '%s\n' \
-            "## Fatiao $TAG" \
-            "" \
-            "Desktop AI agent for Windows and macOS." \
-            "" \
-            "### Downloads" \
-            "" \
-            "- **Windows (x64)**: NSIS installer (`.exe`) and portable `.zip`" \
-            "- **macOS (Apple Silicon)**: `.dmg` and `.zip`" \
-            "- **Checksums**: `SHA256SUMS.txt`" \
-            "" \
-            "Verify downloads against `SHA256SUMS.txt`. macOS builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Fatiao.app`." \
-            "" \
-            "Licensed under AGPL-3.0-only. Third-party notices: `THIRD_PARTY_NOTICES`." \
-            > release-notes.md
+          printf '%s\n' "## Fatiao $TAG" "" > release-notes.md
+          cat <<'EOF' >> release-notes.md
+          Desktop AI agent for Windows and macOS.
+
+          ### Downloads
+
+          - **Windows (x64)**: NSIS installer (`.exe`) and portable `.zip`
+          - **macOS (Apple Silicon)**: `.dmg` and `.zip`
+          - **Checksums**: `SHA256SUMS.txt`
+
+          Verify downloads against `SHA256SUMS.txt`. macOS builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Fatiao.app`.
+
+          Licensed under AGPL-3.0-only. Third-party notices: `THIRD_PARTY_NOTICES`.
+          EOF
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG exists — uploading with --clobber"
           else
