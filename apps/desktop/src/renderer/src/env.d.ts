@@ -577,7 +577,13 @@ interface Window {
     agentQueueRemove: (params: { sessionId: string; layer: 'steering' | 'followUp'; index: number; expectedText: string }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
-    agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
+    agentAnswer: (params: { requestId: string; value?: string | string[] | boolean | null }) => Promise<unknown>
+    todoList: (params: { sessionId: string }) => Promise<{ ok: boolean; tasks?: Array<{ id: number; subject: string; description?: string; status: 'pending' | 'in_progress' | 'completed' | 'deleted'; activeForm?: string; blockedBy?: number[]; owner?: string }>; nextId?: number; message?: string }>
+    todoAdd: (params: { sessionId: string; subject: string; description?: string; activeForm?: string; blockedBy?: number[]; owner?: string }) => Promise<{ ok: boolean; task?: unknown; message?: string }>
+    todoUpdate: (params: { sessionId: string; id: number; subject?: string; description?: string; activeForm?: string; status?: 'pending' | 'in_progress' | 'completed' | 'deleted'; addBlockedBy?: number[]; removeBlockedBy?: number[]; owner?: string }) => Promise<{ ok: boolean; task?: unknown; message?: string }>
+    todoRemove: (params: { sessionId: string; id: number }) => Promise<{ ok: boolean; id?: number; message?: string }>
+    subagentPresetsGet: (params: { botId: string }) => Promise<{ ok: boolean; maxConcurrent?: number; presets?: Array<{ name: string; prompt: string; description?: string; maxTurns?: number; timeoutMs?: number }>; message?: string }>
+    subagentPresetsSave: (params: { botId: string; maxConcurrent: number; presets: Array<{ name: string; prompt: string; description?: string; maxTurns?: number; timeoutMs?: number }> }) => Promise<{ ok: boolean; message?: string }>
     agentApprove: (params: { requestId: string; choice: ApprovalChoice; reason?: string }) => Promise<{ ok: boolean; message?: string }>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     onMessageAnnotation: (cb: (payload: unknown) => void) => (() => void)

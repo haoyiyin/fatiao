@@ -44,6 +44,9 @@ import { ThinkingLevelPicker } from './ThinkingLevelPicker'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage, openSettingsModelForOAuthLogin } from '../layout/settingsNav'
 import { loadHeroDraft, saveHeroDraft } from '../state/storage'
+import { AskUserDockCard } from './AskUserDockCard'
+import { TodoDockCard } from './TodoDockCard'
+import { SubagentDockCard } from './SubagentDockCard'
 
 /**
  * Session id reserved for the unsent draft the hero page is working on. Lives at
@@ -795,6 +798,9 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
             locale,
             }}
           />
+          <AskUserDockCard sessionId={store.activeSessionId} locale={locale} />
+          <TodoDockCard sessionId={store.activeSessionId} locale={locale} />
+          <SubagentDockCard sessionId={store.activeSessionId} locale={locale} />
         </div>
         <HostSlotOutlet name="conversation.input.plan" />
         <div style={{ position: 'relative' }}>
