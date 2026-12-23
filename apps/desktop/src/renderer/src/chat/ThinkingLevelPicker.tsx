@@ -23,7 +23,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
-import { BrainIcon } from './BrainIcon'
 import { placePopupHorizontally } from './popupGeometry'
 import {
   DEFAULT_THINKING_UI_LEVEL,
@@ -317,9 +316,6 @@ export function ThinkingLevelPicker({
         }}
         onKeyDown={onTriggerKeyDown}
       >
-        <span className="ft-thinking-picker-icon" aria-hidden="true">
-          <BrainIcon />
-        </span>
         <span className="ft-thinking-picker-value">{currentLabel}</span>
       </button>
       {open

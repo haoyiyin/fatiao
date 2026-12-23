@@ -19,7 +19,7 @@ export function BrainIcon(): JSX.Element {
       height={16}
       aria-hidden="true"
       focusable="false"
-      style={{ verticalAlign: '-0.125em' }}
+      style={{ display: 'block' }}
     >
       {/* centre fissure — the brain's two halves meet here */}
       <path d="M8 5.2v8.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />

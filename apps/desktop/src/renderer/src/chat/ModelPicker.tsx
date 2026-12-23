@@ -55,7 +55,7 @@ import { createPortal } from 'react-dom'
 import { CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
-import { BrainIcon } from './BrainIcon'
+import { ModelVendorIcon } from './ModelVendorIcon'
 import { isAddModelValue } from './composerModelOptions'
 import { extractModelPickerProviders, filterModelPickerOptions } from './modelPickerSearch'
 import { placePopupHorizontally } from './popupGeometry'
@@ -482,7 +482,11 @@ export function ModelPicker({
         title={selected ? selected.label : placeholder}
       >
         <span className="ft-model-picker-prefix" aria-hidden="true">
-          <BrainIcon />
+          <ModelVendorIcon
+            providerId={selected?.providerId}
+            value={selected?.value}
+            label={selected?.label}
+          />
         </span>
         <span className="ft-model-picker-value">{selected ? selected.label : placeholder}</span>
         {selected?.badge ? (
@@ -610,7 +614,15 @@ export function ModelPicker({
                       onFocus={() => setActive(index)}
                     >
                       <span className="ft-composer-option-icon" aria-hidden="true">
-                        {addRow ? <PlusOutlined /> : <BrainIcon />}
+                        {addRow ? (
+                          <PlusOutlined />
+                        ) : (
+                          <ModelVendorIcon
+                            providerId={option.providerId}
+                            value={option.value}
+                            label={option.label}
+                          />
+                        )}
                       </span>
                       <span className="ft-composer-option-text">
                         <span className="ft-composer-option-label">{option.label}</span>
