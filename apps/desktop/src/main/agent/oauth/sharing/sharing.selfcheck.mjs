@@ -3808,6 +3808,37 @@ try {
       await waitFor(() => mgr.isConnected())
     })
 
+    // ── #109 legacy #105 no-reset quota_exhausted (autoResumeEligible false, no timestamps) migrates too ──
+    await withQManager({
+      providers: ['kimi-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'kimi-oauth': true },
+        providerAutoPause: {
+          'kimi-oauth': { reason: 'quota_exhausted', pausedAt: new Date(Q_NOW).toISOString(), autoResumeEligible: false },
+        },
+      }),
+      quota: new Map([['kimi-oauth', qUsed('kimi-oauth', 99, 100)]]),
+      noResetQuotaRetryMs: 30 * 60 * 1000,
+    }, async ({ mgr, settingsBox }) => {
+      mgr.startAutoResumeScheduler()
+      await mgr.reconcileAndConnect()
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], false, 'legacy #105 no-reset quota entry migrates to standby ON')
+      const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+      ok(rec, 'migration retains upgraded standby record')
+      eq(rec?.reason, 'quota_exhausted')
+      eq(rec?.autoResumeEligible, true, 'migration upgrades autoResumeEligible')
+      eq(rec?.autoResumeAt, undefined, 'migration does not invent autoResumeAt')
+      eq(rec?.nextCheckAt, new Date(Q_NOW + 30 * 60 * 1000).toISOString(), 'migration schedules periodic nextCheckAt')
+      ok(mgr.autoResumeTimer !== null, 'migration arms recovery timer for no-reset standby')
+      const st = await mgr.getStatus()
+      const p = st.providers.find((x) => x.providerId === 'kimi-oauth')
+      eq(p?.paused, false)
+      eq(p?.state, 'cooling_down')
+      eq(p?.autoPauseReason, 'quota_exhausted')
+      await waitFor(() => mgr.isConnected())
+    })
+
     await withQManager({
       providers: ['kimi-oauth'],
       settings: qSettings({

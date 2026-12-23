@@ -1073,19 +1073,29 @@ export class SharingManager {
     // provider (`pausedProviders[id] === true`). Flip them back to standby ON.
     const providerAutoPause = this.getProviderAutoPauseMap(current)
     const pausedProviders = { ...(current.pausedProviders ?? {}) }
+    const now = this.now()
     let migrated = false
     for (const [providerId, entry] of Object.entries(providerAutoPause)) {
       if (!entry) continue
-      if (
-        pausedProviders[providerId] === true &&
-        entry.reason === 'quota_exhausted' &&
-        entry.autoResumeEligible === true
-      ) {
+      if (pausedProviders[providerId] === true && entry.reason === 'quota_exhausted') {
         pausedProviders[providerId] = false
+        const validAutoResumeAt = this.normalizeAutoResumeAt(entry.autoResumeAt, now)
+        const validNextCheckAt = this.normalizeAutoResumeAt(entry.nextCheckAt, now)
+        const upgraded: ProviderAutoPauseRecord = {
+          reason: 'quota_exhausted',
+          pausedAt: entry.pausedAt,
+          autoResumeEligible: true,
+          ...(validAutoResumeAt ? { autoResumeAt: validAutoResumeAt } : {}),
+          ...(validNextCheckAt ? { nextCheckAt: validNextCheckAt } : {}),
+        }
+        if (!validAutoResumeAt && !validNextCheckAt) {
+          upgraded.nextCheckAt = new Date(now + this.noResetQuotaRetryMs()).toISOString()
+        }
+        providerAutoPause[providerId] = upgraded
         migrated = true
       }
     }
-    if (migrated) this.setSettings({ pausedProviders })
+    if (migrated) this.setSettings({ pausedProviders, providerAutoPause })
     try { await this.fetchServerStatus(true) } catch {}
     try { await this.sync() } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
     if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
