@@ -326,6 +326,23 @@ try {
   const norm = normalizeSharingSnapshot({ ok: true, value: baseSnapshot() })
   check('normalize unwraps {ok,value} to canonical DTO', norm !== null && norm.enabled === true && norm.state === 'on' && norm.fatiaoSignedIn === true && norm.desktopSharingEnabled === true && norm.earnings?.availableUsd === '12.34560000' && norm.earnings?.availableUnits === '1234560000' && norm.earnings?.minPayoutUnits === '500000000' && norm.earnings?.shareBps === 7000 && norm.providers.length === 2, JSON.stringify(norm?.earnings))
   check('normalize reads provider canonical fields', norm?.providers[0]?.displayName === 'Google Antigravity' && norm?.providers[0]?.signedIn === true && norm?.providers[0]?.state === 'on' && norm?.providers[0]?.paused === false && norm?.providers[0]?.matchedModelCount === 2 && norm?.providers[0]?.matchedModels?.[0] === 'm1')
+  const autoPausedNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{
+      providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'paused', paused: true,
+      autoPauseReason: 'quota_exhausted', autoResumeAt: '2026-05-01T10:00:00.000Z',
+    }],
+  }))
+  check('normalize preserves provider autoPauseReason alongside autoResumeAt',
+    autoPausedNorm?.providers[0]?.autoPauseReason === 'quota_exhausted' &&
+      autoPausedNorm?.providers[0]?.autoResumeAt === '2026-05-01T10:00:00.000Z',
+    JSON.stringify(autoPausedNorm?.providers[0]))
+  const autoPausedNoResume = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'paused', paused: true, autoPauseReason: 'plan_expired' }],
+  }))
+  check('normalize leaves autoResumeAt absent when the host omits it',
+    autoPausedNoResume?.providers[0]?.autoPauseReason === 'plan_expired' &&
+      autoPausedNoResume?.providers[0]?.autoResumeAt === undefined,
+    JSON.stringify(autoPausedNoResume?.providers[0]))
   check('normalize reads payout canonical fields (netUsd/failureReason/nullables)',
     norm?.payouts[0]?.netUsd === '5.82000000' && norm?.payouts[0]?.grossUsd === '6.00000000' && norm?.payouts[0]?.txHash === null && norm?.payouts[0]?.failureReason === null && norm?.payouts[0]?.completedAt === null &&
     norm?.payouts[1]?.failureReason === 'gas too low' && norm?.payouts[1]?.netUsd === '')

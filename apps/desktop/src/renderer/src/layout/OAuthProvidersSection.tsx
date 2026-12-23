@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { Popover } from 'antd'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, localeToLangTag } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
 import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
@@ -115,6 +115,101 @@ function parseProbeCooldownUntil(raw?: string): number | null {
   if (!raw) return null
   const ms = Date.parse(raw)
   return Number.isFinite(ms) ? ms : null
+}
+
+export type SharingAutoPauseTone = 'warn' | 'danger'
+
+/** Format a sharing auto-resume ISO timestamp for the active locale. */
+export function formatSharingAutoResumeTime(locale: string, raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed)) return null
+  const target = new Date(parsed)
+  const now = new Date()
+  const sameCalendarDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate()
+  const options: Intl.DateTimeFormatOptions = sameCalendarDay
+    ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+    : { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+  try {
+    return new Intl.DateTimeFormat(localeToLangTag(locale), options).format(target)
+  } catch {
+    return null
+  }
+}
+
+export function sharingAutoPauseTone(reason?: string | null): SharingAutoPauseTone {
+  return reason === 'account_banned' || reason === 'plan_expired' || reason === 'insufficient_balance'
+    ? 'danger'
+    : 'warn'
+}
+
+/** Localized auto-pause notice for a sharing provider row; null means render nothing. */
+export function formatSharingAutoPauseNotice(
+  locale: string,
+  reason?: string | null,
+  autoResumeAt?: string | null,
+): string | null {
+  if (!reason) return null
+  switch (reason) {
+    case 'quota_exhausted': {
+      const time = formatSharingAutoResumeTime(locale, autoResumeAt)
+      return time
+        ? t(locale, 'oauth.sharing.autoPause.quotaExhaustedResume', { time })
+        : t(locale, 'oauth.sharing.autoPause.quotaExhausted')
+    }
+    case 'quota_threshold':
+      return t(locale, 'oauth.sharing.autoPause.quotaExhausted')
+    case 'insufficient_balance':
+      return t(locale, 'oauth.sharing.autoPause.insufficientBalance')
+    case 'plan_expired':
+      return t(locale, 'oauth.sharing.autoPause.planExpired')
+    case 'account_banned':
+      return t(locale, 'oauth.sharing.autoPause.accountBanned')
+    case 'quota_unavailable':
+      return t(locale, 'oauth.sharing.autoPause.quotaUnavailable')
+    case 'rate_limited':
+      return t(locale, 'oauth.sharing.autoPause.rateLimited')
+    case 'upstream_403_breaker':
+      return t(locale, 'oauth.sharing.autoPause.upstreamRejected')
+    case 'downgrade':
+      return null
+    default:
+      return null
+  }
+}
+
+/** Map a pre-enable sharing rejection message to localized inline copy. */
+export function formatSharingActionError(locale: string, rawMessage?: string | null): string {
+  const raw = typeof rawMessage === 'string' ? rawMessage : ''
+  if (raw.includes('E_SHARING_QUOTA_EXHAUSTED')) {
+    const match = /resetsAt\s*=\s*([^\s,;)]+)/i.exec(raw)
+    const rawReset = match ? match[1].trim().replace(/^["']|["']$/g, '') : ''
+    const time = formatSharingAutoResumeTime(locale, rawReset)
+    return time
+      ? t(locale, 'oauth.sharing.error.quotaExhaustedResume', { time })
+      : t(locale, 'oauth.sharing.error.quotaExhausted')
+  }
+  if (raw.includes('E_SHARING_INSUFFICIENT_BALANCE')) {
+    return t(locale, 'oauth.sharing.error.insufficientBalance')
+  }
+  if (raw.includes('E_SHARING_PLAN_EXPIRED')) {
+    return t(locale, 'oauth.sharing.error.planExpired')
+  }
+  if (raw.includes('E_SHARING_ACCOUNT_BANNED')) {
+    return t(locale, 'oauth.sharing.error.accountBanned')
+  }
+  if (raw.includes('E_SHARING_QUOTA_UNAVAILABLE')) {
+    return t(locale, 'oauth.sharing.error.quotaUnavailable')
+  }
+  if (raw.includes('E_SHARING_NO_ELIGIBLE_QUOTA')) {
+    return t(locale, 'oauth.sharing.error.noEligibleQuota')
+  }
+  return raw || t(locale, 'oauth.sharing.errorGeneric')
 }
 
 function formatRecheckCooldown(remainingMs: number): string {
@@ -729,9 +824,14 @@ export function OAuthProvidersSection(
     try {
       const raw = await window.api.modelAuthSharingSetEnabled(nextEnabled)
       const snapshot = normalizeSharingSnapshot(raw)
-      const outer = raw as { ok?: boolean; message?: string } | null
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
       if (outer?.ok === false) {
-        setSharingError(outer.message || t(locale, 'oauth.sharing.errorGeneric'))
+        setSharingError(formatSharingActionError(locale, outer.message ?? outer.error))
+        if (snapshot) {
+          setSharingStatus(snapshot)
+        } else {
+          await loadSharingStatus(false)
+        }
         return
       }
       if (snapshot) {
@@ -756,12 +856,17 @@ export function OAuthProvidersSection(
     setSharingError(null)
     try {
       const raw = await window.api.modelAuthSharingSetProviderPaused(providerId, currentlyOn)
-      const outer = raw as { ok?: boolean; message?: string } | null
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
+      const snapshot = normalizeSharingSnapshot(raw)
       if (outer?.ok === false) {
-        setSharingError(outer.message || t(locale, 'oauth.sharing.errorGeneric'))
+        setSharingError(formatSharingActionError(locale, outer.message ?? outer.error))
+        if (snapshot) {
+          setSharingStatus(snapshot)
+        } else {
+          await loadSharingStatus(false)
+        }
         return
       }
-      const snapshot = normalizeSharingSnapshot(raw)
       if (snapshot) {
         setSharingStatus(snapshot)
       } else {
@@ -1011,16 +1116,18 @@ export function OAuthProvidersSection(
     const loading = snapshotStatus === 'loading'
     const stateText = snapshotStatus === 'expired' ? t(locale, 'oauth.status.expired') : snapshotStatus === 'error' ? (snapshot?.error || t(locale, 'oauth.status.actionRequired')) : loading ? t(locale, 'oauth.fatiao.balanceLoading') : t(locale, 'oauth.quota.unavailable')
     const bonusStatusText = fatiaoBalance
-      ? fatiaoBalance.bonusStatus === 'stage1_granted'
-        ? t(locale, 'oauth.fatiao.bonus.stage1_granted', {
-            pending: formatUsdAmount(fatiaoBalance.pendingUsd),
-            days: String(fatiaoBalance.ownershipDaysRemaining),
-          })
-        : fatiaoBalance.bonusStatus === 'frozen'
-          ? t(locale, 'oauth.fatiao.bonus.frozen', {
-              amount: formatUsdAmount(fatiaoBalance.frozenUsd),
+      ? fatiaoBalance.bonusStatus === 'ineligible'
+        ? ''
+        : fatiaoBalance.bonusStatus === 'stage1_granted'
+          ? t(locale, 'oauth.fatiao.bonus.stage1_granted', {
+              pending: formatUsdAmount(fatiaoBalance.pendingUsd),
+              days: String(fatiaoBalance.ownershipDaysRemaining),
             })
-          : t(locale, `oauth.fatiao.bonus.${fatiaoBalance.bonusStatus}`)
+          : fatiaoBalance.bonusStatus === 'frozen'
+            ? t(locale, 'oauth.fatiao.bonus.frozen', {
+                amount: formatUsdAmount(fatiaoBalance.frozenUsd),
+              })
+            : t(locale, `oauth.fatiao.bonus.${fatiaoBalance.bonusStatus}`)
       : ''
     const closeMenuAndRun = (action: () => void) => {
       setFatiaoMenuOpen(false)
@@ -1132,12 +1239,14 @@ export function OAuthProvidersSection(
                 </span>
                 <span className="ft-oauth-balance-caret" aria-hidden="true">▾</span>
               </span>
-              <span
-                className={`ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
-                data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
-              >
-                {bonusStatusText}
-              </span>
+              {bonusStatusText && (
+                <span
+                  className={`ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
+                  data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
+                >
+                  {bonusStatusText}
+                </span>
+              )}
             </>
           ) : (
             <>
@@ -1833,6 +1942,22 @@ export function OAuthProvidersSection(
                     </div>
                   </div>
                 </div>
+                {sharingEligible && providerSharingItem?.autoPauseReason && (() => {
+                  if (chatgptLocked) return null
+                  const notice = formatSharingAutoPauseNotice(locale, providerSharingItem.autoPauseReason, providerSharingItem.autoResumeAt)
+                  if (!notice) return null
+                  const tone = sharingAutoPauseTone(providerSharingItem.autoPauseReason)
+                  return (
+                    <div
+                      className={`ft-sharing-autopause-notice ft-sharing-autopause-notice--${tone}`}
+                      data-ft-sharing-auto-pause-reason={providerSharingItem.autoPauseReason}
+                      data-ft-sharing-auto-resume-at={providerSharingItem.autoResumeAt || undefined}
+                      role="status"
+                    >
+                      {notice}
+                    </div>
+                  )
+                })()}
                 {chatgptLocked && (
                   <div className="ft-chatgpt-downgrade-notice" data-ft-chatgpt-downgrade-notice="1" role="alert">
                     {chatgptDowngrade?.requestedModel && chatgptDowngrade?.actualModel && chatgptDowngrade.actualModel !== chatgptDowngrade.requestedModel
