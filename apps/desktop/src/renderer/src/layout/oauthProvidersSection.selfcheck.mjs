@@ -2475,7 +2475,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   check('candy-probe downgrade renders oauth.chatgpt.downgradeNoticeProbe with requested model',
     probeNotice.length === 1 && probeNoticeText.includes('gpt-6.3-astra')
       && probeNoticeText === t('en', 'oauth.chatgpt.downgradeNoticeProbe', { requested: 'gpt-6.3-astra' })
-      && probeNoticeText.includes('Sharing and local use'),
+      && probeNoticeText.includes('Sharing requests are skipped'),
     JSON.stringify(probeNoticeText))
 
   // 5. Per-provider concurrency/RPM limits popover.
