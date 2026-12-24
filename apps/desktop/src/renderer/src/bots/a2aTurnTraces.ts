@@ -104,7 +104,37 @@ function codeStatus(text: string): A2aTurnTraceStatus | undefined {
   return undefined
 }
 
+function unwrapA2aResultText(raw: unknown): string | undefined {
+  if (raw == null) return undefined
+  if (typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>
+    for (const key of ['reply', 'message', 'error', 'summary']) {
+      if (typeof rec[key] === 'string' && rec[key].trim().length > 0) return rec[key].trim()
+    }
+    return undefined
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        const unwrapped = unwrapA2aResultText(parsed)
+        if (unwrapped) return unwrapped
+      } catch {
+        /* keep raw text */
+      }
+    }
+    return trimmed
+  }
+  return undefined
+}
+
 function resultText(message: A2aTurnMessage): string {
+  const fromVal = unwrapA2aResultText(message.toolValue)
+  if (fromVal) return fromVal
+  const fromContent = unwrapA2aResultText(message.content)
+  if (fromContent) return fromContent
   const parts: string[] = []
   if (typeof message.content === 'string') parts.push(message.content)
   if (typeof message.toolValue === 'string') parts.push(message.toolValue)

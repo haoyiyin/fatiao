@@ -5916,7 +5916,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-accent-muted);
 }
 .ft-a2a-trace-status--ok {
-  color: var(--ft-text-secondary);
+  color: var(--ft-ok);
+  background: var(--ft-ok-bg);
 }
 .ft-a2a-trace-status--failed,
 .ft-a2a-trace-status--cycle,
