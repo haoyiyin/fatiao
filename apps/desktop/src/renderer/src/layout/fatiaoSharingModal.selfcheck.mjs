@@ -45,7 +45,7 @@ function check(name, ok, detail) {
   }
 }
 
-const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false},cursor=0;function flatten(l){const o=[];const p=v=>{if(v===null||v===undefined||v===false||v===true)return;if(Array.isArray(v)){for(const x of v)p(x);return}o.push(v)};for(const v of l)p(v);return o}function node(t,p,c){const tag=t&&typeof t==='object'&&t.__tag?t.__tag:t;return{type:tag,props:p||{},children:flatten(c)}}export const Fragment=Symbol.for('react.fragment');export function createElement(t,p,...c){return node(t,p,c)};export function jsx(t,p){return node(t,p,p&&p.children!=null?[p.children]:[])};export const jsxs=jsx;export const jsxDEV=jsx;export function useState(i){const c=cursor++;if(!(c in state.slots))state.slots[c]=typeof i==='function'?i():i;const s=v=>{state.slots[c]=typeof v==='function'?v(state.slots[c]):v};return[state.slots[c],s]};export function useRef(i){const c=cursor++;if(!(c in state.slots))state.slots[c]={current:i};return state.slots[c]};export function useEffect(f){if(state.effectsRan)return;state.effects.push(f)};export function useCallback(f){return f};export function useMemo(f){return f()};export const __rt={begin(){cursor=0},async flush(){const fs=state.effects.splice(0,state.effects.length);for(const fn of fs){const cl=fn();if(typeof cl==='function')state.cleanups.push(cl)}state.effectsRan=true;await new Promise(r=>setTimeout(r,5))},reset(){for(const c of state.cleanups.splice(0,state.cleanups.length))c();state.slots.length=0;state.effects.length=0;state.effectsRan=false;cursor=0}};globalThis.__ftReactRuntime=__rt;globalThis.React={createElement,Fragment};export default{createElement,Fragment,useState,useEffect,useRef,useCallback,useMemo}`
+const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false},cursor=0;function flatten(l){const o=[];const p=v=>{if(v===null||v===undefined||v===false||v===true)return;if(Array.isArray(v)){for(const x of v)p(x);return}o.push(v)};for(const v of l)p(v);return o}function node(t,p,c){const tag=t&&typeof t==='object'&&t.__tag?t.__tag:t;return{type:tag,props:p||{},children:flatten(c)}}export const Fragment=Symbol.for('react.fragment');export function createElement(t,p,...c){return node(t,p,c)};export function jsx(t,p){return node(t,p,p&&p.children!=null?[p.children]:[])};export const jsxs=jsx;export const jsxDEV=jsx;export function useState(i){const c=cursor++;if(!(c in state.slots))state.slots[c]=typeof i==='function'?i():i;const s=v=>{state.slots[c]=typeof v==='function'?v(state.slots[c]):v};return[state.slots[c],s]};export function useRef(i){const c=cursor++;if(!(c in state.slots))state.slots[c]={current:i};return state.slots[c]};export function useEffect(f,d){const c=cursor++;const p=state.slots[c];const same=p&&Array.isArray(d)&&Array.isArray(p.d)&&d.length===p.d.length&&d.every((v,i)=>Object.is(v,p.d[i]));if(!same){state.slots[c]={d:Array.isArray(d)?d.slice():null};state.effects.push(f)}else{p.d=d.slice()}};export function useCallback(f){return f};export function useMemo(f){return f()};export const __rt={begin(){cursor=0},async flush(){const fs=state.effects.splice(0,state.effects.length);for(const fn of fs){const cl=fn();if(typeof cl==='function')state.cleanups.push(cl)}state.effectsRan=true;await new Promise(r=>setTimeout(r,5))},reset(){for(const c of state.cleanups.splice(0,state.cleanups.length))c();state.slots.length=0;state.effects.length=0;state.effectsRan=false;cursor=0}};globalThis.__ftReactRuntime=__rt;globalThis.React={createElement,Fragment};export default{createElement,Fragment,useState,useEffect,useRef,useCallback,useMemo}`
 
 const ANTD_SRC = `const tag=n=>({__tag:n});export const Modal=tag('modal');export default{Modal}`
 
@@ -244,9 +244,11 @@ const {
 } = await import('./giftCardCanvas.ts')
 const {
   FatiaoSharingModal,
+  GIFT_CARD_DRAFT_PLACEHOLDER_CODE,
   classifyPayoutStatus,
   formatHistoryTimestamp,
   formatPayoutFailureNotice,
+  formatGiftCardDraftAmount,
   formatPayoutStatus,
   formatUsdFromUnits,
   isValidBscAddress,
@@ -1942,15 +1944,25 @@ try {
   byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
   tree = render()
   const faceButtons = GIFT_CARD_FACES.map((face) => byProp(tree, 'data-ft-sharing-giftcard-face', face.id)[0])
-  check('creation form renders 6 card-face swatches with localized labels and gradient styles',
+  check('creation form renders 6 card-face thumbnail buttons with localized labels, gradient frames and canvases',
     byProp(tree, 'data-ft-sharing-giftcard-face-picker', '1').length === 1 &&
       faceButtons.length === 6 &&
-      faceButtons.every((btn, idx) =>
-        !!btn &&
-        btn.props['aria-pressed'] === (GIFT_CARD_FACES[idx].id === 'crimson') &&
-        btn.props['aria-label'] === t('en', GIFT_CARD_FACES[idx].labelKey) &&
-        btn.props.title === t('en', GIFT_CARD_FACES[idx].labelKey) &&
-        btn.props.style?.background === giftCardFaceGradient(GIFT_CARD_FACES[idx])),
+      faceButtons.every((btn, idx) => {
+        if (!btn) return false
+        const face = GIFT_CARD_FACES[idx]
+        const frame = byProp(walk(btn), 'data-ft-sharing-giftcard-face-thumb-frame', face.id)[0]
+        const thumb = byProp(walk(btn), 'data-ft-sharing-giftcard-face-thumb', face.id)[0]
+        return (
+          btn.props['aria-pressed'] === (face.id === 'crimson') &&
+          btn.props['aria-label'] === t('en', face.labelKey) &&
+          btn.props.title === t('en', face.labelKey) &&
+          frame?.props.style?.background === giftCardFaceGradient(face) &&
+          !!thumb &&
+          thumb.props.width === 1200 &&
+          thumb.props.height === 756 &&
+          textOf(btn).includes(t('en', face.labelKey))
+        )
+      }),
     JSON.stringify(faceButtons.map((b) => b?.props)))
   byProp(tree, 'data-ft-sharing-giftcard-face', 'obsidian')[0].props.onClick()
   tree = render()
@@ -2023,6 +2035,122 @@ try {
       byProp(tree, 'data-ft-sharing-giftcard-modal-copy-text', '1').length === 1 &&
       byProp(tree, 'data-ft-sharing-giftcard-modal-copy-link', '1').length === 1 &&
       elements(tree).some((n) => n.props?.title === t('en', 'oauth.sharing.giftCardPreviewTitle')))
+
+  console.log('\n[18a] pre-creation face thumbnails + live draft preview canvas')
+  check('draft amount formatter uses 2 decimals and falls back to minimum units',
+    formatGiftCardDraftAmount('', 500000000n) === '$5.00' &&
+      formatGiftCardDraftAmount('abc', 500000000n) === '$5.00' &&
+      formatGiftCardDraftAmount('0', 500000000n) === '$5.00' &&
+      formatGiftCardDraftAmount('5', 500000000n) === '$5.00' &&
+      formatGiftCardDraftAmount('12.345', 500000000n) === '$12.35' &&
+      GIFT_CARD_DRAFT_PLACEHOLDER_CODE === 'FTGC-XXXX-XXXX-XXXX-XXXX')
+  {
+    currentSnapshot = giftSnapshotBase
+    calls.length = 0; copiedTexts.length = 0; statusUpdates = []
+    tree = await mount()
+    byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+    tree = render()
+    const draftCanvas = makeFakeCanvas()
+    const thumbCanvases = Object.fromEntries(GIFT_CARD_FACES.map((face) => [face.id, makeFakeCanvas()]))
+    const attachPreviewCanvases = (tr) => {
+      const draftNode = byProp(tr, 'data-ft-sharing-giftcard-draft-canvas', '1')[0]
+      if (draftNode?.props?.ref) draftNode.props.ref.current = draftCanvas
+      for (const face of GIFT_CARD_FACES) {
+        const thumbNode = byProp(tr, 'data-ft-sharing-giftcard-face-thumb', face.id)[0]
+        if (typeof thumbNode?.props?.ref === 'function') thumbNode.props.ref(thumbCanvases[face.id])
+      }
+    }
+    attachPreviewCanvases(tree)
+    await Runtime.flush()
+    await tick()
+    tree = render()
+    const draftPreview = byProp(tree, 'data-ft-sharing-giftcard-draft-preview', '1')[0]
+    const draftCanvasNode = byProp(tree, 'data-ft-sharing-giftcard-draft-canvas', '1')[0]
+    check('draft preview container renders localized Preview caption and 1200x756 canvas',
+      !!draftPreview &&
+        textOf(draftPreview).includes(t('en', 'oauth.sharing.giftCardDraftPreviewLabel')) &&
+        !!draftCanvasNode &&
+        draftCanvasNode.props.width === 1200 &&
+        draftCanvasNode.props.height === 756 &&
+        draftCanvas.width === 1200 && draftCanvas.height === 756,
+      JSON.stringify({ caption: textOf(draftPreview), width: draftCanvasNode?.props?.width, height: draftCanvasNode?.props?.height }))
+    check('initial draft canvas renders placeholder code, $5.00 fallback amount and crimson label',
+      draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+        draftCanvas.__texts.includes('$5.00') &&
+        draftCanvas.__texts.includes(t('en', 'oauth.sharing.giftCardFaceCrimson')),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+    check('all 6 face thumbnails are rendered via renderGiftCardCanvas at 1200x756 with placeholder code',
+      GIFT_CARD_FACES.every((face) => {
+        const c = thumbCanvases[face.id]
+        return c.width === 1200 && c.height === 756 &&
+          c.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+          c.__texts.includes('$5.00') &&
+          c.__texts.includes(t('en', face.labelKey))
+      }),
+      JSON.stringify(Object.fromEntries(GIFT_CARD_FACES.map((face) => [face.id, thumbCanvases[face.id].__texts.slice(-8)]))))
+
+    // face selection updates the live draft preview
+    const queueDraftRedraw = async () => {
+      tree = render()
+      attachPreviewCanvases(tree)
+      draftCanvas.__texts.length = 0
+      await Runtime.flush()
+      await tick()
+      tree = render()
+    }
+    byProp(tree, 'data-ft-sharing-giftcard-face', 'emerald')[0].props.onClick()
+    await queueDraftRedraw()
+    check('selecting a face updates the live draft preview and keeps placeholder code',
+      draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+        draftCanvas.__texts.includes(t('en', 'oauth.sharing.giftCardFaceEmerald')) &&
+        !draftCanvas.__texts.includes(t('en', 'oauth.sharing.giftCardFaceCrimson')),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+
+    // amount input updates the live draft preview (2 decimals) and invalid/empty falls back to $5.00
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '12.5' } })
+    await queueDraftRedraw()
+    check('amount input updates live draft preview to $12.50 with placeholder code',
+      draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+        draftCanvas.__texts.includes('$12.50') &&
+        !draftCanvas.__texts.includes('$5.00'),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: 'not-a-number' } })
+    await queueDraftRedraw()
+    check('invalid amount falls back to $5.00 in live draft preview',
+      draftCanvas.__texts.includes('$5.00') && draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+    // set valid amount again, then clear to empty: both transitions redraw to fallback
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '8' } })
+    await queueDraftRedraw()
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '' } })
+    await queueDraftRedraw()
+    check('empty amount falls back to $5.00 in live draft preview',
+      draftCanvas.__texts.includes('$5.00') && draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+
+    // note input updates live draft preview
+    byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0].props.onChange({ target: { value: 'hello draft' } })
+    await queueDraftRedraw()
+    check('note input updates live draft preview with placeholder code and sample amount',
+      draftCanvas.__texts.includes('hello draft') &&
+        draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+        draftCanvas.__texts.includes('$5.00'),
+      JSON.stringify(draftCanvas.__texts.slice(-20)))
+
+    // locale change updates the live draft preview and caption
+    tree = render(props({ locale: 'zh', status: currentSnapshot }))
+    attachPreviewCanvases(tree)
+    draftCanvas.__texts.length = 0
+    await Runtime.flush()
+    await tick()
+    tree = render(props({ locale: 'zh', status: currentSnapshot }))
+    check('locale change updates draft preview copy and localized Preview caption',
+      draftCanvas.__texts.includes(t('zh', 'oauth.sharing.giftCardFaceEmerald')) &&
+        draftCanvas.__texts.includes(t('zh', 'oauth.sharing.giftCardCanvasBadge')) &&
+        draftCanvas.__texts.includes(GIFT_CARD_DRAFT_PLACEHOLDER_CODE) &&
+        textOf(byProp(tree, 'data-ft-sharing-giftcard-draft-preview', '1')[0]).includes(t('zh', 'oauth.sharing.giftCardDraftPreviewLabel')),
+      JSON.stringify({ texts: draftCanvas.__texts.slice(-12), caption: textOf(byProp(tree, 'data-ft-sharing-giftcard-draft-preview', '1')[0]) }))
+  }
 
   console.log('\n[19] active-row Card Image, toggles, modal IPC + fallbacks')
   currentSnapshot = giftSnapshotBase
@@ -2210,7 +2338,7 @@ try {
 
   console.log('\n[20] gift card i18n — 9 locale parity, zero emoji, token CSS')
   const canvasGiftKeys = [
-    'giftCardFacePickerLabel', 'giftCardFaceCrimson', 'giftCardFaceObsidian', 'giftCardFaceStarlight',
+    'giftCardFacePickerLabel', 'giftCardDraftPreviewLabel', 'giftCardFaceCrimson', 'giftCardFaceObsidian', 'giftCardFaceStarlight',
     'giftCardFaceEmerald', 'giftCardFaceChampagne', 'giftCardFaceLantern', 'giftCardCanvasBadge',
     'giftCardCanvasAmount', 'giftCardCanvasCode', 'giftCardCanvasRedeemUrl', 'giftCardCanvasScanCaption',
     'giftCardDownloadPng', 'giftCardShareImage', 'giftCardCopyRedeemLink', 'giftCardCopyShareText',

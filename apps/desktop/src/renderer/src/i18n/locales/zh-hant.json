@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "禮品卡建立成功。",
   "oauth.sharing.giftCardLimitReached": "生效中的禮品卡已達上限 {max} 張。",
   "oauth.sharing.giftCardFacePickerLabel": "卡面風格",
+  "oauth.sharing.giftCardDraftPreviewLabel": "預覽",
   "oauth.sharing.giftCardFaceCrimson": "聖誕紅",
   "oauth.sharing.giftCardFaceObsidian": "黑曜鎏金",
   "oauth.sharing.giftCardFaceStarlight": "星夜藍",

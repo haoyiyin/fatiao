@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "ギフトカードを作成しました。",
   "oauth.sharing.giftCardLimitReached": "有効なギフトカードの上限 {max} 枚に達しています。",
   "oauth.sharing.giftCardFacePickerLabel": "カードデザイン",
+  "oauth.sharing.giftCardDraftPreviewLabel": "プレビュー",
   "oauth.sharing.giftCardFaceCrimson": "クリムゾン",
   "oauth.sharing.giftCardFaceObsidian": "オブシディアン",
   "oauth.sharing.giftCardFaceStarlight": "スターライト",

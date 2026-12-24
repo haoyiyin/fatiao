@@ -8990,6 +8990,75 @@ html[data-platform="darwin"] .ft-bot-rail {
   outline: 2px solid var(--ft-focus);
   outline-offset: 2px;
 }
+.ft-sharing-giftcard-face-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+@media (max-width: 560px) {
+  .ft-sharing-giftcard-face-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ft-sharing-giftcard-face-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text);
+  text-align: start;
+  cursor: pointer;
+}
+.ft-sharing-giftcard-face-option[aria-pressed='true'] {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
+}
+.ft-sharing-giftcard-face-thumb-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 1200 / 756;
+  overflow: hidden;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+}
+.ft-sharing-giftcard-face-thumb-canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ft-sharing-giftcard-face-option-label {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--ft-text);
+  overflow-wrap: anywhere;
+}
+.ft-sharing-giftcard-draft-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-sharing-giftcard-draft-preview-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-giftcard-draft-canvas {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}
 .ft-sharing-giftcard-actions {
   display: flex;
   align-items: center;
