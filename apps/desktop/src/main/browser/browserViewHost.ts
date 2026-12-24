@@ -12,6 +12,8 @@ import {
   attachProbe,
   detachProbe,
   isProbeTab,
+  resizeProbeTab,
+  DEFAULT_PROBE_RECT,
   navigate as poolNavigate,
   navigateTab,
   goBack,
@@ -90,19 +92,46 @@ function withDebuggerLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * The CDP paint surface (#269).
+ * The CDP paint surface (#269/#273/#139).
  *
- * CDP (screenshot / Input.dispatch*) only works on a view that is ON the window and
- * painted; an unattached `WebContentsView` reports a 0x0 viewport, `hidden`, hangs on
- * `Page.captureScreenshot` and hit-tests nothing. Attaching it at the window's content
- * bounds "fixed" that by covering the whole app — the full-window takeover. So: attach
- * a 1x1 probe (live surface, no occlusion) and give the PAGE its size through the
- * emulated viewport instead of through native bounds. A tab the renderer already sized
- * keeps its real bounds and is left alone.
+ * CDP (screenshot / Input.dispatch*) only works on a painted view, and the probe is
+ * hosted off-screen by the hidden probe host (#273) so the visible app window is
+ * never mutated. The surface must STILL have real viewport bounds: a 1x1 view made
+ * `Page.captureScreenshot` return 1x1 (2x2 on macOS DPR 2) PNGs and dropped Windows
+ * off-panel clicks in hit-testing. So the probe gets a real >=800x600 rect inside the
+ * off-screen host (clamped to the host's 1280x800), and the PAGE viewport is emulated
+ * to the same size. A tab the renderer already sized keeps its real bounds untouched.
  */
-const PROBE_RECT = { x: 0, y: 0, width: 1, height: 1 } as const
+const MIN_PROBE_VIEWPORT_WIDTH = 800
+const MIN_PROBE_VIEWPORT_HEIGHT = 600
 /** Tabs whose viewport we emulated, so a real attach can clear it again. */
 const emulatedTabs = new Set<string>()
+/** #139: in-flight `Emulation.clearDeviceMetricsOverride` calls, awaited before CDP. */
+const pendingViewportClears = new Map<string, Promise<void>>()
+
+function probeViewportRect(): BrowserBounds {
+  let width: number = DEFAULT_PROBE_RECT.width
+  let height: number = DEFAULT_PROBE_RECT.height
+  try {
+    const w = browserWindowGetter?.()
+    if (w && !w.isDestroyed()) {
+      const bounds = w.getContentBounds()
+      if (bounds && bounds.width > 0 && bounds.height > 0) {
+        width = Math.max(
+          MIN_PROBE_VIEWPORT_WIDTH,
+          Math.min(DEFAULT_PROBE_RECT.width, Math.round(bounds.width)),
+        )
+        height = Math.max(
+          MIN_PROBE_VIEWPORT_HEIGHT,
+          Math.min(DEFAULT_PROBE_RECT.height, Math.round(bounds.height)),
+        )
+      }
+    }
+  } catch {
+    // fall back to the default real viewport
+  }
+  return { x: 0, y: 0, width, height }
+}
 
 function tabDebugger(tabId: string): WebContents | null {
   const wc = getWebContents(tabId)
@@ -135,39 +164,60 @@ async function emulateViewport(tabId: string, width: number, height: number): Pr
 }
 
 /** Drop an emulated viewport (a real renderer bounds report is authoritative again). */
-async function clearViewport(tabId: string): Promise<void> {
-  if (!emulatedTabs.delete(tabId)) return
+function clearViewport(tabId: string): Promise<void> {
+  if (!emulatedTabs.delete(tabId)) return pendingViewportClears.get(tabId) ?? Promise.resolve()
   const wc = getWebContents(tabId)
+  const run = (async () => {
+    try {
+      if (wc?.debugger.isAttached()) await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride')
+    } catch {
+      // detached meanwhile — nothing to clear
+    }
+  })()
+  let tracked: Promise<void>
+  tracked = run.finally(() => {
+    if (pendingViewportClears.get(tabId) === tracked) pendingViewportClears.delete(tabId)
+  })
+  pendingViewportClears.set(tabId, tracked)
+  return tracked
+}
+
+async function waitPendingViewportClear(tabId: string | null): Promise<void> {
+  if (!tabId) return
+  const pending = pendingViewportClears.get(tabId)
+  if (!pending) return
   try {
-    if (wc?.debugger.isAttached()) await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride')
+    await pending
   } catch {
-    // detached meanwhile — nothing to clear
+    // clearViewport never rejects, but never let a stale clear block CDP forever
   }
 }
 
 async function ensureVisibleTab(tabId: string): Promise<void> {
   if (isProbeTab(tabId)) return
   if (getState(tabId).attached) return
-  attachProbe(tabId, PROBE_RECT)
-  if (!isProbeTab(tabId)) return
-  const w = browserWindowGetter?.()
-  if (!w || w.isDestroyed()) return
   // READ-ONLY use of the app window (#273): its content bounds are the viewport the
   // agent tools inherit. The probe itself lives in the hidden off-screen host, so this
   // path never mutates the visible window's native child views.
-  const bounds = w.getContentBounds()
-  // Agent tools keep the viewport they had before #269 (the content area); the
-  // desktop-view panel overrides this per frame with its own panel size.
-  if (bounds.width > 0 && bounds.height > 0) await emulateViewport(tabId, bounds.width, bounds.height)
+  const rect = probeViewportRect()
+  attachProbe(tabId, rect)
+  if (!isProbeTab(tabId)) return
+  // #139: the probe's native paint surface and emulated CSS viewport stay in lockstep —
+  // real >=800x600 bounds inside the off-screen host, never 1x1/2x2.
+  await emulateViewport(tabId, rect.width, rect.height)
 }
 
 async function runLocked<T>(fn: () => Promise<T>): Promise<T> {
-  const wc = getWebContents(getActiveTabId())
+  const active = getActiveTabId()
+  const wc = getWebContents(active)
   if (!wc) throw new Error('Browser not attached')
   cdpWc = wc
   try {
     const tabId = getActiveTabId()
-    if (tabId) await ensureVisibleTab(tabId)
+    if (tabId) {
+      await waitPendingViewportClear(tabId)
+      await ensureVisibleTab(tabId)
+    }
     return await fn()
   } finally {
     cdpWc = null
@@ -275,13 +325,136 @@ async function pageVisibility(): Promise<'visible' | 'hidden' | 'unknown'> {
   }
 }
 
-async function cdpScreenshot(filePath: string): Promise<void> {
-  const res = await cdpSend<{ data?: string }>('Page.captureScreenshot', {
-    format: 'png',
-    captureBeyondViewport: false,
-  })
-  if (!res.data) throw new Error('Screenshot capture returned no data')
-  writeFileSync(filePath, Buffer.from(res.data, 'base64'))
+// ── #139: screenshot capture (Windows `capturePage` first + CDP fallback) ─────
+const CAPTURE_PAGE_TIMEOUT_MS = 5_000
+const WIN32_CDP_SCREENSHOT_TIMEOUT_MS = 6_000
+const MIN_VALID_PNG_EDGE = 2
+
+/** Pure PNG header reader: validates signature + IHDR width/height (bytes 16..24). */
+export function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (!Buffer.isBuffer(buf) || buf.length < 24) return null
+  if (
+    buf[0] !== 0x89 ||
+    buf[1] !== 0x50 ||
+    buf[2] !== 0x4e ||
+    buf[3] !== 0x47 ||
+    buf[4] !== 0x0d ||
+    buf[5] !== 0x0a ||
+    buf[6] !== 0x1a ||
+    buf[7] !== 0x0a
+  ) {
+    return null
+  }
+  if (buf[12] !== 0x49 || buf[13] !== 0x48 || buf[14] !== 0x44 || buf[15] !== 0x52) return null
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  if (width === 0 || height === 0) return null
+  return { width, height }
+}
+
+function isUsablePng(buf: Buffer): boolean {
+  const dims = readPngDimensions(buf)
+  return dims !== null && dims.width > MIN_VALID_PNG_EDGE && dims.height > MIN_VALID_PNG_EDGE
+}
+
+function pngFromNativeImage(img: unknown): Buffer | null {
+  if (!img || typeof img !== 'object') return null
+  const image = img as {
+    isEmpty?: () => boolean
+    toPNG?: () => Buffer
+  }
+  try {
+    if (typeof image.isEmpty === 'function' && image.isEmpty()) return null
+    if (typeof image.toPNG !== 'function') return null
+    const png = image.toPNG()
+    if (!Buffer.isBuffer(png) || !isUsablePng(png)) return null
+    return png
+  } catch {
+    return null
+  }
+}
+
+async function capturePagePng(wc: WebContents, timeoutMs: number): Promise<Buffer | null> {
+  if (typeof wc.capturePage !== 'function') return null
+  try {
+    const img = await withTimeout(
+      Promise.resolve().then(() => wc.capturePage()),
+      timeoutMs,
+      'webContents.capturePage',
+    )
+    return pngFromNativeImage(img)
+  } catch {
+    return null
+  }
+}
+
+export interface ScreenshotCaptureOptions {
+  platform?: NodeJS.Platform
+  tabId?: string | null
+  wc?: WebContents | null
+  cdpSend?: (
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+  ) => Promise<unknown>
+  capturePageTimeoutMs?: number
+  cdpTimeoutMs?: number
+}
+
+export async function cdpScreenshot(
+  filePath: string,
+  options: ScreenshotCaptureOptions = {},
+): Promise<void> {
+  const tabId = options.tabId !== undefined ? options.tabId : getActiveTabId()
+  await waitPendingViewportClear(tabId)
+  const wc = options.wc !== undefined ? options.wc : debuggerWc()
+  if (!wc) throw new Error('Browser not attached')
+  const platform = options.platform ?? process.platform
+  const send = options.cdpSend ?? ((method, params, timeoutMs) => cdpSend(method, params, timeoutMs))
+  const cdpTimeout =
+    options.cdpTimeoutMs ??
+    (platform === 'win32' ? WIN32_CDP_SCREENSHOT_TIMEOUT_MS : CDP_TIMEOUT_MS)
+  const capturePageTimeout = options.capturePageTimeoutMs ?? CAPTURE_PAGE_TIMEOUT_MS
+  const isProbe = tabId ? isProbeTab(tabId) : false
+  const canCapturePage = typeof wc.capturePage === 'function'
+  // #139: on win32 a freshly reparented/static WebContentsView frequently stalls CDP
+  // `Page.captureScreenshot` for the full timeout waiting for a BeginMainFrame. For a
+  // tab on the visible panel Electrons native capturePage() reads the composited
+  // surface in milliseconds — try it FIRST and skip CDP entirely when it is valid.
+  const win32VisibleCaptureFirst = platform === 'win32' && !!tabId && !isProbe && canCapturePage
+  if (win32VisibleCaptureFirst) {
+    const png = await capturePagePng(wc, capturePageTimeout)
+    if (png) {
+      writeFileSync(filePath, png)
+      return
+    }
+  }
+  let cdpProblem = 'CDP returned no data'
+  try {
+    const res = (await send(
+      'Page.captureScreenshot',
+      { format: 'png', captureBeyondViewport: false, fromSurface: true },
+      cdpTimeout,
+    )) as { data?: string } | null | undefined
+    if (res && typeof res.data === 'string' && res.data.length > 0) {
+      const buf = Buffer.from(res.data, 'base64')
+      if (isUsablePng(buf)) {
+        writeFileSync(filePath, buf)
+        return
+      }
+      cdpProblem = 'CDP returned an empty or <= 2x2 PNG'
+    }
+  } catch (err) {
+    cdpProblem = err instanceof Error ? err.message : String(err)
+  }
+  if (!win32VisibleCaptureFirst && canCapturePage) {
+    const png = await capturePagePng(wc, capturePageTimeout)
+    if (png) {
+      writeFileSync(filePath, png)
+      return
+    }
+  }
+  throw new Error(`Screenshot capture failed: no valid PNG larger than 2x2 (${cdpProblem})`)
 }
 
 function destroy(): void {
@@ -321,13 +494,17 @@ export function getTabIds(): string[] {
 }
 
 /**
- * Size a tab's PAGE without sizing its native view (#269): the desktop-view panel is a
- * mirror inside `OutputPanel`, so the native view stays a 1x1 probe while the emulated
- * viewport matches the panel. Input coordinates the panel sends are CSS px of that
- * viewport, which is why Take Over stays pixel-accurate.
+ * Size a tab's PAGE for the desktop-view panel (#269/#139): the panel is a mirror, so
+ * its page gets the panel size via `Emulation.setDeviceMetricsOverride`. For an
+ * off-screen probe tab the native paint surface is resized in lockstep (`resizeProbeTab`)
+ * without ever touching the visible app window. Input coordinates the panel sends are
+ * CSS px of that viewport, which is why Take Over stays pixel-accurate.
  */
-export function emulateTabViewport(tabId: string, width: number, height: number): Promise<void> {
-  return emulateViewport(tabId, width, height)
+export async function emulateTabViewport(tabId: string, width: number, height: number): Promise<void> {
+  // #139: keep an off-screen probe's native paint surface in lockstep with the
+  // emulated CSS viewport while the Desktop View mirror resizes it.
+  if (isProbeTab(tabId)) resizeProbeTab(tabId, width, height)
+  await emulateViewport(tabId, width, height)
 }
 
 /** Give the tab back to the native bounds the renderer reports (panel closed / card shown). */

@@ -368,17 +368,28 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
     w.adds.length === visibleAdds && w.removes.length === visibleRemoves,
     '#273 the probe path makes ZERO addChildView/removeChildView calls on the visible window',
   )
-  assert(probe.x === 0 && probe.y === 0 && probe.width === 1 && probe.height === 1, '#269 that surface is a 1x1 probe, not the window')
   assert(
-    !viewD.setBoundsCalls.some(
-      (r) => r.x === fullContent.x && r.y === fullContent.y && r.width === fullContent.width && r.height === fullContent.height,
-    ),
-    '#269 no native view is ever placed at full-window (0,0,w,h) bounds',
+    probe.x === 0 &&
+      probe.y === 0 &&
+      probe.width >= 800 &&
+      probe.height >= 600 &&
+      probe.width <= pool.DEFAULT_PROBE_RECT.width &&
+      probe.height <= pool.DEFAULT_PROBE_RECT.height,
+    '#139 off-panel probe has a real >=800x600 viewport inside the off-screen host (clamped to 1280x800)',
+  )
+  assert(
+    !(probe.width <= 2 || probe.height <= 2) && w.children.has(viewD) === false,
+    '#139 the probe viewport is never a 1x1/2x2 surface and never a child of the visible window',
   )
   const emulated = wcD.sends.filter((s) => s.method === 'Emulation.setDeviceMetricsOverride').pop()
+  const expectedProbeWidth = Math.max(800, Math.min(pool.DEFAULT_PROBE_RECT.width, fullContent.width))
+  const expectedProbeHeight = Math.max(600, Math.min(pool.DEFAULT_PROBE_RECT.height, fullContent.height))
   assert(
-    emulated?.params?.width === fullContent.width && emulated?.params?.height === fullContent.height,
-    '#269 the page gets the content-area viewport by EMULATION, not by native bounds',
+    probe.width === expectedProbeWidth &&
+      probe.height === expectedProbeHeight &&
+      emulated?.params?.width === probe.width &&
+      emulated?.params?.height === probe.height,
+    '#139 the probe viewport and emulated CSS viewport stay in lockstep (clamped to 1280x800)',
   )
 
   // A probe must not steal visibility from the tab that legitimately owns the window.
@@ -390,17 +401,38 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
   const beforeReprobe = w.adds.length
   pool.focusTab(tabD)
   await host.withDebuggerLock(async () => undefined)
-  assert(viewD.getBounds().width === 1, '#269 a probe re-attach stays 1x1')
+  const reprobed = viewD.getBounds()
+  assert(
+    reprobed.width >= 800 &&
+      reprobed.height >= 600 &&
+      !(reprobed.width <= 2 || reprobed.height <= 2) &&
+      lastProbeHost.children.has(viewD) === true &&
+      w.children.has(viewD) === false,
+    '#139 a probe re-attach keeps real >=800x600 bounds in the off-screen host (never 1x1)',
+  )
   assert(w.adds.length === beforeReprobe, '#273 re-probing never adds another child view to the visible window')
   assert(pool.getState(tabE).attached === true, '#269 the probe does not detach the tab that owns the window')
   assert(viewE.getBounds().width === 700 && viewE.getBounds().height === 500, '#269 the visible tab keeps its real bounds')
 
   // The mirrored panel's own size wins while it streams (panel px, not window px).
+  const panelAddsBefore = w.adds.length
+  const panelRemovesBefore = w.removes.length
   await host.emulateTabViewport(tabD, 900, 600)
   const panelView = wcD.sends.filter((s) => s.method === 'Emulation.setDeviceMetricsOverride').pop()
   assert(
     panelView?.params?.width === 900 && panelView?.params?.height === 600,
     '#269 the desktop-view panel emulates its OWN viewport size',
+  )
+  assert(
+    viewD.getBounds().width === 900 && viewD.getBounds().height === 600,
+    '#139 emulated panel resizing keeps the probe native surface in lockstep (900x600)',
+  )
+  assert(
+    lastProbeHost.children.has(viewD) === true &&
+      w.children.has(viewD) === false &&
+      w.adds.length === panelAddsBefore &&
+      w.removes.length === panelRemovesBefore,
+    '#139 resizing an off-panel probe never touches the visible window',
   )
 
   // Renderer bounds are authoritative again: the probe is HANDED BACK to the app window.
