@@ -35,6 +35,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkWorkspace } from './doctor.mjs';
@@ -79,13 +80,102 @@ function satisfiesNodeGate(version) {
   return false;
 }
 
+/**
+ * Spawn options for toolchain probes. Windows Node 22+ (post CVE-2024-27980)
+ * rejects spawning `npm` / `npm.cmd` without a shell (`ENOENT` / `EINVAL`), so
+ * win32 probes run through the shell; POSIX keeps `shell: false`.
+ */
+export function buildProbeSpawnOptions(platform = process.platform) {
+  return {
+    encoding: 'utf8',
+    shell: platform === 'win32',
+    windowsHide: true,
+  };
+}
+
 function probe(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8' });
+  const r = spawnSync(cmd, args, buildProbeSpawnOptions(process.platform));
   if (r.status === 0 && typeof r.stdout === 'string') {
     const v = r.stdout.trim();
     return v || null;
   }
   return null;
+}
+
+/**
+ * Test ACTUAL writability of a directory by creating and unlinking a probe
+ * file. `accessSync` / mode bits are not enough on Windows Mandatory Integrity
+ * Level sandboxes (Low Integrity can open a directory yet fail every write
+ * with EPERM).
+ */
+export function isWritableCacheDir(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '') return false;
+  const target = resolve(dir);
+  const probeFile = join(
+    target,
+    `.fatiao-write-probe-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  try {
+    mkdirSync(target, { recursive: true });
+    writeFileSync(probeFile, 'ok', 'utf8');
+    rmSync(probeFile, { force: true });
+    return true;
+  } catch {
+    try {
+      rmSync(probeFile, { force: true });
+    } catch {
+      // best effort cleanup
+    }
+    return false;
+  }
+}
+
+function findEnvValueCI(env, name) {
+  const lower = String(name).toLowerCase();
+  for (const key of Object.keys(env || {})) {
+    if (key.toLowerCase() !== lower) continue;
+    const value = env[key];
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  return null;
+}
+
+function stripEnvKeyCI(env, name) {
+  const lower = String(name).toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === lower) delete env[key];
+  }
+}
+
+/**
+ * Resolve the child env for npm / npx / pnpm so they never write the ambient
+ * OS-level cache (on Windows inside Fatiao's Low-Integrity sandbox
+ * `%LOCALAPPDATA%\npm-cache` fails with EPERM). An explicit cache location is
+ * kept only when a real create+unlink probe proves it is writable; otherwise
+ * both `npm_config_cache` and `NPM_CONFIG_CACHE` point at a workspace-local
+ * directory outside the scaffolded project folder.
+ */
+export function resolveWritableNpmCacheEnv(baseEnv = process.env, cwd = process.cwd(), opts = {}) {
+  const env = { ...(baseEnv || {}) };
+  const explicit = findEnvValueCI(env, 'npm_config_cache');
+  let cacheDir = null;
+  if (explicit && isWritableCacheDir(explicit)) {
+    cacheDir = explicit;
+  } else {
+    const workspaceCache = opts.cacheDir
+      ? resolve(opts.cacheDir)
+      : join(resolve(cwd || process.cwd()), '.fatiao-npm-cache');
+    if (isWritableCacheDir(workspaceCache)) {
+      cacheDir = workspaceCache;
+    } else {
+      const fallback = join(tmpdir(), 'fatiao-npm-cache');
+      cacheDir = isWritableCacheDir(fallback) ? fallback : workspaceCache;
+    }
+  }
+  stripEnvKeyCI(env, 'npm_config_cache');
+  env.npm_config_cache = cacheDir;
+  env.NPM_CONFIG_CACHE = cacheDir;
+  return env;
 }
 
 function embeddedDetect(simulate) {
@@ -327,6 +417,7 @@ function runInit({ cwd, args, env, timeoutMs }) {
   const r = spawnSync('npx', args, {
     cwd,
     shell: process.platform === 'win32',
+    windowsHide: true,
     encoding: 'utf8',
     timeout: timeoutMs,
     env,
@@ -376,6 +467,7 @@ function parseArgs(argv) {
     git: false,
     json: false,
     help: false,
+    detectOnly: false,
     detectSimulate: null,
     timeoutMs: 300000,
   };
@@ -383,6 +475,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--detect-only') opts.detectOnly = true;
     else if (a === '--no-install') opts.noInstall = true;
     else if (a === '--no-git') opts.git = false;
     else if (a === '--git') opts.git = true;
@@ -417,9 +510,20 @@ export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.help) {
     process.stdout.write(
-      'Usage: node scaffold-workspace.mjs [--dir <name>] [--pm npm|pnpm|yarn|bun] [--no-install] [--no-git|--git] [--json] [--detect-simulate ok|missing-node|old-node|no-pm] [--timeout <ms>]\n',
+      'Usage: node scaffold-workspace.mjs [--dir <name>] [--pm npm|pnpm|yarn|bun] [--no-install] [--no-git|--git] [--json] [--detect-only] [--detect-simulate ok|missing-node|old-node|no-pm] [--timeout <ms>]\n',
     );
     return EXIT.OK;
+  }
+
+  if (opts.detectOnly) {
+    const detect = runDetect(opts.detectSimulate);
+    if (opts.json) process.stdout.write(JSON.stringify(detect, null, 2) + '\n');
+    else {
+      const { node, npm, git } = probedLine(detect);
+      process.stdout.write(`node=${node} npm=${npm} git=${git} exitCode=${detect.exitCode}\n`);
+      for (const line of guidanceFor(detect)) process.stdout.write(line + '\n');
+    }
+    return typeof detect.exitCode === 'number' ? detect.exitCode : EXIT.NO_NODE;
   }
 
   const cwd = process.cwd();
@@ -477,14 +581,21 @@ export function main(argv = process.argv.slice(2)) {
 
   // Step 3 — run npx @open-slide/cli init (with a single mirror retry).
   const args = buildInitArgs({ dir, pm: opts.pm, noInstall: opts.noInstall, git: opts.git });
-  let run = runInit({ cwd, args, env: process.env, timeoutMs: opts.timeoutMs });
+  const npmEnv = resolveWritableNpmCacheEnv(process.env, cwd);
+  result.npmCache = npmEnv.npm_config_cache;
+  let run = runInit({ cwd, args, env: npmEnv, timeoutMs: opts.timeoutMs });
   let retried = false;
   let registry = null;
   if (run.status !== 0 && looksNetworkish(run)) {
     retried = true;
     registry = MIRROR;
     result.notes.push(`检测到网络/超时错误，已改用国内镜像重试（npm_config_registry=${MIRROR}）`);
-    run = runInit({ cwd, args, env: { ...process.env, npm_config_registry: MIRROR }, timeoutMs: opts.timeoutMs });
+    run = runInit({
+      cwd,
+      args,
+      env: { ...npmEnv, npm_config_registry: MIRROR },
+      timeoutMs: opts.timeoutMs,
+    });
   }
   run.retried = retried;
   run.registry = registry;

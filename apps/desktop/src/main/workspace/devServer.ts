@@ -48,7 +48,7 @@ import {
   type WorkspaceStatus,
 } from './protocol'
 import { probeToolchain } from './toolchain'
-import { SlideIndexWatcher, defaultSlideWatchDeps, type SlideSetChange } from './slideWatch'
+import { SlideIndexWatcher, defaultSlideWatchDeps, listSlideIdsFromFs, type SlideSetChange } from './slideWatch'
 
 // ── Timing constants (overridable) ──────────────────────────────────────────
 export const DEFAULT_START_TIMEOUT_MS = 60_000
@@ -123,6 +123,8 @@ export type DevServerDeps = {
    * the pure selfcheck runs without a real fs watcher.
    */
   createSlideWatcher?: (root: string) => SlideIndexWatcher
+  /** List slide ids currently on disk under `<root>/slides/` (injected for tests). */
+  listSlideIds?: (root: string) => string[]
   warn?: (message: string) => void
   startTimeoutMs?: number
   restartBackoffMs?: number
@@ -240,6 +242,7 @@ export function defaultDevServerDeps(over: Partial<DevServerDeps> = {}): DevServ
       })
     },
     createSlideWatcher: (root) => new SlideIndexWatcher(root, defaultSlideWatchDeps()),
+    listSlideIds: listSlideIdsFromFs,
     warn: (message) => console.warn(message),
   }
   return { ...base, ...over }
@@ -382,6 +385,8 @@ export class WorkspaceDevServer {
   private stderrTail = ''
 
   private slideWatcher: SlideIndexWatcher | null = null
+  /** Slide ids captured on disk when the current child was spawned (startup index). */
+  private indexedSlideIds: Set<string> = new Set()
   private refreshing: Promise<Result<WorkspaceState>> | null = null
   private pendingRefresh = false
   private disposed = false
@@ -496,6 +501,39 @@ export class WorkspaceDevServer {
       this.refreshing = null
     })
     return this.refreshing
+  }
+
+  /** Slide ids open-slide will have indexed at its last startup. */
+  getIndexedSlideIds(): string[] {
+    return [...this.indexedSlideIds].sort()
+  }
+
+  private listSlideIdsOnDisk(): string[] {
+    try {
+      const list = this.deps.listSlideIds ?? listSlideIdsFromFs
+      return list(this.root)
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Before navigating an already-ready server to `/s/<slideId>`, make sure its
+   * startup-built `virtual:open-slide/slides` index actually contains that
+   * slide. A slide folder imported while the dev server runs is on disk but not
+   * in the index, so `/s/<id>` would render "Slide not found": restart once so
+   * open-slide rescans before the tab navigates. Already-indexed / absent
+   * slides are a no-op (no restart storm).
+   */
+  async ensureSlideIndexed(slideId?: string): Promise<Result<WorkspaceState>> {
+    const id = typeof slideId === 'string' ? slideId.trim() : ''
+    if (!id || this.disposed || !this.root) return { ok: true, value: this.getState() }
+    if (this.status !== 'ready') return { ok: true, value: this.getState() }
+    if (this.indexedSlideIds.has(id)) return { ok: true, value: this.getState() }
+    if (!this.listSlideIdsOnDisk().includes(id)) return { ok: true, value: this.getState() }
+    const res = await this.refreshIndex()
+    if (!res.ok) return res
+    return { ok: true, value: this.getState() }
   }
 
   /** Stop the server AND release the slide watcher (registry drop / quit). */
@@ -624,6 +662,8 @@ export class WorkspaceDevServer {
 
     this.child = child
     this.port = requestedPort
+    // Snapshot the slide set this child indexes at startup (F5 / hot-added slides).
+    this.indexedSlideIds = new Set(this.listSlideIdsOnDisk())
     // (4) starting.
     this.setStatus('starting')
 

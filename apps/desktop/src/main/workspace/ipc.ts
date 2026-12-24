@@ -60,6 +60,7 @@ import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspace
 import {
   buildWorkspaceExportStateScript,
   buildWorkspaceLocaleScript,
+  buildWorkspaceRafFallbackScript,
   workspaceLocaleFor,
   workspaceThemeFor,
   FATIAO_EXPORT_CONSOLE_PREFIX,
@@ -136,6 +137,10 @@ let workspaceThemeTarget: WorkspaceTheme = 'dark'
 const tabByKey = new Map<string, string>()
 /** registryKey → last URL we navigated the tab to (avoid needless reloads). */
 const urlByKey = new Map<string, string>()
+/** registryKey → latest requested (jailed) path, so state pushes route to the NEW slide. */
+const targetPathByKey = new Map<string, string>()
+/** registryKey → an openWorkspace call is mid-flight and owns the next navigation. */
+const openingByKey = new Set<string>()
 /** registryKey → `devServer.onState` unsubscribe. */
 const unsubByKey = new Map<string, () => void>()
 /** tabIds whose webContents already carry the document.title pin. */
@@ -160,6 +165,20 @@ function pushExportState(key: string, state: WorkspaceExportState): void {
 
 function keyOf(sessionId: string, root: string): string {
   return registryKey(sessionId, root)
+}
+
+/** Slide id when the jailed path lies inside `<root>/slides/<id>/…`; null otherwise. */
+function slideIdFromJailedPath(jailAbs: string): string | null {
+  const norm = String(jailAbs ?? '').replace(/\\/g, '/')
+  const m = /\/slides\/([^/]+)(?:\/|$)/.exec(norm.endsWith('/') ? norm : norm + '/')
+  if (!m) return null
+  let id = m[1]
+  try {
+    id = decodeURIComponent(id)
+  } catch {
+    // keep raw segment
+  }
+  return id && !id.startsWith('.') ? id : null
 }
 
 function sendState(state: WorkspaceState): void {
@@ -279,7 +298,15 @@ function pinWorkspaceTabTitle(tabId: string, sessionId: string, root: string): v
   titlePinnedTabs.add(tabId)
   installWorkspacePresenterHandler(tabId, wc)
   const key = keyOf(sessionId, root)
+  const applyRafFallback = (): void => {
+    // Install the rAF fallback watchdog as early as the document exists: the
+    // editor's SlidePreloadLayer mounts pages strictly inside rAF and has no
+    // timeout, so a throttled/stalled WebContentsView would stay on
+    // LOADING ASSETS forever. Idempotent; see ./locale.ts.
+    void wc.executeJavaScript(buildWorkspaceRafFallbackScript()).catch(() => undefined)
+  }
   const apply = (): void => {
+    applyRafFallback()
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
     // Seed the editor language + theme from the app appearance (and install the
     // chrome mask). Idempotent + reloads at most once, see ./locale.ts.
@@ -291,6 +318,7 @@ function pinWorkspaceTabTitle(tabId: string, sessionId: string, root: string): v
       .executeJavaScript(buildWorkspaceExportStateScript(exportStateByKey.get(key) ?? 'off'))
       .catch(() => undefined)
   }
+  wc.on('dom-ready', applyRafFallback)
   wc.on('did-finish-load', apply)
   wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
     if (isMainFrame) apply()
@@ -435,6 +463,9 @@ export async function openWorkspace(
 
   const root = decision.root
   const key = keyOf(sessionId, root)
+  // Remember the latest target for this project so dev-server restarts route
+  // the tab to the slide the user just asked for (not the first-opened one).
+  targetPathByKey.set(key, jailAbs)
 
   // (2b) upgrade a pre-rebrand project whose bundled getting-started deck is
   //      still the vendor's. Best-effort and strictly gated (see
@@ -538,7 +569,31 @@ export async function openWorkspace(
     return failure(ensured.message, ensured.fatiaoCode)
   }
 
-  const reportedUrl = ensured.value.url
+  // (4b) hot-added slide: a ready server's startup index may not contain the
+  //      slide on disk yet, so `/s/<id>` would load before the server restarted.
+  //      Rescan/restart and wait for ready BEFORE navigating the tab. While this
+  //      runs, keep the onState listener from double-navigating (we own the move).
+  let readyState = ensured.value
+  const targetSlideId = slideIdFromJailedPath(jailAbs)
+  if (targetSlideId) {
+    openingByKey.add(key)
+    try {
+      const synced = await server.ensureSlideIndexed(targetSlideId)
+      if (!synced.ok) {
+        const failed: WorkspaceState = {
+          ...server.getState(),
+          ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}),
+        }
+        sendState(failed)
+        return failure(synced.message, synced.fatiaoCode)
+      }
+      if (synced.value && synced.value.url) readyState = synced.value
+    } finally {
+      openingByKey.delete(key)
+    }
+  }
+
+  const reportedUrl = readyState.url
   if (!reportedUrl) {
     const failed: WorkspaceState = {
       ...server.getState(),
@@ -587,9 +642,12 @@ export async function openWorkspace(
     const unsub = server.onState((state) => {
       const boundTab = tabByKey.get(key)
       // Re-derive the route on every ready push so a restart with a new port keeps the deck open
-      // instead of dropping back to the gallery.
-      const nextUrl = state.status === 'ready' && state.url ? slideRouteUrl(state.url, jailAbs) : undefined
-      if (boundTab && nextUrl) {
+      // instead of dropping back to the gallery. Use the LATEST requested target path: a
+      // hot-added slide opened after the first one must navigate to the new slide, not reload the
+      // first slide's URL.
+      const latestTarget = targetPathByKey.get(key) ?? jailAbs
+      const nextUrl = state.status === 'ready' && state.url ? slideRouteUrl(state.url, latestTarget) : undefined
+      if (boundTab && nextUrl && !openingByKey.has(key)) {
         if (sameUrl(urlByKey.get(key), nextUrl)) {
           // Same server URL ready again — a slide-rescan restart (bug F5) or a crash recovery.
           // The page still holds the OLD startup-built slide index, so reload it in place to
@@ -613,7 +671,7 @@ export async function openWorkspace(
     browserViewHost.focusTab(tabId)
   }
 
-  const state: WorkspaceState = { ...ensured.value, tabId }
+  const state: WorkspaceState = { ...readyState, tabId }
   sendState(state)
   return success(state)
 }
@@ -639,6 +697,8 @@ async function closeWorkspace(sessionId: string, path: string): Promise<Result<u
     tabByKey.delete(key)
   }
   urlByKey.delete(key)
+  targetPathByKey.delete(key)
+  openingByKey.delete(key)
   const unsub = unsubByKey.get(key)
   if (unsub) {
     unsub()

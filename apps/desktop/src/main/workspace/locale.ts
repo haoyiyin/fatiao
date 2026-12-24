@@ -684,6 +684,111 @@ export function buildWorkspaceExportStateScript(state: WorkspaceExportState): st
 }
 
 /**
+ * Page-side rAF fallback watchdog (issue #140). `@open-slide/core`'s
+ * `SlidePreloadLayer` mounts each page strictly inside `requestAnimationFrame`
+ * and waits until `mountedCount >= order.length` with NO timeout. In a
+ * `WebContentsView` that is unattached / hidden / background-throttled, or on a
+ * Windows compositor frame stall, rAF never fires and the editor deadlocks on
+ * `LOADING ASSETS` with zero `[data-osd-canvas]` nodes (and `workspace.export`
+ * times out).
+ *
+ * The wrapper registers each callback on the native rAF AND a bounded 120ms
+ * timer; whichever wins cancels the other and runs the callback exactly once
+ * with `performance.now()`. A visible 60fps page still paints through native
+ * rAF (zero visual change); a throttled view drains through the timer.
+ * Idempotent via `window.__fatiaoRafFallback`.
+ */
+export const RAF_FALLBACK_TIMEOUT_MS = 120
+
+export function buildWorkspaceRafFallbackSource(): string {
+  return `function installFatiaoRafFallback(){
+  if (typeof window === 'undefined' || !window || window.__fatiaoRafFallback) return false;
+  var w = window;
+  var nativeRaf = w.requestAnimationFrame;
+  var nativeCaf = w.cancelAnimationFrame;
+  var hasNativeRaf = typeof nativeRaf === 'function';
+  var hasNativeCaf = typeof nativeCaf === 'function';
+  var TIMEOUT_MS = ${RAF_FALLBACK_TIMEOUT_MS};
+  var nextId = 0;
+  var pending = {};
+  var nowFn = function () {
+    try {
+      if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') return performance.now();
+    } catch (e) {}
+    return Date.now ? Date.now() : 0;
+  };
+  var fire = function (entry, ts) {
+    if (!entry || entry.done) return;
+    entry.done = true;
+    if (entry.timer !== null) {
+      try { clearTimeout(entry.timer); } catch (e) {}
+    }
+    if (entry.nativeId !== null && hasNativeCaf) {
+      try { nativeCaf.call(w, entry.nativeId); } catch (e) {}
+    }
+    entry.nativeId = null;
+    entry.timer = null;
+    delete pending[entry.id];
+    try { entry.cb(ts); } catch (e) {}
+  };
+  w.requestAnimationFrame = function (cb) {
+    if (typeof cb !== 'function') return 0;
+    var id = ++nextId;
+    var entry = { id: id, cb: cb, nativeId: null, timer: null, done: false };
+    pending[id] = entry;
+    try {
+      entry.timer = setTimeout(function () {
+        entry.timer = null;
+        fire(entry, nowFn());
+      }, TIMEOUT_MS);
+    } catch (e) {
+      entry.timer = null;
+    }
+    if (!entry.done && hasNativeRaf) {
+      try {
+        var nid = nativeRaf.call(w, function () {
+          entry.nativeId = null;
+          fire(entry, nowFn());
+        });
+        if (entry.done) {
+          if (hasNativeCaf) { try { nativeCaf.call(w, nid); } catch (e) {} }
+        } else {
+          entry.nativeId = nid;
+        }
+      } catch (e) {
+        entry.nativeId = null;
+      }
+    }
+    if (!entry.done && entry.nativeId === null && entry.timer === null) {
+      fire(entry, nowFn());
+    }
+    return id;
+  };
+  w.cancelAnimationFrame = function (id) {
+    var entry = pending[id];
+    if (!entry) return;
+    entry.done = true;
+    if (entry.nativeId !== null && hasNativeCaf) {
+      try { nativeCaf.call(w, entry.nativeId); } catch (e) {}
+    }
+    if (entry.timer !== null) {
+      try { clearTimeout(entry.timer); } catch (e) {}
+    }
+    entry.nativeId = null;
+    entry.timer = null;
+    delete pending[id];
+  };
+  w.__fatiaoRafFallback = true;
+  return true;
+}`
+}
+
+/** Lightweight standalone page script injected as early as `dom-ready`. */
+export function buildWorkspaceRafFallbackScript(): string {
+  return `(() => { try { ${buildWorkspaceRafFallbackSource()}; installFatiaoRafFallback(); } catch (e) {} })();`
+}
+
+/**
  * JS evaluated inside the workspace page. It:
  *  1. writes the app locale and — because the editor reads it at module init —
  *     also the app theme, reloading ONCE when either stored value had to change;
@@ -731,6 +836,8 @@ export function buildWorkspaceLocaleScript(
   var THEME_KEY = ${themeKey}, THEME_WANT = ${themeWant};
   ${storageSeed}
   ${updateFetchGuard}
+  ${buildWorkspaceRafFallbackSource()}
+  try { installFatiaoRafFallback(); } catch (e) {}
   try { installFatiaoUpdateFetchGuard(); } catch (e) {}
   var changed = false;
   try { if (seedFatiaoStorageKeys(WANT)) changed = true; } catch (e) {}
@@ -835,6 +942,18 @@ export function buildWorkspaceLocaleScript(
       scan(document);
     }
   } catch (e) {}
-  if (changed) location.reload();
+  if (changed) {
+    // Reload at most once per document even if the script is injected twice
+    // before navigation (e.g. dom-ready + did-finish-load race).
+    try {
+      var alreadyReloading = typeof window !== 'undefined' && window && window.__fatiaoLocaleReloading;
+      if (!alreadyReloading) {
+        if (typeof window !== 'undefined' && window) window.__fatiaoLocaleReloading = true;
+        location.reload();
+      }
+    } catch (e) {
+      try { location.reload(); } catch (e2) {}
+    }
+  }
 })();`
 }

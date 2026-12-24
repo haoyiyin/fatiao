@@ -28,6 +28,9 @@ const {
   workspaceLocaleFor,
   workspaceThemeFor,
   buildWorkspaceLocaleScript,
+  buildWorkspaceRafFallbackSource,
+  buildWorkspaceRafFallbackScript,
+  RAF_FALLBACK_TIMEOUT_MS,
   buildWorkspaceExportStateScript,
   buildMenuItemClassifierSource,
   buildBrandRewriterSource,
@@ -1222,6 +1225,161 @@ assert.ok(editorChromeHideCss().length > 0)
     'D2: extra new-key value is mirrored onto the vendor key',
     extras.setCalls.some(([k, v]) => k === `${VENDOR_STORAGE_PREFIX}home-sort` && v === 'title-asc'),
   )
+}
+
+// ── G) rAF fallback watchdog (issue #140 LOADING ASSETS deadlock) ───────────
+{
+  check('raf: fallback timeout is the bounded 120ms budget', RAF_FALLBACK_TIMEOUT_MS === 120)
+  const rafSrc = buildWorkspaceRafFallbackSource()
+  const rafScript = buildWorkspaceRafFallbackScript()
+  check('raf: source wraps window.requestAnimationFrame', rafSrc.includes('w.requestAnimationFrame = function'))
+  check('raf: source wraps window.cancelAnimationFrame', rafSrc.includes('w.cancelAnimationFrame = function'))
+  check('raf: source installs a 120ms timer per callback', rafSrc.includes('TIMEOUT_MS = 120') && rafSrc.includes('}, TIMEOUT_MS);'))
+  check('raf: source is idempotent via window.__fatiaoRafFallback', rafSrc.includes('window.__fatiaoRafFallback'))
+  check('raf: standalone script calls installFatiaoRafFallback', rafScript.includes('installFatiaoRafFallback()'))
+  const localeScript = buildWorkspaceLocaleScript('en', 'dark')
+  check('raf: locale script includes the fallback install', localeScript.includes('installFatiaoRafFallback()'))
+  check('raf: locale script carries the fallback source', localeScript.includes('w.requestAnimationFrame = function'))
+  check('raf: icon reload guard lives in locale script', localeScript.includes('__fatiaoLocaleReloading'))
+
+  /** Stub env: manual native-rAF queue + manual timer queue + fixed clock. */
+  function makeRafEnv() {
+    let nextNative = 0
+    let nextTimer = 0
+    const nativeQueue = new Map()
+    const timerQueue = new Map()
+    const nativeCancelled = []
+    const timerCleared = []
+    const win = {
+      requestAnimationFrame(cb) {
+        const id = ++nextNative
+        nativeQueue.set(id, cb)
+        return id
+      },
+      cancelAnimationFrame(id) {
+        nativeCancelled.push(id)
+        nativeQueue.delete(id)
+      },
+    }
+    const setTimeoutStub = (fn, ms) => {
+      const id = ++nextTimer
+      timerQueue.set(id, { fn, ms })
+      return id
+    }
+    const clearTimeoutStub = (id) => {
+      timerCleared.push(id)
+      timerQueue.delete(id)
+    }
+    const perf = { now: () => 777.5 }
+    // eslint-disable-next-line no-new-func
+    const runInstall = new Function(
+      'window',
+      'setTimeout',
+      'clearTimeout',
+      'performance',
+      `${rafSrc}; return installFatiaoRafFallback;`,
+    )
+    const install = runInstall(win, setTimeoutStub, clearTimeoutStub, perf)
+    check('raf: first install returns true', install() === true)
+    check('raf: second install is idempotent (returns false)', install() === false)
+    return {
+      win,
+      nativeQueue,
+      timerQueue,
+      nativeCancelled,
+      timerCleared,
+      fireNative(id) {
+        const cb = nativeQueue.get(id)
+        nativeQueue.delete(id)
+        if (cb) cb(123)
+      },
+      fireTimer(id) {
+        const t = timerQueue.get(id)
+        timerQueue.delete(id)
+        if (t) t.fn()
+      },
+    }
+  }
+
+  // (a) native rAF wins → timer cancelled, callback runs exactly once with performance.now().
+  {
+    const env = makeRafEnv()
+    const calls = []
+    const id = env.win.requestAnimationFrame((ts) => calls.push(ts))
+    check('raf(a): schedules one native frame + one fallback timer', env.nativeQueue.size === 1 && env.timerQueue.size === 1)
+    check('raf(a): fallback timer is bounded to 120ms', [...env.timerQueue.values()][0].ms === 120)
+    const nativeId = [...env.nativeQueue.keys()][0]
+    const timerId = [...env.timerQueue.keys()][0]
+    env.fireNative(nativeId)
+    check('raf(a): native frame runs callback once with performance.now()', calls.length === 1 && calls[0] === 777.5)
+    check('raf(a): native win cancels the fallback timer', env.timerCleared.includes(timerId) && env.timerQueue.size === 0)
+    env.fireTimer(timerId) // already cleared; manual stale fire must not run twice
+    check('raf(a): stale fallback fire cannot run the callback twice', calls.length === 1)
+  }
+
+  // (b) native rAF never fires (hidden/throttled view) → timer drains once, cancels native.
+  {
+    const env = makeRafEnv()
+    const calls = []
+    env.win.requestAnimationFrame((ts) => calls.push(ts))
+    const nativeId = [...env.nativeQueue.keys()][0]
+    const timerId = [...env.timerQueue.keys()][0]
+    const nativeCb = env.nativeQueue.get(nativeId)
+    env.fireTimer(timerId)
+    check('raf(b): stalled native rAF falls back via timer once', calls.length === 1 && calls[0] === 777.5)
+    check('raf(b): timer win cancels the native handle', env.nativeCancelled.includes(nativeId))
+    nativeCb(999) // native callback arriving late must be ignored
+    check('raf(b): late native callback cannot double-invoke', calls.length === 1)
+  }
+
+  // (c) cancelAnimationFrame cancels both native + timer handles, callback never runs.
+  {
+    const env = makeRafEnv()
+    const calls = []
+    const id = env.win.requestAnimationFrame((ts) => calls.push(ts))
+    const nativeId = [...env.nativeQueue.keys()][0]
+    const timerId = [...env.timerQueue.keys()][0]
+    const nativeCb = env.nativeQueue.get(nativeId)
+    env.win.cancelAnimationFrame(id)
+    check('raf(c): cancelAnimationFrame cancels the native handle', env.nativeCancelled.includes(nativeId))
+    check('raf(c): cancelAnimationFrame clears the fallback timer', env.timerCleared.includes(timerId))
+    check('raf(c): both queues are empty after cancel', env.nativeQueue.size === 0 && env.timerQueue.size === 0)
+    env.fireTimer(timerId)
+    nativeCb(1)
+    check('raf(c): cancelled callback never runs', calls.length === 0)
+  }
+
+  // Locale script reload guard: a second injection in the SAME document must
+  // not call location.reload() again (dom-ready + did-finish-load race).
+  {
+    const dom = { style: null, appended: 0, css: '' }
+    const win = {}
+    const location = {
+      reloads: 0,
+      reload() {
+        this.reloads++
+      },
+    }
+    const storage = new Map()
+    const localStorage = {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, v),
+    }
+    // eslint-disable-next-line no-new-func
+    const inject = new Function(
+      'localStorage',
+      'location',
+      'document',
+      'window',
+      'performance',
+      buildWorkspaceLocaleScript('zh-CN', 'dark'),
+    )
+    // Simulate a storage that fails to persist (write ignored) so `changed` stays true.
+    localStorage.setItem = (k) => storage.set(k, undefined)
+    inject(localStorage, location, makeDocument(dom), win, { now: () => 1 })
+    inject(localStorage, location, makeDocument(dom), win, { now: () => 1 })
+    check('locale: double injection in one document reloads only once', location.reloads === 1)
+  }
 }
 
 console.log(`\nworkspace/locale.selfcheck: ${failed === 0 ? 'ALL PASSED' : failed + ' FAILED'}`)

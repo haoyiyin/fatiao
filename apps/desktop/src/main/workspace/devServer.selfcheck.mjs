@@ -36,6 +36,8 @@
  *   15 slow failing spawn still exhausts the budget (CONSECUTIVE counter, not a
  *      wall-clock window — the D2 defect)
  *   16 'ready' resets the consecutive counter (and the backoff with it)
+ *   17 ensureSlideIndexed: indexed/absent/blank = no-op; hot-added slide on
+ *      disk = exactly one refresh restart, then indexed
  */
 import { EventEmitter } from 'node:events'
 import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
@@ -307,6 +309,13 @@ function falsify(rule, h) {
           this.restartTimer = null
           void this.beginStart(this.root)
         }, delay)
+      }
+      break
+    }
+    case 'r17': {
+      // Neuter the hot-added slide rescan: ensureSlideIndexed becomes a no-op.
+      WorkspaceDevServer.prototype.ensureSlideIndexed = async function () {
+        return { ok: true, value: this.getState() }
       }
       break
     }
@@ -768,6 +777,50 @@ function emitLocal(child, port) {
   eq('r16', st.lastError && st.lastError.fatiaoCode, WorkspaceErrorCode.RESTART_EXHAUSTED)
   eq('r16', st.restarts, 4) // one before the success + three after it
   eq('r16', h.spawns.length, 5)
+}
+
+// ── Rule 17: ensureSlideIndexed rescans only for hot-added slides ───────────
+  rule('r17')
+{
+  let slideIds = ['a']
+  const h = harness({ listSlideIds: () => [...slideIds] })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's17' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  eq('r17', srv.getIndexedSlideIds().join(','), 'a')
+
+  // Already-indexed slide: no restart, resolves current state.
+  const noop = await srv.ensureSlideIndexed('a')
+  eq('r17', noop.ok, true)
+  eq('r17', h.spawns.length, 1)
+  // Slide id not on disk / blank id: no restart either.
+  const absent = await srv.ensureSlideIndexed('missing')
+  eq('r17', absent.ok, true)
+  eq('r17', (await srv.ensureSlideIndexed('')).ok, true)
+  eq('r17', h.spawns.length, 1)
+
+  // Hot-added slide appears on disk: ensure triggers ONE deliberate refresh.
+  slideIds = ['a', 'b']
+  const syncedP = srv.ensureSlideIndexed('b')
+  await flush(8)
+  eq('r17', h.spawns.length, 1)
+  eq('r17', h.kills.filter((k) => k.signal === 'SIGTERM').length, 1) // deliberate stop
+  h.clock.advance(STOP_GRACE_MS)
+  await flush(8)
+  eq('r17', h.spawns.length, 2)
+  emitLocal(h.spawns[1].child, 5173)
+  const synced = await syncedP
+  eq('r17', synced.ok, true)
+  eq('r17', srv.getState().status, 'ready')
+  eq('r17', srv.getIndexedSlideIds().join(','), 'a,b')
+  eq('r17', srv.getState().restarts, 0) // deliberate refresh never spends crash budget
+
+  // Once indexed, another ensure is a no-op (no restart storm).
+  const again = await srv.ensureSlideIndexed('b')
+  eq('r17', again.ok, true)
+  eq('r17', h.spawns.length, 2)
 }
 
 // ── defaultDevServerDeps shape ──────────────────────────────────────────────

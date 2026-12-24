@@ -28,6 +28,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { DeckModel } from '@fatiao/shared'
+import { buildWorkspaceRafFallbackScript } from '../workspace/locale'
 
 export type WorkspaceDeckSource = { html: string; canvas: { w: number; h: number } }
 
@@ -72,6 +73,23 @@ export function resolveDeckWaitMs(env: NodeJS.ProcessEnv = process.env): number 
 export function deckWaitTimeoutMessage(waitedMs: number): string {
   const secs = Math.max(1, Math.round(Math.max(0, waitedMs) / 1000))
   return `等待 ${secs} 秒后，工作台页面仍未出现幻灯片容器（.os-page / section.slide）—— 请确认右侧预览已加载完成后再试。`
+}
+
+/**
+ * How long a page may sit on open-slide's `LOADING ASSETS` screen with zero
+ * canvases before we attempt one gentle wake (rAF fallback re-injection +
+ * resize). The editor mounts pages strictly inside rAF, so a hidden/throttled
+ * `WebContentsView` (or stalled Windows compositor frame) deadlocks there.
+ */
+export const LOADING_ASSETS_DIAG_THRESHOLD_MS = 5_000
+
+/** Diagnostic appended when the timeout expired while still on `LOADING ASSETS`. */
+export function deckLoadingTimeoutMessage(waitedMs: number): string {
+  return (
+    `${deckWaitTimeoutMessage(waitedMs)} ` +
+    '诊断：页面停在 LOADING ASSETS（0 个 [data-osd-canvas] / .os-page / section.slide），' +
+    'rAF 回退看门狗已注入但仍未挂载幻灯片 —— 可能是工作区视图被后台节流或渲染进程未出帧。'
+  )
 }
 
 // ── In-page capture ─────────────────────────────────────────────────────────
@@ -175,6 +193,36 @@ export function buildWorkspaceReadyScript(): string {
 /** The whole-page readiness probe (see {@link buildWorkspaceReadyScript}). */
 export const WORKSPACE_READY_JS = READY_JS
 
+/**
+ * In-page diagnostic probe: is the editor still showing `LOADING ASSETS`, and
+ * how many slide canvases/pages exist right now? Never throws; returns JSON.
+ */
+const LOADING_PROBE_JS = `(function(){try{
+var canvases=document.querySelectorAll('[data-osd-canvas]').length;
+var osPages=document.querySelectorAll('.os-page[data-idx]').length;
+var sections=document.querySelectorAll('section.slide').length;
+var text='';
+try{text=String((document.body&&document.body.innerText)||(document.body&&document.body.textContent)||'')}catch(e){}
+var loading=/loading\\s*assets/i.test(text);
+return JSON.stringify({loading:loading,canvases:canvases,osPages:osPages,sections:sections});
+}catch(e){return JSON.stringify({loading:false,canvases:0,osPages:0,sections:0})}})()`
+
+export function buildWorkspaceLoadingProbeScript(): string {
+  return LOADING_PROBE_JS
+}
+export const WORKSPACE_LOADING_PROBE_JS = LOADING_PROBE_JS
+
+/** One gentle wake probe (harmless resize + one rAF tick through the fallback). */
+const WAKE_JS = `(function(){try{
+try{ if (typeof window!=='undefined' && window.dispatchEvent) window.dispatchEvent(new Event('resize')); }catch(e){}
+try{ if (typeof window!=='undefined' && typeof window.requestAnimationFrame==='function') window.requestAnimationFrame(function(){}); }catch(e){}
+}catch(e){}})()`
+
+export function buildWorkspaceWakeScript(): string {
+  return WAKE_JS
+}
+export const WORKSPACE_WAKE_JS = WAKE_JS
+
 /** `</style>` inside captured CSS would end the injected tag early. */
 function escapeStyleClose(css: string): string {
   return css.replace(/<\/style/gi, '<\\/style')
@@ -249,6 +297,31 @@ async function readWorkspaceDeckPages(wc: WorkspaceExportWc): Promise<number> {
   return 0
 }
 
+type WorkspaceLoadingDiag = { loading: boolean; canvases: number; osPages: number; sections: number }
+
+async function readWorkspaceLoadingDiag(wc: WorkspaceExportWc): Promise<WorkspaceLoadingDiag> {
+  const empty: WorkspaceLoadingDiag = { loading: false, canvases: 0, osPages: 0, sections: 0 }
+  let raw: unknown = null
+  try {
+    raw = await wc.executeJavaScript(WORKSPACE_LOADING_PROBE_JS)
+  } catch {
+    return empty
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') return empty
+  try {
+    const rec = JSON.parse(raw) as Record<string, unknown>
+    if (!rec || typeof rec !== 'object') return empty
+    return {
+      loading: rec.loading === true,
+      canvases: Math.max(0, Math.floor(Number(rec.canvases) || 0)),
+      osPages: Math.max(0, Math.floor(Number(rec.osPages) || 0)),
+      sections: Math.max(0, Math.floor(Number(rec.sections) || 0)),
+    }
+  } catch {
+    return empty
+  }
+}
+
 /** What {@link waitForWorkspaceDeck} observed (kept for logs/probes, not used by the writers). */
 export type WorkspaceWaitStats = {
   /** Page containers counted on the stable sample that ended the wait. */
@@ -272,17 +345,31 @@ export type WorkspaceWaitStats = {
  */
 export async function waitForWorkspaceDeck(
   wc: WorkspaceExportWc | null | undefined,
-  opts: { timeoutMs?: number; pollMs?: number } = {},
+  opts: { timeoutMs?: number; pollMs?: number; loadingThresholdMs?: number } = {},
 ): Promise<WorkspaceWaitStats> {
   if (!wc || typeof wc.executeJavaScript !== 'function') throw new Error(NO_SLIDES_MESSAGE)
   const timeoutMs = Math.max(0, opts.timeoutMs ?? resolveDeckWaitMs())
   const pollMs = Math.max(0, opts.pollMs ?? DECK_POLL_MS)
+  const loadingThresholdMs = Math.max(0, opts.loadingThresholdMs ?? LOADING_ASSETS_DIAG_THRESHOLD_MS)
   const start = Date.now()
   const deadline = start + timeoutMs
   let firstPages = -1
   let prev = -1
   let stable = 0
   let samples = 0
+  let loadingStuck = false
+  let fallbackReinjected = false
+  let wakeAttempted = false
+  const injectFallback = async (): Promise<void> => {
+    try {
+      await wc.executeJavaScript(buildWorkspaceRafFallbackScript())
+    } catch {
+      // best-effort: the page may still be navigating
+    }
+  }
+  // Ensure the rAF watchdog is active before the first readiness sample: a
+  // throttled/hidden view must be able to drain SlidePreloadLayer.
+  await injectFallback()
   for (;;) {
     const pages = await readWorkspaceDeckPages(wc)
     samples++
@@ -293,11 +380,33 @@ export async function waitForWorkspaceDeck(
     if (pages > 0 && (stable >= 1 || timeoutMs === 0)) {
       return { pages, waitedMs: Date.now() - start, samples, firstPages }
     }
+    if (pages === 0) {
+      const diag = await readWorkspaceLoadingDiag(wc)
+      const noCanvases = diag.canvases === 0 && diag.osPages === 0 && diag.sections === 0
+      loadingStuck = diag.loading && noCanvases
+      if (loadingStuck) {
+        if (!fallbackReinjected) {
+          fallbackReinjected = true
+          await injectFallback()
+        }
+        if (!wakeAttempted && Date.now() - start >= loadingThresholdMs) {
+          wakeAttempted = true
+          try {
+            await wc.executeJavaScript(WORKSPACE_WAKE_JS)
+          } catch {
+            // best-effort wake
+          }
+        }
+      }
+    } else {
+      loadingStuck = false
+    }
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
     await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)))
   }
-  throw new Error(deckWaitTimeoutMessage(Date.now() - start))
+  const waitedMs = Date.now() - start
+  throw new Error(loadingStuck ? deckLoadingTimeoutMessage(waitedMs) : deckWaitTimeoutMessage(waitedMs))
 }
 
 // ── Fonts / media (deterministic, no font programs embedded) ────────────────
