@@ -434,5 +434,13 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
 
     /** Diagnostics ring the status page reads (never load-bearing). */
     onInbound: (event) => appendEvent(channels, event),
+    /** Real-time state-change push to the host (renderer refreshes on it). */
+    notifyChange: (event) => {
+      try {
+        if (typeof h.onStateChanged === 'function' && event && typeof event === 'object') h.onStateChanged(event)
+      } catch {
+        /* diagnostics only — a listener failure must never break a channel */
+      }
+    },
   }
 }

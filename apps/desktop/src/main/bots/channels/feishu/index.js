@@ -88,16 +88,13 @@ function writeConfigFile(dir, patch) {
   return { enabled: next.enabled === true }
 }
 
-/** `status` payload and selfchecks both need this shape. */
-export function hintFor({ connected, connectedAt, lastInboundAt, now = Date.now() } = {}) {
-  if (!connected) return ''
-  const since = Number(lastInboundAt) || 0
-  const up = Number(connectedAt) || 0
-  if (since >= up || now - up < NO_EVENTS_HINT_MS) return ''
-  // The connection is up but no `im.message.receive_v1` event has ever arrived:
-  // on a scan-created app this is the classic "event not subscribed / not in
-  // long-connection mode" symptom, and it is invisible without this line.
-  return '长连接已建立但一直没收到消息：到开放平台确认「事件与回调」的订阅方式是「长连接」，且订阅了 im.message.receive_v1。'
+/**
+ * `status` payload and selfchecks both need this shape. Modern QR scan-to-create
+ * sets up bot capability + subscriptions automatically, so no manual
+ * event-subscription hint is surfaced here anymore (kept for back-compat).
+ */
+export function hintFor(_opts = {}) {
+  return ''
 }
 
 export function createRuntime(deps) {
@@ -242,10 +239,12 @@ export function createRuntime(deps) {
           }),
         handleEvent: (envelope) => inbound.handleEvent(rt, envelope),
         onState: (state, snap) => {
+          const prevState = rt.state
           rt.state = state
           rt.lastError = str(snap?.lastError)
           rt.lastErrorAt = Number(snap?.lastErrorAt) || 0
           rt.connectedAt = state === CONN_STATE.online ? Number(snap?.connectedAt) || Date.now() : 0
+          if (prevState !== state) deps.notifyChange?.({ channel, kind: 'connection', botId: bot.id })
           if (state === CONN_STATE.online) {
             touchBot(dataDir(), bot.id, { lastError: '', lastErrorAt: 0 })
             void inbound.drainOutbox().catch(() => {})
@@ -466,6 +465,13 @@ export function createRuntime(deps) {
           at: Date.now(),
         })
       },
+      onTerminal: (status, _message, snapshot) => {
+        deps.notifyChange?.({
+          channel,
+          kind: `pairing:${status}`,
+          botId: str(snapshot?.botId) || targetBotId,
+        })
+      },
       onSuccess: async ({ clientId, clientSecret, brand, openId }) => {
         // The platform may answer with the other service's tenant; the bot record
         // must follow the platform (that is where the credentials work).
@@ -490,8 +496,11 @@ export function createRuntime(deps) {
         }
         const bot = shell ? updateBot(dataDir(), shell.id, creds) : addBot(dataDir(), creds)
         writeConfigFile(dataDir(), { enabled: true })
-        await sync()
         deps.log(`scan-to-create ${shell ? 'adopted' : 'added'} bot ${bot.id} (brand=${effective})`)
+        deps.notifyChange?.({ channel, kind: 'paired', botId: bot.id })
+        // Connect in the background: the pairing flow must complete immediately
+        // instead of waiting for the long-connection handshake.
+        void sync().catch((e) => deps.warn(`scan-to-create sync failed: ${describeError(e)}`))
         // Post-create self-check (plan §4): report what the platform said instead
         // of leaving the user with a silent mute bot.
         void diagnose(bot.id).catch((e) => deps.warn(`setup check failed: ${describeError(e)}`))
@@ -557,8 +566,7 @@ export function createRuntime(deps) {
       ok: !failed,
       steps,
       error: failed ? failed.detail : '',
-      hint:
-        '开放平台 → 事件与回调：订阅方式必须选「使用长连接接收事件」，事件必须包含 im.message.receive_v1（权限还要有 im:message.p2p_msg:readonly / im:message.group_at_msg:readonly）；改完到「版本管理」发布一个新版本，权限与事件才会生效——不然 Bot 连上了也收不到消息。',
+      hint: '',
     }
     try {
       touchBot(dataDir(), bot.id, {
@@ -605,8 +613,7 @@ export function createRuntime(deps) {
       hint: str(info.openId)
         ? `群聊里 @ 判定用这个 open_id：${info.openId}`
         : '服务没有返回 open_id（应用可能还没启用 Bot 能力）',
-      setupHint:
-        '收不到消息时检查：开放平台 → 事件与回调，订阅方式 = 长连接，事件 = im.message.receive_v1。',
+      setupHint: '',
     }
   }
 

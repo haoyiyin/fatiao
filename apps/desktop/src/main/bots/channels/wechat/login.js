@@ -123,6 +123,7 @@ export function createLoginFlow(deps) {
   // bare accountId: `ilink_bot_id` changes on every login, `ilink_user_id` does not.
   const ownerOfIdentity = typeof deps.ownerOfIdentity === 'function' ? deps.ownerOfIdentity : () => ''
   const onAdopted = typeof deps.onAdopted === 'function' ? deps.onAdopted : () => {}
+  const onPhaseChange = typeof deps.onPhaseChange === 'function' ? deps.onPhaseChange : () => {}
   const now = deps.getTicker ?? Date.now
 
   let gen = 0
@@ -134,8 +135,16 @@ export function createLoginFlow(deps) {
   }
 
   function setLoginState(patch) {
+    const prevStatus = loginState?.status
     loginState = { ...loginState, ...patch }
     store.writeAccountState(botId, { qr: loginState })
+    if (loginState?.status && loginState.status !== prevStatus) {
+      try {
+        onPhaseChange(botId, loginState.status)
+      } catch {
+        /* diagnostics only — a listener failure must never break a login */
+      }
+    }
   }
 
   function stop() {
@@ -195,9 +204,7 @@ export function createLoginFlow(deps) {
     const deadline = now() + LOGIN_TTL_MS
 
     while (myGen === gen && now() < deadline) {
-      await sleep(LOGIN_POLL_MS)
-      if (myGen !== gen) return
-
+      const t0 = now()
       let status = ''
       let redirectHost = ''
       let confirmed = null
@@ -208,21 +215,32 @@ export function createLoginFlow(deps) {
         confirmed = st
       } catch (e) {
         if (myGen !== gen) return
-        // Client-side poll timeouts are control flow, not failures.
+        // Client-side poll timeouts are control flow, not failures. Back off a
+        // full cadence so an error loop can never spin hot.
         if (!isAbortLike(e)) {
           store.writeAccountState(botId, { lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
         }
+        await sleep(LOGIN_POLL_MS)
         continue
       }
+      const elapsed = now() - t0
       if (myGen !== gen) return
 
-      if (status === 'wait' || status === 'scaned') {
+      if (status === 'scaned') {
         if (loginState && loginState.status !== status) setLoginState({ status })
+        // Confirmation is imminent: long-poll the next round immediately.
+        continue
+      }
+      if (status === 'wait') {
+        if (loginState && loginState.status !== status) setLoginState({ status })
+        // A real long-poll already held the request; only pace an instant reply.
+        if (elapsed < 300) await sleep(300 - elapsed)
         continue
       }
       if (status === 'scaned_but_redirect') {
         if (redirectHost) pollBase = normalizeBase(redirectHost)
         if (loginState && loginState.status !== status) setLoginState({ status })
+        // Continue immediately on the confirmed redirect host.
         continue
       }
       if (status === 'expired') {
@@ -262,6 +280,7 @@ export function createLoginFlow(deps) {
         return
       }
       // Unknown status: keep waiting; the TTL bounds the loop.
+      if (elapsed < LOGIN_POLL_MS) await sleep(LOGIN_POLL_MS - elapsed)
     }
     if (myGen === gen && loginState) setLoginState({ status: 'expired' })
   }
@@ -301,7 +320,9 @@ export function createLoginFlow(deps) {
 
     const after = store.readAccountConfig(botId)
     const botAgent = store.readConfig().botAgent
-    await notifyStart({ baseUrl: after.baseUrl, token: after.botToken, botAgent: botAgent || undefined }).catch((e) => {
+    // Do not block the confirmed callback on the remote notifyStart handshake:
+    // polling can begin immediately while this settles in the background.
+    void notifyStart({ baseUrl: after.baseUrl, token: after.botToken, botAgent: botAgent || undefined }).catch((e) => {
       warn(`notifyStart failed: ${e instanceof Error ? e.message : String(e)}`)
     })
     await startPolling(botId)

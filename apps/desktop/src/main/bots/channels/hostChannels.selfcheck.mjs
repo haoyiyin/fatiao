@@ -1404,6 +1404,135 @@ await check('E3 the shipped tree is unmodified (the mutations ran on copies only
   )
 })
 
+// ════════════════════════════════════════════════════════════════════════════
+// F. real-time state-change pushes + fast scan callbacks
+// ════════════════════════════════════════════════════════════════════════════
+
+await check('F1 deps.notifyChange forwards events to ports.onStateChanged', async () => {
+  const seen = []
+  const root = mkDataRoot()
+  const { ports } = mkPorts()
+  ports.onStateChanged = (ev) => seen.push(ev)
+  await manager.initChannelManager({
+    dataRoot: root,
+    channelsDir: HERE,
+    ports,
+    log: () => {},
+    warn: () => {},
+  })
+  await manager.setGatewayEnabled(false)
+  const deps = manager.channelDeps()
+  deps.notifyChange({ channel: 'wechat', kind: 'pairing:scaned', botId: 'w2' })
+  assert.deepEqual(seen, [{ channel: 'wechat', kind: 'pairing:scaned', botId: 'w2' }])
+  // Malformed events and throwing listeners are swallowed (never break a channel).
+  const seenDirect = []
+  const direct = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot: join(root, 'bots', 'channels'),
+    botStore: { getBot: () => null, listBots: () => [] },
+    hooks: {
+      runAgent: async () => ({ ok: true }),
+      onStateChanged: (ev) => {
+        seenDirect.push(ev)
+        throw new Error('listener boom')
+      },
+    },
+    log: () => {},
+    warn: () => {},
+  })
+  assert.doesNotThrow(() => direct.notifyChange({ channel: 'qq', kind: 'connection', botId: 'q1' }))
+  assert.doesNotThrow(() => direct.notifyChange(null))
+  assert.deepEqual(seenDirect, [{ channel: 'qq', kind: 'connection', botId: 'q1' }])
+  await manager.shutdownChannelManager()
+})
+
+await check('F2 wechat onPaired sets pairingResult status=confirmed and emits paired', async () => {
+  const wxIndex = await import(pathToFileURL(join(HERE, 'wechat', 'index.js')).href)
+  const wxHttp = await import(pathToFileURL(join(HERE, 'wechat', 'http.js')).href)
+  const root = mkroot('fatiao-wechat-pair-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  const events = []
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: {
+      runAgent: async () => ({ ok: true }),
+      onStateChanged: (ev) => events.push(ev),
+    },
+    log: () => {},
+    warn: () => {},
+  })
+  const jsonRes = (obj) => ({
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    ok: true,
+    body: Buffer.from(JSON.stringify(obj), 'utf8'),
+  })
+  wxHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    if (url.includes('/ilink/bot/get_bot_qrcode')) {
+      return jsonRes({ ret: 0, qrcode: 'QR-SELFCHECK', qrcode_img_content: 'https://weixin.qq.com/selfcheck' })
+    }
+    if (url.includes('/ilink/bot/get_qrcode_status')) {
+      return jsonRes({
+        ret: 0,
+        status: 'confirmed',
+        ilink_bot_id: 'bot-selfcheck',
+        bot_token: 'token-selfcheck',
+        baseurl: 'https://ilinkai.weixin.qq.com',
+        ilink_user_id: 'user-selfcheck',
+      })
+    }
+    return jsonRes({ ret: 0, msgs: [], get_updates_buf: '' })
+  })
+  const runtime = wxIndex.createRuntime(deps)
+  try {
+    const added = await runtime.service('botsAdd', { skipLogin: true, label: 'Scan Draft' })
+    const botId = added.id
+    await runtime.service('loginStart', { botId })
+    const deadline = Date.now() + 3000
+    let result = null
+    while (Date.now() < deadline) {
+      result = runtime.service('pairingResult')
+      if (result?.status === 'confirmed') break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.ok(result, 'pairingResult must resolve for a normal first-time scan')
+    assert.equal(result.status, 'confirmed')
+    assert.equal(result.botId, botId)
+    assert.equal(result.draftId, botId)
+    assert.equal(result.adopted, false)
+    assert.ok(
+      events.some((ev) => ev.channel === 'wechat' && ev.kind === 'paired' && ev.botId === botId),
+      `paired event missing: ${JSON.stringify(events)}`,
+    )
+    assert.ok(
+      events.some((ev) => ev.channel === 'wechat' && ev.kind === 'pairing:confirmed' && ev.botId === botId),
+      `pairing phase event missing: ${JSON.stringify(events)}`,
+    )
+  } finally {
+    wxHttp.setTransportForTest(undefined)
+    await runtime.stop()
+  }
+})
+
+await check('F3 feishu hintFor returns empty (no outdated manual subscription prompt)', async () => {
+  const fIndex = await import(pathToFileURL(join(HERE, 'feishu', 'index.js')).href)
+  assert.equal(typeof fIndex.hintFor, 'function', 'hintFor must stay exported')
+  assert.equal(
+    fIndex.hintFor({ connected: true, connectedAt: 1, lastInboundAt: 0, now: 10 * 60 * 1000 }),
+    '',
+    'hintFor must not surface the outdated manual event-subscription hint',
+  )
+})
+
+await check('F4 qq PAIR_POLL_MS is 1000ms', async () => {
+  const qPair = await import(pathToFileURL(join(HERE, 'qq', 'pair.js')).href)
+  assert.equal(qPair.PAIR_POLL_MS, 1000)
+})
+
 await manager.shutdownChannelManager()
 cleanup()
 

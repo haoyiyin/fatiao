@@ -115,6 +115,7 @@ export interface ChannelHostPorts {
   }) => { sessionId: string; absolutePath?: string; relativeDir?: string } | unknown
   setSessionTitle?: (args: { sessionId: string; title: string }) => Promise<unknown> | unknown
   hostRequire?: (id: string) => Promise<unknown>
+  onStateChanged?: (event: { channel: string; kind: string; botId?: string }) => void
 }
 
 export interface ChannelManagerOptions {
@@ -364,6 +365,7 @@ export async function initChannelManager(options: ChannelManagerOptions): Promis
       ensureSession: options.ports.ensureSession,
       setSessionTitle: options.ports.setSessionTitle,
       hostRequire: options.ports.hostRequire,
+      onStateChanged: options.ports.onStateChanged,
       channels,
     },
     log,

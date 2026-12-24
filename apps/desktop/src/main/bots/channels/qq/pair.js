@@ -39,8 +39,8 @@ export const CONNECT_URL_BASE = 'https://q.qq.com/qqbot/openclaw/connect.html'
 /** Shown on the QQ connect page as the requesting client. */
 export const PAIR_SOURCE = 'fatiao'
 
-/** Tencent's own poll cadence is 2s (qrcode-connect.ts). */
-export const PAIR_POLL_MS = 2000
+/** Fast poll cadence so scan completion is detected promptly. */
+export const PAIR_POLL_MS = 1000
 /** Network hiccups must not invalidate a scanned QR: back off, capped. */
 export const PAIR_BACKOFF_MAX_MS = 30_000
 /** Local safety cap; the server also expires tasks on its own. */

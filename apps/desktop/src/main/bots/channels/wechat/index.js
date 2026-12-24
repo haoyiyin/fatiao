@@ -186,6 +186,8 @@ export function createRuntime(deps) {
     } catch (e) {
       warnOnce(`paired:${botId}`, `could not enable account ${botId}: ${describeError(e)}`)
     }
+    pairResolution = { draftId: botId, botId, adopted: false, at: Date.now() }
+    deps.notifyChange?.({ channel, kind: 'paired', botId })
   }
 
   /** Last resolved pairing (draft id → the account record that actually owns it). */
@@ -239,6 +241,7 @@ export function createRuntime(deps) {
       if (channelEnabled && store.readConfig().enabled !== true) store.writeConfig({ enabled: true })
       onPaired(ownerId, acc)
       pairResolution = { draftId, botId: ownerId, adopted: true, at: Date.now() }
+      deps.notifyChange?.({ channel, kind: 'paired', botId: ownerId })
       // 2. Only then retire the draft (its record + private store dir): one
       //    identity must never be owned by two records.
       retireDraft(draftId)
@@ -386,6 +389,7 @@ export function createRuntime(deps) {
       botId,
       startPolling: () => start(),
       onPaired,
+      onPhaseChange: (id, phase) => deps.notifyChange?.({ channel, kind: `pairing:${phase}`, botId: id }),
       // Identity dedupe: does this scanning WeChat ACCOUNT already own a record?
       // The STABLE key is userId (`ilink_user_id`, constant across re-logins);
       // accountId (`ilink_bot_id`) is minted fresh on every login and is only a

@@ -295,10 +295,12 @@ export function createRuntime(deps) {
           onProgress: (p) => store.writeState({ progress: p }),
         })
         store.writeState({ progress: null, lastError: '', lastErrorAt: 0 })
+        deps.notifyChange?.({ channel, kind: 'runtime' })
         return res
       } catch (e) {
         store.writeState({ progress: null })
         recordError(e)
+        deps.notifyChange?.({ channel, kind: 'runtime' })
         throw e
       } finally {
         runtimeInstall = null
@@ -351,6 +353,7 @@ export function createRuntime(deps) {
         pairResolution = { draftId: botId, botId: existing.id, adopted: true, at: Date.now() }
         log(`已关联账号 ${maskAccount(account)}（并入既有记录 ${existing.id}）`)
         if (!store.readConfig().enabled) store.writeConfig({ enabled: true })
+        deps.notifyChange?.({ channel, kind: 'paired', botId: existing.id })
         await startDaemon()
         return
       }
@@ -361,6 +364,7 @@ export function createRuntime(deps) {
       pairSessions.delete(botId)
       activePairBotId = null
       if (!store.readConfig().enabled) store.writeConfig({ enabled: true })
+      deps.notifyChange?.({ channel, kind: 'paired', botId })
       await startDaemon()
     } catch (e) {
       if (gen !== pairGen) return

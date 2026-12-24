@@ -232,6 +232,7 @@ function hostPorts(): ChannelHostPorts {
     ensureSession: (args) =>
       ensureSessionDir(args.sessionId, args.firstMessage, undefined, args.botId || undefined),
     setSessionTitle: (args) => setSessionTitleService(args),
+    onStateChanged: (event) => notifyChannelsChanged(event),
     hostRequire: async (id) => {
       if (id === 'electron') return { shell }
       throw new Error(`channels: hostRequire('${id}') is not allowed`)
