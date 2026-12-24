@@ -314,9 +314,7 @@ export default function LeftSidebar({
     }
     setChannelBadge(null)
     loadBadge()
-    const unsub = window.api.channels.onChanged?.((payload) => {
-      const ev = payload as ChannelChangedEvent | undefined
-      if (ev?.botId && ev.botId !== botId) return
+    const unsub = window.api.channels.onChanged?.(() => {
       loadBadge()
     })
     return () => {

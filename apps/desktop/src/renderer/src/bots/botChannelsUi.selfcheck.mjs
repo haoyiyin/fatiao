@@ -253,6 +253,23 @@ check('secret inputs use Input.Password and local secret state is cleared after 
   assert.match(panelSrc, /setToken\(''\)/)
 })
 
+check('channels:changed listeners never drop updates by comparing ev.botId to botId', () => {
+  // channels:service broadcasts the channel accountId (e.g. w2, b1) in payload.botId,
+  // which differs from the host botId (default or bot-<uuid>) — filtering would drop
+  // live service updates. Both listeners must reload unconditionally.
+  assert.doesNotMatch(panelSrc, /ev\??\.botId\s*&&\s*ev\.botId\s*!==\s*botId/)
+  assert.doesNotMatch(sidebarSrc, /ev\??\.botId\s*&&\s*ev\.botId\s*!==\s*botId/)
+  assert.match(panelSrc, /window\.api\.channels\.onChanged\?\.\([^)]*\)\s*=>\s*\{\s*void load\(true\)/)
+  assert.match(sidebarSrc, /window\.api\.channels\.onChanged\?\.\([^)]*\)\s*=>\s*\{\s*loadBadge\(\)/)
+})
+
+check('WechatConfig reads absolute expiresAt from loginStart and detects non-adopted scan confirmation', () => {
+  assert.match(panelSrc, /interface WechatLoginStart\s*\{[^}]*expiresAt\?:\s*number/)
+  assert.match(panelSrc, /Number\(res\.value\?\.expiresAt\)\s*\|\|/)
+  assert.match(panelSrc, /row\?\.connected === true && !qrSnap/)
+  assert.match(panelSrc, /lower\(pairValue\?\.status\) === 'confirmed' \|\| \(row\?\.connected === true && !qrSnap\)/)
+})
+
 check('LeftSidebar subscribes to channels.onChanged and maps icons per channel', () => {
   assert.match(sidebarSrc, /window\.api\.channels\.onChanged\?\.\(/)
   assert.ok(sidebarSrc.includes('WechatOutlined'), 'WechatOutlined missing')

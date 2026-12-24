@@ -1091,6 +1091,7 @@ interface WechatGlobalGet {
 
 interface WechatLoginStart {
   qr?: QrMatrixLike | null
+  expiresAt?: number
   expiresInMs?: number
 }
 
@@ -1176,7 +1177,8 @@ function WechatConfig({
       const row = statusValue?.bots?.find((item) => item.id === accountId)
       const qrSnap = statusValue?.qr && typeof statusValue.qr === 'object' ? statusValue.qr : null
       const qr = qrSnap?.qr && isQrMatrix(qrSnap.qr) ? qrSnap.qr : null
-      const confirmed = lower(pairValue?.status) === 'confirmed'
+      const confirmed =
+        lower(pairValue?.status) === 'confirmed' || (row?.connected === true && !qrSnap)
       const phase = confirmed
         ? 'confirmed'
         : qrSnap?.status
@@ -1248,7 +1250,9 @@ function WechatConfig({
         active: true,
         qr: res.value?.qr && isQrMatrix(res.value.qr) ? res.value.qr : null,
         phase: 'wait',
-        expiresAt: Date.now() + (Number(res.value?.expiresInMs) || 0),
+        expiresAt:
+          Number(res.value?.expiresAt) ||
+          (Number(res.value?.expiresInMs) ? Date.now() + Number(res.value?.expiresInMs) : 0),
         error: '',
       })
       flow.every(() => void pollPairing(flowId), 2000)
@@ -1938,9 +1942,7 @@ export function BotChannelsPanel({
     setDetail(null)
     setLoading(true)
     void load()
-    const unsub = window.api.channels.onChanged?.((payload) => {
-      const ev = payload as ChannelChangedEvent | undefined
-      if (ev?.botId && ev.botId !== botId) return
+    const unsub = window.api.channels.onChanged?.(() => {
       void load(true)
     })
     return () => {
