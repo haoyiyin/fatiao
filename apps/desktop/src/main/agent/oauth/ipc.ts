@@ -35,6 +35,7 @@ import {
   sharingRequestPayout,
   sharingTransferToBalance,
   sharingSetProviderLimits,
+  sharingSetProviderExcludedModels,
   sharingRecheckChatgptDowngrade,
   sharingListGiftCards,
   sharingCreateGiftCard,
@@ -479,6 +480,22 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await sharingSetProviderLimits(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetProviderExcludedModels', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1).max(128),
+        excludedModels: z.array(
+          z.string().trim().min(1).max(200).refine(
+            (s) => !/[\u0000-\u001f\u007f]/.test(s),
+            'invalid control characters',
+          ),
+        ).max(200),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetProviderExcludedModels(parsed.data))
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
   ipcMain.handle('modelAuth:sharingRecheckChatgptDowngrade', async (e): Promise<Result<unknown>> => {

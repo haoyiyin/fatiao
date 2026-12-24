@@ -370,6 +370,15 @@ export type MessageKey =
   | 'oauth.sharing.limitsErrorRange'
   | 'oauth.sharing.limitsRangeHint'
   | 'oauth.sharing.limitsSaveFailed'
+  | 'oauth.sharing.modelsSummary'
+  | 'oauth.sharing.modelsSummaryEmpty'
+  | 'oauth.sharing.modelsTriggerAria'
+  | 'oauth.sharing.modelsTitle'
+  | 'oauth.sharing.modelsNote'
+  | 'oauth.sharing.modelsSelectAll'
+  | 'oauth.sharing.modelsEmpty'
+  | 'oauth.sharing.modelsCoolingDown'
+  | 'oauth.sharing.modelsSaveFailed'
   | 'oauth.sharing.tabGiftCards'
   | 'oauth.sharing.giftCardsHint'
   | 'oauth.sharing.giftCardsActiveCount'
@@ -1731,6 +1740,15 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.limitsErrorRange': '并发数需为 1–{maxConcurrency} 的整数，每分钟发出数需为 1–{maxRpm} 的整数。',
   'oauth.sharing.limitsRangeHint': '可设置范围：并发 {minConcurrency}–{maxConcurrency}，每分钟 {minRpm}–{maxRpm} 次。',
   'oauth.sharing.limitsSaveFailed': '保存失败，请稍后再试。',
+  'oauth.sharing.modelsSummary': '共享模型 {enabled}/{total}',
+  'oauth.sharing.modelsSummaryEmpty': '共享模型',
+  'oauth.sharing.modelsTriggerAria': '选择 {name} 参与共享的模型',
+  'oauth.sharing.modelsTitle': '共享模型选择',
+  'oauth.sharing.modelsNote': '仅控制对外共享的模型，不影响本地对话使用；后续新增的可共享模型默认开启共享。',
+  'oauth.sharing.modelsSelectAll': '全部共享',
+  'oauth.sharing.modelsEmpty': '当前暂无匹配的可共享模型。',
+  'oauth.sharing.modelsCoolingDown': '冷却中',
+  'oauth.sharing.modelsSaveFailed': '保存共享模型设置失败，请稍后再试。',
   'oauth.sharing.tabGiftCards': '礼品卡',
   'oauth.sharing.giftCardsHint': '创建礼品卡会立即从可用共享收益中扣除；未兑换的礼品卡可随时删除并全额退回；已兑换的礼品卡按 1:1 计入接收方的调用余额（不可提现）。',
   'oauth.sharing.giftCardsActiveCount': '生效中 {count} / {max}',
@@ -3104,6 +3122,15 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.limitsErrorRange': 'Concurrency must be an integer from 1 to {maxConcurrency}; requests/min must be an integer from 1 to {maxRpm}.',
   'oauth.sharing.limitsRangeHint': 'Allowed range: {minConcurrency}–{maxConcurrency} concurrency, {minRpm}–{maxRpm} RPM.',
   'oauth.sharing.limitsSaveFailed': 'Could not save limits. Please try again.',
+  'oauth.sharing.modelsSummary': 'Shared {enabled}/{total}',
+  'oauth.sharing.modelsSummaryEmpty': 'Shared models',
+  'oauth.sharing.modelsTriggerAria': 'Select shared models for {name}',
+  'oauth.sharing.modelsTitle': 'Shared Models',
+  'oauth.sharing.modelsNote': 'Only affects which models are shared; local chat is unaffected. Newly added sharable models are shared by default.',
+  'oauth.sharing.modelsSelectAll': 'Share all',
+  'oauth.sharing.modelsEmpty': 'No matched sharable models yet.',
+  'oauth.sharing.modelsCoolingDown': 'Cooling down',
+  'oauth.sharing.modelsSaveFailed': 'Could not update shared models. Please try again.',
   'oauth.sharing.tabGiftCards': 'Gift Cards',
   'oauth.sharing.giftCardsHint': 'Creating a gift card deducts from your available sharing earnings immediately. Unredeemed cards can be deleted anytime for a full refund; redeemed cards credit the recipient\'s usage balance 1:1 (non-withdrawable).',
   'oauth.sharing.giftCardsActiveCount': '{count} / {max} active',

@@ -42,6 +42,7 @@ import {
   type ChatgptDowngradeStatus,
   type ChatgptObservation,
   type ChatgptProbeResult,
+  type FatiaoSharingAvailableModelItem,
   type FatiaoSharingEarningsSummary,
   type FatiaoSharingGiftCardItem,
   type FatiaoSharingGiftCardStatus,
@@ -626,6 +627,15 @@ export class SharingManager {
     this.providerPoolCooldowns.set(providerId, [...byKey.values()])
   }
 
+  /** True when the user explicitly opted this catalog model OUT of sharing for the provider. */
+  isModelExcluded(settings: SharingSettings, providerId: string, catalogModelId: string): boolean {
+    const list = settings.excludedModels?.[providerId]
+    if (!Array.isArray(list) || list.length === 0) return false
+    const key = canonicalModelKey(catalogModelId)
+    if (!key) return false
+    return list.some((entry) => typeof entry === 'string' && canonicalModelKey(entry) === key)
+  }
+
   /**
    * True when a mapping is blocked either by a provider-wide cooldown or by a
    * pool/model-scoped quota cooldown. Healthy pools of the same provider stay
@@ -706,7 +716,12 @@ export class SharingManager {
     if (this.isProviderInQuotaStandby(providerId, settings)) return true
     if (this.activeCooldown(providerId, now)) return true
     if (this.activePoolCooldowns(providerId, now).length > 0) {
-      const providerMappings = this.mappings.filter((m) => m.adapterId === providerId)
+      // Evaluate only the models the user actually shares; an excluded model's
+      // cooldown must not cool the provider, and a healthy excluded model must
+      // not mask full cooldown of the shared models.
+      const providerMappings = this.mappings.filter(
+        (m) => m.adapterId === providerId && !this.isModelExcluded(settings, providerId, m.catalogModelId),
+      )
       if (providerMappings.length > 0 && providerMappings.every((m) => this.isMappingInQuotaCooldown(m, now))) {
         return true
       }
@@ -985,7 +1000,14 @@ export class SharingManager {
   }
 
   private vendorsPayload(): { vendor: string; modelFamilies: string[]; streaming: true; tools: true; region: string; authorized: true }[] {
-    const families = [...new Set(this.mappings.map((m) => m.catalogModelId))]
+    const settings = this.getSettings()
+    const families = [
+      ...new Set(
+        this.mappings
+          .filter((m) => !this.isModelExcluded(settings, m.adapterId, m.catalogModelId))
+          .map((m) => m.catalogModelId),
+      ),
+    ]
     return (['openai', 'anthropic'] as const).map((vendor) => ({
       vendor, modelFamilies: families, streaming: true as const, tools: true as const, region: 'global', authorized: true as const,
     }))
@@ -997,6 +1019,7 @@ export class SharingManager {
     const now = this.now()
     const grouped = new Map<string, Set<string>>()
     for (const mapping of this.mappings) {
+      if (this.isModelExcluded(settings, mapping.adapterId, mapping.catalogModelId)) continue
       if (paused[mapping.adapterId] === true) continue
       if (mapping.adapterId === 'chatgpt-api' && chatgptDowngraded) continue
       if (this.isProviderInQuotaStandby(mapping.adapterId, settings)) continue
@@ -1341,6 +1364,7 @@ export class SharingManager {
     const chatgptDowngraded = settings.chatgptDowngrade?.downgraded === true
     const candidates = this.mappings.filter((m) =>
       modelsCanonicallyEqual(m.catalogModelId, modelId) &&
+      !this.isModelExcluded(settings, m.adapterId, m.catalogModelId) &&
       paused[m.adapterId] !== true &&
       !(m.adapterId === 'chatgpt-api' && chatgptDowngraded),
     )
@@ -2183,6 +2207,20 @@ export class SharingManager {
     await this.stopAndDrain(2000).catch(() => {})
   }
 
+  private displayNameForCatalogModel(catalogModelId: string): string | undefined {
+    const key = canonicalModelKey(catalogModelId)
+    if (!key) return undefined
+    for (const raw of this.cached?.sharableModels ?? []) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const entry = raw as Record<string, unknown>
+      const entryId = str(entry.id)
+      if (!entryId || canonicalModelKey(entryId) !== key) continue
+      const rawName = entry.displayName ?? entry.display_name ?? entry.name
+      if (typeof rawName === 'string' && rawName.trim() !== '') return rawName.trim()
+    }
+    return undefined
+  }
+
   async getStatus(opts?: { refresh?: boolean }): Promise<FatiaoSharingStatusSnapshot> {
     let fatiaoSignedIn = false
     try { const t = await this.deps.getAccessToken(); fatiaoSignedIn = !!t.accessToken } catch { fatiaoSignedIn = false }
@@ -2229,9 +2267,27 @@ export class SharingManager {
       const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
       if (quotaSnap) this.evaluateQuotaBackoff(providerId, quotaSnap)
       const matched = this.mappings
-        .filter((m) => m.adapterId === providerId && !this.isMappingInQuotaCooldown(m, now))
+        .filter((m) =>
+          m.adapterId === providerId &&
+          !this.isModelExcluded(settings, providerId, m.catalogModelId) &&
+          !this.isMappingInQuotaCooldown(m, now),
+        )
         .map((m) => m.catalogModelId)
       const uniq = [...new Set(matched)]
+      const availableById = new Map<string, FatiaoSharingAvailableModelItem>()
+      for (const m of this.mappings) {
+        if (m.adapterId !== providerId || availableById.has(m.catalogModelId)) continue
+        const displayName = this.displayNameForCatalogModel(m.catalogModelId)
+        const item: FatiaoSharingAvailableModelItem = {
+          id: m.catalogModelId,
+          ...(displayName ? { displayName } : {}),
+          enabled: !this.isModelExcluded(settings, providerId, m.catalogModelId),
+          ...(this.isMappingInQuotaCooldown(m, now) ? { coolingDown: true } : {}),
+        }
+        availableById.set(m.catalogModelId, item)
+      }
+      const availableModels = [...availableById.values()].sort((a, b) => a.id.localeCompare(b.id))
+      const excludedModels = [...(settings.excludedModels?.[providerId] ?? [])]
       const limits = this.limitsFromSettings(settings, providerId)
       const bounds = providerLimitBounds(providerId)
       const persistedAutoPause = this.getProviderAutoPauseMap(settings)[providerId]
@@ -2262,6 +2318,8 @@ export class SharingManager {
         paused,
         matchedModelCount: uniq.length,
         matchedModels: uniq,
+        availableModels,
+        excludedModels,
         maxConcurrency: limits.maxConcurrency,
         maxRpm: limits.maxRpm,
         maxConcurrencyLimit: bounds.maxConcurrency,
@@ -2328,6 +2386,78 @@ export class SharingManager {
     const status = await this.getStatus()
     this.emit(status)
     return status
+  }
+
+  /**
+   * Persist one provider's opt-out blacklist (canonical model ids). Blacklist
+   * semantics: only explicitly listed models stop sharing; newly discovered
+   * sharable models stay shared. Excluding EVERY mapped model auto-pauses the
+   * provider (and syncs immediately) just like manually pausing it.
+   */
+  async setProviderExcludedModels(providerId: string, excludedModels: string[]): Promise<FatiaoSharingStatusSnapshot> {
+    if (providerId === 'fatiaoai-oauth' || !isEligibleProviderId(providerId)) {
+      throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
+    }
+    if (this.mappings.length === 0) {
+      await this.rebuildMappings().catch(() => {})
+    }
+    const sanitized: string[] = []
+    const seen = new Set<string>()
+    for (const raw of Array.isArray(excludedModels) ? excludedModels : []) {
+      if (typeof raw !== 'string') continue
+      const trimmed = raw.trim()
+      if (trimmed.length === 0 || trimmed.length > 200) continue
+      if (/[\u0000-\u001f\u007f]/.test(trimmed)) continue
+      const key = canonicalModelKey(trimmed)
+      if (seen.has(key)) continue
+      seen.add(key)
+      sanitized.push(trimmed)
+      if (sanitized.length >= 200) break
+    }
+    const current = this.getSettings()
+    const nextExcludedModels: Record<string, string[]> = { ...(current.excludedModels ?? {}) }
+    if (sanitized.length === 0) delete nextExcludedModels[providerId]
+    else nextExcludedModels[providerId] = sanitized
+    const nextSettings: SharingSettings = { ...current, excludedModels: nextExcludedModels }
+    const providerMappings = this.mappings.filter((m) => m.adapterId === providerId)
+    const autoPaused =
+      providerMappings.length > 0 &&
+      providerMappings.every((m) => this.isModelExcluded(nextSettings, providerId, m.catalogModelId))
+    const pausedProviders: Record<string, boolean> = { ...(current.pausedProviders ?? {}) }
+    if (autoPaused) {
+      pausedProviders[providerId] = true
+      this.clearProviderAutoPause(providerId)
+      this.autoPauseReasons.delete(providerId)
+      this.providerCooldowns.delete(providerId)
+      this.providerPoolCooldowns.delete(providerId)
+      this.setSettings({ excludedModels: nextExcludedModels, pausedProviders })
+      if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
+    } else {
+      this.setSettings({ excludedModels: nextExcludedModels })
+    }
+    if (current.enabled === true || autoPaused) {
+      try {
+        await this.sync({ enabled: current.enabled === true })
+      } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      }
+    }
+    const status = await this.getStatus()
+    this.emit(status)
+    return status
+  }
+
+  /** Re-enabling a provider whose every mapped model was excluded restores all models. */
+  private clearExcludedIfAllMatchedExcluded(providerId: string): boolean {
+    const settings = this.getSettings()
+    const providerMappings = this.mappings.filter((m) => m.adapterId === providerId)
+    if (providerMappings.length === 0) return false
+    if (!providerMappings.every((m) => this.isModelExcluded(settings, providerId, m.catalogModelId))) return false
+    const excludedModels: Record<string, string[]> = { ...(settings.excludedModels ?? {}) }
+    if (!Object.prototype.hasOwnProperty.call(excludedModels, providerId)) return false
+    delete excludedModels[providerId]
+    this.setSettings({ excludedModels })
+    return true
   }
 
   async handleChatgptObservation(obs: ChatgptObservation): Promise<void> {
@@ -2633,6 +2763,11 @@ export class SharingManager {
         this.providerPoolCooldowns.delete(p.providerId)
       }
     }
+    if (allPausedBranch) {
+      for (const p of signedIn) {
+        if (pausedMap[p.providerId] === false) this.clearExcludedIfAllMatchedExcluded(p.providerId)
+      }
+    }
     if (quotaWired) {
       this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause })
     } else if (allPausedBranch) {
@@ -2643,6 +2778,11 @@ export class SharingManager {
     this.draining = false; this.disposed = false; this.suspended = false; this.backendDisabled = false
     await this.fetchServerStatus(true).catch(() => {})
     await this.rebuildMappings().catch(() => {})
+    if (allPausedBranch) {
+      for (const p of signedIn) {
+        if (pausedMap[p.providerId] === false) this.clearExcludedIfAllMatchedExcluded(p.providerId)
+      }
+    }
     try { await this.sync({ enabled: true }) } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
     void this.connect().catch(() => {})
     this.scheduleNextAutoResume()
@@ -2693,10 +2833,12 @@ export class SharingManager {
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
+      this.clearExcludedIfAllMatchedExcluded(providerId)
       this.setSettings({ enabled, pausedProviders, providerAutoPause })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
+      this.clearExcludedIfAllMatchedExcluded(providerId)
       try { await this.sync({ enabled }) } catch {}
       if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
       const s = await this.getStatus()
@@ -2735,10 +2877,12 @@ export class SharingManager {
           if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
         }
       }
+      this.clearExcludedIfAllMatchedExcluded(providerId)
       this.setSettings({ enabled, pausedProviders, providerAutoPause })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
+      this.clearExcludedIfAllMatchedExcluded(providerId)
       try { await this.sync({ enabled }) } catch {}
       if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
       const status = await this.getStatus()
@@ -2786,12 +2930,14 @@ export class SharingManager {
         if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
       }
     }
+    this.clearExcludedIfAllMatchedExcluded(providerId)
     this.setSettings({ enabled, pausedProviders, providerAutoPause })
     if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     // Re-sync immediately (models list reflects routing via paused map on server
     // side too); local routing reads settings live, so new dispatches stop now.
     await this.fetchServerStatus(true).catch(() => {})
     await this.rebuildMappings().catch(() => {})
+    this.clearExcludedIfAllMatchedExcluded(providerId)
     try { await this.sync({ enabled }) } catch {}
     if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
     const s = await this.getStatus()

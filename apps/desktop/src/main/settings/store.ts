@@ -203,6 +203,35 @@ function sanitizeSharingProviderLimits(raw: unknown): SharingProviderLimitsMap {
   return out
 }
 
+/**
+ * Per-provider blacklist of sharable catalog models the user opted OUT of
+ * sharing. Values are sanitized independently so malformed data falls back to
+ * `{}` instead of failing `MainSettingsSchema.parse()`. Empty providers are
+ * dropped so clearing a selection leaves no empty husk in settings.json.
+ */
+export function sanitizeSharingExcludedModels(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string[]> = {}
+  for (const [providerId, rawList] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof providerId !== 'string' || providerId.length < 1 || providerId.length > 128) continue
+    if (!Array.isArray(rawList)) continue
+    const list: string[] = []
+    const seen = new Set<string>()
+    for (const rawItem of rawList) {
+      if (typeof rawItem !== 'string') continue
+      const item = rawItem.trim()
+      if (item.length === 0 || item.length > 200) continue
+      if (/[\u0000-\u001f\u007f]/.test(item)) continue
+      if (seen.has(item)) continue
+      seen.add(item)
+      list.push(item)
+      if (list.length >= 200) break
+    }
+    if (list.length > 0) out[providerId] = list
+  }
+  return out
+}
+
 function sanitizeSharingString(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined
   const s = raw.trim()
@@ -290,6 +319,7 @@ const SharingSettingsInnerSchema = z.object({
   }),
   maxConcurrencyPerProvider: z.unknown().transform((v): number => clampSharingInt(v, 1, 16, 3)),
   providerLimits: z.unknown().transform((v): SharingProviderLimitsMap => sanitizeSharingProviderLimits(v)),
+  excludedModels: z.unknown().optional().transform((v): Record<string, string[]> => sanitizeSharingExcludedModels(v)),
   providerAutoPause: z.unknown().transform((v): Record<string, ProviderAutoPauseRecord> | undefined => sanitizeSharingProviderAutoPause(v)).optional(),
   chatgptDowngrade: z.unknown().transform((v): ChatgptDowngradeStatus | undefined => sanitizeSharingChatgptDowngrade(v)).optional(),
   deviceId: z.unknown().transform((v): string | undefined => {
@@ -304,7 +334,7 @@ export const SharingSettingsSchema = z.preprocess(
   SharingSettingsInnerSchema,
 )
 export type SharingSettings = z.infer<typeof SharingSettingsSchema>
-export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {} }
+export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {}, excludedModels: {} }
 
 // ── Approval policy settings ──
 
@@ -758,12 +788,12 @@ export function setOAuthModelOverrides(
 export function getSharingSettings(): SharingSettings {
   try {
     const raw = getMainSettings().sharing
-    const fallback = (): SharingSettings => ({ ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {} })
+    const fallback = (): SharingSettings => ({ ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {}, excludedModels: {} })
     if (!raw) return fallback()
     const parsed = SharingSettingsSchema.safeParse(raw)
     return parsed.success ? parsed.data : fallback()
   } catch {
-    return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {} }
+    return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {}, excludedModels: {} }
   }
 }
 
@@ -792,7 +822,12 @@ export function setApprovalSettings(patch: Partial<ApprovalSettings>): ApprovalS
 
 export function setSharingSettings(partial: Partial<SharingSettings>): SharingSettings {
   const current = getSharingSettings()
-  const merged = SharingSettingsSchema.parse({ ...current, ...partial, pausedProviders: { ...current.pausedProviders, ...(partial.pausedProviders ?? {}) } })
+  const merged = SharingSettingsSchema.parse({
+    ...current,
+    ...partial,
+    pausedProviders: { ...current.pausedProviders, ...(partial.pausedProviders ?? {}) },
+    ...(partial.excludedModels === undefined ? { excludedModels: current.excludedModels } : { excludedModels: partial.excludedModels }),
+  })
   // Secrets must never land in settings.json (hard invariant).
   const { ...safe } = merged as SharingSettings & Record<string, unknown>
   delete (safe as Record<string, unknown>).secret

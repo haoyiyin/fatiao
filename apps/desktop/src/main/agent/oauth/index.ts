@@ -259,6 +259,10 @@ export async function sharingSetProviderLimits(params: { providerId: string; max
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.setProviderLimits(params.providerId, { maxConcurrency: params.maxConcurrency, maxRpm: params.maxRpm })
 }
+export async function sharingSetProviderExcludedModels(params: { providerId: string; excludedModels: string[] }): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setProviderExcludedModels(params.providerId, params.excludedModels)
+}
 export async function sharingRecheckChatgptDowngrade() {
   if (!_sharingManager) _sharingManager = createSharingManagerForHost()
   return _sharingManager.recheckChatgptDowngrade()

@@ -1581,9 +1581,9 @@ try {
 
   // IPC + preload wiring (source pins)
   const ipcSrc = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
-  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingSendPayoutAddressCode', 'modelAuth:sharingSetPayoutAddress', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
+  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingSendPayoutAddressCode', 'modelAuth:sharingSetPayoutAddress', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingSetProviderExcludedModels', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
   const preloadSrc = readFileSync(new URL('../../../../preload/index.ts', import.meta.url), 'utf8')
-  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingSendPayoutAddressCode', 'modelAuthSharingSetPayoutAddress', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
+  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingSendPayoutAddressCode', 'modelAuthSharingSetPayoutAddress', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingSetProviderExcludedModels', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
   ok(preloadSrc.includes("'modelAuth:sharingGetStatus'"))
 } finally {
   await mgr.stopAndDrain(200).catch(() => {})
@@ -4268,6 +4268,335 @@ function autoMsgsOpen(msgs) {
     ok(!h.creds.has(NODE_CRED_KEY), 'logout deletes node secret')
     await h.mgr.dispose()
   }
+}
+
+
+// ── per-model sharing selection: blacklist semantics, routing, DTO flags, auto-pause/restore ──
+{
+  const SEL_NOW = Date.parse('2026-07-01T00:00:00.000Z')
+  const selJson = (obj, status = 200) => new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+  class SilentSelectionWs {
+    constructor() { this.readyState = 0; this.listeners = new Map() }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    send() {}
+    close() { this.readyState = 3 }
+  }
+  const SEL_CATALOG = [
+    { id: 'model-a', displayName: 'Model A' },
+    { id: 'model-b', display_name: 'Model B' },
+    { id: 'model-c', name: 'Model C' },
+  ]
+
+  function makeSelectionFixture(cfg = {}) {
+    const creds = new Map([
+      ['fatiaoai-sharing-node', { type: 'oauth', access: 'fatiao_node_SELECTION', extra: { nodePublicId: 'fpn_desktop_sel' } }],
+    ])
+    let now = cfg.now ?? SEL_NOW
+    let settings = {
+      enabled: cfg.enabled ?? true,
+      deviceId: 'sel-device',
+      pausedProviders: { ...(cfg.pausedProviders ?? {}) },
+      excludedModels: { ...(cfg.excludedModels ?? {}) },
+      providerAutoPause: { ...(cfg.providerAutoPause ?? {}) },
+      maxConcurrencyPerProvider: 3,
+      providerLimits: {},
+      ...(cfg.chatgptDowngrade ? { chatgptDowngrade: { ...cfg.chatgptDowngrade } } : {}),
+    }
+    const providers = cfg.providers ?? [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+      { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, defaultApi: 'openai-completions' },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' },
+    ]
+    const adapterModels = cfg.adapterModels ?? {
+      'deepseek-oauth': [{ id: 'model-b', api: 'anthropic-messages' }, { id: 'model-a', api: 'anthropic-messages' }],
+      'google-antigravity-acp': [{ id: 'model-a', api: 'openai-completions' }],
+      'chatgpt-api': [{ id: 'model-c', api: 'openai-responses' }],
+    }
+    const catalog = cfg.catalog ?? SEL_CATALOG
+    const syncBodies = []
+    const setSettings = (partial) => {
+      const current = settings
+      const next = { ...current, ...partial }
+      next.pausedProviders = Object.prototype.hasOwnProperty.call(partial, 'pausedProviders')
+        ? { ...(current.pausedProviders ?? {}), ...(partial.pausedProviders ?? {}) }
+        : { ...(current.pausedProviders ?? {}) }
+      next.providerAutoPause = Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')
+        ? { ...(partial.providerAutoPause ?? {}) }
+        : { ...(current.providerAutoPause ?? {}) }
+      next.excludedModels = partial.excludedModels !== undefined
+        ? { ...(partial.excludedModels ?? {}) }
+        : { ...(current.excludedModels ?? {}) }
+      settings = next
+      return settings
+    }
+    const mgr = new SharingManager({
+      dataRoot: tmpdir(),
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin: 'https://fatiaoai.example',
+      WebSocketCtor: SilentSelectionWs,
+      getAccessToken: async () => ({ accessToken: 'sel-access', origin: 'https://fatiaoai.example' }),
+      listProviders: async () => providers,
+      listAdapterModels: async (id) => adapterModels[id] ?? [],
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => selJson({}),
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          return selJson({ sharableModels: catalog, payouts: [], transfers: [], giftCards: [] })
+        }
+        if (u.includes('/v2/provider/desktop/sync')) {
+          const body = JSON.parse(init?.body ?? '{}')
+          syncBodies.push(body)
+          return selJson({
+            nodePublicId: `fpn_desktop_${body.deviceId}`,
+            secret: 'fatiao_node_SELECTION',
+            nodeId: 'sel-node',
+          })
+        }
+        if (u.includes('/api/bsc/payouts')) return selJson({ payouts: [] })
+        if (u.includes('/v2/provider/gift-cards')) return selJson({ giftCards: [] })
+        return selJson({})
+      },
+      getSettings: () => settings,
+      setSettings,
+      nowFn: () => now,
+      backoffMs: [100000, 100000],
+      ...(cfg.getQuotaSnapshot ? { getQuotaSnapshot: cfg.getQuotaSnapshot } : {}),
+    })
+    return {
+      mgr,
+      syncBodies,
+      getSettings: () => settings,
+      setNow: (v) => { now = v },
+      box: { get current() { return settings } },
+    }
+  }
+
+  async function withSelectionFixture(cfg, fn) {
+    const fx = makeSelectionFixture(cfg)
+    try {
+      return await fn(fx)
+    } finally {
+      await fx.mgr.dispose().catch(() => {})
+    }
+  }
+
+  // 1) Blacklist defaults, multi-provider independence, DTO flags, routing, cooling rules, auto-pause/restore.
+  await withSelectionFixture({}, async ({ mgr, syncBodies, getSettings }) => {
+    await mgr.fetchServerStatus(true)
+    const initial = await mgr.getStatus()
+    const deep0 = initial.providers.find((p) => p.providerId === 'deepseek-oauth')
+    deep(deep0.availableModels.map((m) => m.id), ['model-a', 'model-b'], 'availableModels sorted deterministically')
+    eq(deep0.availableModels.find((m) => m.id === 'model-a')?.displayName, 'Model A')
+    eq(deep0.availableModels.find((m) => m.id === 'model-b')?.displayName, 'Model B')
+    eq(initial.providers.find((p) => p.providerId === 'chatgpt-api')?.availableModels?.[0]?.displayName, 'Model C')
+    deep(deep0.excludedModels, [], 'excludedModels defaults to empty list')
+    ok(deep0.matchedModels.includes('model-a') && deep0.matchedModels.includes('model-b'), 'blacklist semantics share all models by default')
+
+    let picked = mgr.pickMapping('openai', 'model-a', getSettings(), SEL_NOW)
+    eq(picked.mapping?.adapterId, 'deepseek-oauth', 'direct provider preferred before exclusion')
+
+    const syncBefore = syncBodies.length
+    const stEx = await mgr.setProviderExcludedModels('deepseek-oauth', [' model-a ', 'MODEL-A', '', 'bad\u0001id', 'y'.repeat(201)])
+    ok(syncBodies.length > syncBefore, 'exclusion mutation syncs immediately when enabled')
+    deep(getSettings().excludedModels['deepseek-oauth'], ['model-a'], 'excludedModels trimmed, sanitized, deduped canonically')
+    const deepEx = stEx.providers.find((p) => p.providerId === 'deepseek-oauth')
+    deep(deepEx.matchedModels, ['model-b'], 'excluded model hidden; newly discovered sibling remains shared')
+    deep(deepEx.availableModels.map((m) => m.id), ['model-a', 'model-b'], 'availableModels sorted after exclusion')
+    eq(deepEx.availableModels.find((m) => m.id === 'model-a')?.enabled, false, 'availableModels enabled=false for excluded model')
+    eq(deepEx.availableModels.find((m) => m.id === 'model-b')?.enabled, true, 'availableModels enabled=true for shared model')
+    deep(deepEx.excludedModels, ['model-a'])
+    deep(stEx.providers.find((p) => p.providerId === 'google-antigravity-acp').matchedModels, ['model-a'], 'other provider unaffected by provider-scoped exclusion')
+    ok(syncBodies.at(-1).models.some((m) => m.modelId === 'model-b'), 'newly discovered sharable model kept in sync')
+
+    const directSync = mgr.buildSyncModels({
+      ...getSettings(),
+      pausedProviders: { ...(getSettings().pausedProviders ?? {}), 'google-antigravity-acp': true },
+    })
+    ok(!directSync.some((m) => m.modelId === 'model-a'), 'buildSyncModels skips excluded mapping')
+    ok(directSync.some((m) => m.modelId === 'model-b'), 'buildSyncModels retains non-excluded mapping')
+    const vendorsBefore = mgr.vendorsPayload()
+    ok(vendorsBefore[0].modelFamilies.includes('model-a'), 'vendorsPayload keeps model still shared by another provider')
+
+    picked = mgr.pickMapping('openai', 'model-a', getSettings(), SEL_NOW)
+    eq(picked.mapping?.adapterId, 'google-antigravity-acp', 'pickMapping falls back to provider B sharing same model')
+
+    await mgr.setProviderExcludedModels('google-antigravity-acp', ['model-a'])
+    const vendors = mgr.vendorsPayload()
+    ok(!vendors[0].modelFamilies.includes('model-a'), 'vendorsPayload omits models excluded everywhere')
+    picked = mgr.pickMapping('openai', 'model-a', getSettings(), SEL_NOW)
+    eq(picked.busy, false, 'pickMapping returns busy:false when no provider serves the model')
+    eq(picked.mapping, undefined)
+
+    // Excluded-only cooling must not mark provider cooling; shared-model cooling must.
+    mgr.providerPoolCooldowns.set('deepseek-oauth', [{ until: SEL_NOW + 60_000, reason: 'quota_threshold', models: ['model-a'] }])
+    eq(mgr.isProviderFullyCoolingDown('deepseek-oauth', SEL_NOW, getSettings()), false, 'excluded cooling model does not cool provider')
+    mgr.providerPoolCooldowns.set('deepseek-oauth', [{ until: SEL_NOW + 60_000, reason: 'quota_threshold', models: ['model-b'] }])
+    eq(mgr.isProviderFullyCoolingDown('deepseek-oauth', SEL_NOW, getSettings()), true, 'shared model cooling cools provider even when excluded model is not cooling')
+    const stCool = await mgr.getStatus()
+    const deepCool = stCool.providers.find((p) => p.providerId === 'deepseek-oauth')
+    eq(deepCool.state, 'cooling_down')
+    deep(deepCool.matchedModels, [], 'matchedModels excludes cooling-down shared model')
+    deep(deepCool.availableModels.map((m) => m.id), ['model-a', 'model-b'], 'availableModels still populated while cooling down')
+    eq(deepCool.availableModels.find((m) => m.id === 'model-a')?.coolingDown, undefined, 'non-cooling excluded model omits coolingDown')
+    eq(deepCool.availableModels.find((m) => m.id === 'model-b')?.coolingDown, true, 'cooling shared model sets coolingDown')
+    mgr.providerPoolCooldowns.delete('deepseek-oauth')
+
+    // Auto-pause when excluding the provider's last remaining mapped model.
+    getSettings().providerAutoPause['chatgpt-api'] = {
+      reason: 'quota_exhausted',
+      pausedAt: new Date(SEL_NOW).toISOString(),
+      autoResumeEligible: true,
+    }
+    mgr.providerCooldowns.set('chatgpt-api', { until: SEL_NOW + 60_000, reason: 'rate_limited' })
+    mgr.providerPoolCooldowns.set('chatgpt-api', [{ until: SEL_NOW + 60_000, reason: 'quota_threshold' }])
+    mgr.autoPauseReasons.set('chatgpt-api', 'quota_exhausted')
+    const syncBeforePause = syncBodies.length
+    const stPaused = await mgr.setProviderExcludedModels('chatgpt-api', ['model-c'])
+    eq(getSettings().pausedProviders['chatgpt-api'], true, 'excluding all mapped models auto-pauses provider')
+    eq(getSettings().providerAutoPause?.['chatgpt-api'], undefined, 'auto-pause clears persisted auto-pause state')
+    ok(!mgr.providerCooldowns.has('chatgpt-api') && !mgr.providerPoolCooldowns.has('chatgpt-api') && !mgr.autoPauseReasons.has('chatgpt-api'), 'auto-pause clears runtime cooldown/breaker state')
+    ok(syncBodies.length > syncBeforePause, 'auto-pause mutation syncs immediately')
+    ok(!syncBodies.at(-1).models.some((m) => m.modelId === 'model-c'), 'auto-paused provider models omitted from sync')
+    const chatPaused = stPaused.providers.find((p) => p.providerId === 'chatgpt-api')
+    eq(chatPaused.paused, true)
+    eq(chatPaused.state, 'paused')
+    deep(chatPaused.availableModels.map((m) => m.id), ['model-c'], 'availableModels populated while paused')
+    eq(chatPaused.availableModels[0].enabled, false)
+    deep(chatPaused.excludedModels, ['model-c'])
+    deep(chatPaused.matchedModels, [])
+
+    // Auto-restore on normal re-enable; partial exclusions stay intact.
+    const stRestored = await mgr.setProviderPaused('chatgpt-api', false)
+    eq(getSettings().pausedProviders['chatgpt-api'], false)
+    eq(getSettings().excludedModels?.['chatgpt-api'], undefined, 'normal re-enable clears all-excluded provider selection')
+    ok(syncBodies.at(-1).models.some((m) => m.modelId === 'model-c'), 'restored provider model synced')
+    deep(stRestored.providers.find((p) => p.providerId === 'chatgpt-api').matchedModels, ['model-c'])
+
+    await mgr.setProviderPaused('deepseek-oauth', true)
+    const stPartial = await mgr.setProviderPaused('deepseek-oauth', false)
+    deep(getSettings().excludedModels?.['deepseek-oauth'], ['model-a'], 'partial exclusions are NOT cleared on re-enable')
+    deep(stPartial.providers.find((p) => p.providerId === 'deepseek-oauth').matchedModels, ['model-b'])
+    eq(stPartial.providers.find((p) => p.providerId === 'deepseek-oauth').availableModels.find((m) => m.id === 'model-a')?.enabled, false)
+
+    let rejected = 0
+    try { await mgr.setProviderExcludedModels('fatiaoai-oauth', ['model-a']) } catch { rejected += 1 }
+    try { await mgr.setProviderExcludedModels('nope-provider', ['model-a']) } catch { rejected += 1 }
+    eq(rejected, 2, 'fatiaoai-oauth and unknown provider ids rejected')
+  })
+
+  // 2) Auto-restore via chatgptDowngraded unpause path (prebuilt mappings clear before setSettings).
+  await withSelectionFixture({
+    enabled: true,
+    pausedProviders: { 'chatgpt-api': true },
+    excludedModels: { 'chatgpt-api': ['model-c'] },
+    chatgptDowngrade: { downgraded: true, source: 'passive', detectedAt: new Date(SEL_NOW).toISOString() },
+    providers: [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' }],
+    adapterModels: { 'chatgpt-api': [{ id: 'model-c', api: 'openai-responses' }] },
+    catalog: [{ id: 'model-c', displayName: 'Model C' }],
+  }, async ({ mgr, getSettings }) => {
+    await mgr.fetchServerStatus(true)
+    const st = await mgr.setProviderPaused('chatgpt-api', false)
+    eq(getSettings().pausedProviders['chatgpt-api'], false)
+    eq(getSettings().excludedModels?.['chatgpt-api'], undefined, 'downgraded re-enable clears all-excluded selection')
+    const row = st.providers.find((p) => p.providerId === 'chatgpt-api')
+    eq(row?.state, 'downgraded')
+    deep(row?.availableModels.map((m) => m.id), ['model-c'], 'availableModels populated while downgraded')
+    eq(row?.availableModels?.[0]?.enabled, true)
+  })
+
+  // 3) Auto-restore via quota_exhausted standby path on cold-start mappings (clears after rebuildMappings).
+  await withSelectionFixture({
+    enabled: true,
+    pausedProviders: { 'kimi-oauth': true },
+    excludedModels: { 'kimi-oauth': ['model-c'] },
+    providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, defaultApi: 'openai-completions' }],
+    adapterModels: { 'kimi-oauth': [{ id: 'model-c', api: 'openai-completions' }] },
+    catalog: [{ id: 'model-c', displayName: 'Model C' }],
+    getQuotaSnapshot: (providerId) => providerId !== 'kimi-oauth' ? undefined : {
+      providerId,
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'w', name: 'Weekly', used: 99, limit: 100, resetsAt: new Date(SEL_NOW + 60 * 60 * 1000).toISOString() }],
+    },
+  }, async ({ mgr, getSettings, syncBodies }) => {
+    const st = await mgr.setProviderPaused('kimi-oauth', false)
+    eq(getSettings().pausedProviders['kimi-oauth'], false)
+    eq(getSettings().excludedModels?.['kimi-oauth'], undefined, 'quota standby re-enable clears all-excluded selection after cold rebuild')
+    eq(getSettings().providerAutoPause?.['kimi-oauth']?.reason, 'quota_exhausted')
+    const row = st.providers.find((p) => p.providerId === 'kimi-oauth')
+    eq(row?.state, 'cooling_down')
+    eq(row?.availableModels?.[0]?.id, 'model-c')
+    eq(row?.availableModels?.[0]?.enabled, true)
+    ok(Array.isArray(syncBodies) && syncBodies.length > 0)
+  })
+
+  // 4) Auto-restore via setEnabled(true) allPausedBranch when quota is NOT wired.
+  await withSelectionFixture({
+    enabled: false,
+    pausedProviders: { 'deepseek-oauth': true, 'chatgpt-api': true },
+    excludedModels: { 'deepseek-oauth': ['model-a'], 'chatgpt-api': ['model-c'] },
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' },
+    ],
+    adapterModels: {
+      'deepseek-oauth': [{ id: 'model-a', api: 'anthropic-messages' }, { id: 'model-b', api: 'anthropic-messages' }],
+      'chatgpt-api': [{ id: 'model-c', api: 'openai-responses' }],
+    },
+  }, async ({ mgr, getSettings, syncBodies }) => {
+    await mgr.fetchServerStatus(true)
+    const st = await mgr.setEnabled(true)
+    eq(st.enabled, true)
+    eq(getSettings().pausedProviders['deepseek-oauth'], false)
+    eq(getSettings().pausedProviders['chatgpt-api'], false)
+    eq(getSettings().excludedModels?.['chatgpt-api'], undefined, 'setEnabled all-paused restores fully excluded provider')
+    deep(getSettings().excludedModels?.['deepseek-oauth'], ['model-a'], 'setEnabled all-paused preserves partial exclusions')
+    const synced = syncBodies.at(-1)
+    ok(synced.models.some((m) => m.modelId === 'model-c'), 'restored fully-excluded provider synced')
+    ok(synced.models.some((m) => m.modelId === 'model-b'), 'partial provider remaining model synced')
+    ok(!synced.models.some((m) => m.modelId === 'model-a'), 'partial provider excluded model not synced')
+  })
+
+  // 5) Auto-restore via setEnabled(true) allPausedBranch when quota IS wired.
+  await withSelectionFixture({
+    enabled: false,
+    pausedProviders: { 'kimi-oauth': true, 'deepseek-oauth': true },
+    excludedModels: { 'kimi-oauth': ['model-c'], 'deepseek-oauth': ['model-a'] },
+    providers: [
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, defaultApi: 'openai-completions' },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+    ],
+    adapterModels: {
+      'kimi-oauth': [{ id: 'model-c', api: 'openai-completions' }],
+      'deepseek-oauth': [{ id: 'model-a', api: 'anthropic-messages' }, { id: 'model-b', api: 'anthropic-messages' }],
+    },
+    getQuotaSnapshot: (providerId) => ({
+      providerId,
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'w', name: 'Window', used: 10, limit: 100 }],
+    }),
+  }, async ({ mgr, getSettings, syncBodies }) => {
+    await mgr.fetchServerStatus(true)
+    const st = await mgr.setEnabled(true)
+    eq(st.enabled, true)
+    eq(getSettings().pausedProviders['kimi-oauth'], false)
+    eq(getSettings().pausedProviders['deepseek-oauth'], false)
+    eq(getSettings().excludedModels?.['kimi-oauth'], undefined, 'quota-wired setEnabled all-paused restores fully excluded provider')
+    deep(getSettings().excludedModels?.['deepseek-oauth'], ['model-a'], 'quota-wired setEnabled preserves partial exclusions')
+    const synced = syncBodies.at(-1)
+    ok(synced.models.some((m) => m.modelId === 'model-c'), 'quota-wired restored fully-excluded provider synced')
+    ok(synced.models.some((m) => m.modelId === 'model-b'), 'quota-wired partial provider remaining model synced')
+    ok(!synced.models.some((m) => m.modelId === 'model-a'), 'quota-wired partial provider excluded model not synced')
+  })
 }
 
 console.log(`sharing.selfcheck: ${n} assertions passed`)

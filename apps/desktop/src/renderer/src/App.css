@@ -8317,6 +8317,141 @@ html[data-platform="darwin"] .ft-bot-rail {
   justify-content: flex-end;
   gap: 8px;
 }
+.ft-sharing-models-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-sharing-models-trigger:hover,
+.ft-sharing-models-trigger:focus-visible {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  outline: none;
+}
+.ft-sharing-models-trigger:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-sharing-models-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 280px;
+  padding: 4px;
+  color: var(--ft-text);
+}
+.ft-sharing-models-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ft-sharing-models-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+.ft-sharing-models-select-all {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.ft-sharing-models-select-all:focus-visible,
+.ft-sharing-models-checkbox:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-sharing-models-note {
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ft-sharing-models-empty {
+  padding: 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ft-sharing-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+.ft-sharing-models-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--ft-radius-sm);
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ft-text);
+}
+.ft-sharing-models-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-sharing-models-checkbox {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--ft-accent);
+  cursor: pointer;
+}
+.ft-sharing-models-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ft-sharing-models-name {
+  color: var(--ft-text);
+  overflow-wrap: anywhere;
+}
+.ft-sharing-models-id {
+  color: var(--ft-text-secondary);
+  font-family: var(--ft-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.ft-sharing-models-cooldown {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-warn-bg);
+  color: var(--ft-warn);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.ft-sharing-models-error {
+  color: var(--ft-danger);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .ft-chatgpt-downgrade-notice {
   flex: 1 0 100%;
   padding: 8px 10px;

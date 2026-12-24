@@ -571,6 +571,13 @@ interface ChatgptDowngradeStatus {
   probeCooldownUntil?: string
 }
 
+interface FatiaoSharingAvailableModelItem {
+  id: string
+  displayName?: string
+  enabled: boolean
+  coolingDown?: boolean
+}
+
 interface FatiaoSharingProviderItem {
   providerId: string
   displayName: string
@@ -581,6 +588,8 @@ interface FatiaoSharingProviderItem {
   matchedModels: string[]
   maxConcurrency: number
   maxRpm: number
+  availableModels?: FatiaoSharingAvailableModelItem[]
+  excludedModels?: string[]
   autoPauseReason?: string
   autoResumeAt?: string
   downgrade?: ChatgptDowngradeStatus
@@ -881,6 +890,7 @@ interface Window {
     modelAuthSharingDeleteGiftCard?: (params: { id: string }) => Promise<unknown>
     modelAuthFatiaoAiRedeemGiftCard?: (params: { code: string }) => Promise<unknown>
     modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }) => Promise<unknown>
+    modelAuthSharingSetProviderExcludedModels?: (params: { providerId: string; excludedModels: string[] }) => Promise<unknown>
     modelAuthSharingRecheckChatgptDowngrade: () => Promise<unknown>
     modelAuthListModels: (
       providerId?: string,
