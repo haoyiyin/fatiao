@@ -302,6 +302,9 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     assert(preloadContent.includes('modelAuthOAuthLogin'), 'preload should export modelAuthOAuthLogin');
     assert(preloadContent.includes("'modelAuth:oauthLogin'"), 'preload should handle modelAuth:oauthLogin');
     assert(preloadContent.includes('...(options ?? {})'), 'preload should spread options');
+    assert(preloadContent.includes('modelAuthFatiaoAiSendBindEmailCode'), 'preload should export modelAuthFatiaoAiSendBindEmailCode');
+    assert(preloadContent.includes("'modelAuth:fatiaoaiSendBindEmailCode'"), 'preload should handle modelAuth:fatiaoaiSendBindEmailCode');
+    assert(preloadContent.includes('code?: string'), 'preload OAuth login options should accept code');
 
     pass();
   }

@@ -120,6 +120,10 @@ globalThis.window = {
       calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
       return { ok: true }
     },
+    modelAuthFatiaoAiSendBindEmailCode: async (email) => {
+      calls.push({ method: 'modelAuthFatiaoAiSendBindEmailCode', email })
+      return { ok: true, value: { sent: true, cooldownSeconds: 60 } }
+    },
     modelAuthOAuthLogout: async (id) => {
       calls.push({ method: 'logout', id })
       return { ok: true }
@@ -1190,15 +1194,19 @@ check('a non-Steam account reports bonusStatus=ineligible', ineligibleView?.bonu
 console.log('[F2] validateFatiaoCredentialForm')
 check('email_login accepts a valid email + any non-empty password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'user@example.com', password: 'x' }) === null)
 check('email_login requires a password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'user@example.com', password: '' }) === 'passwordRequired')
-check('an invalid email is rejected in both modes', validateFatiaoCredentialForm({ mode: 'email_login', email: 'nope', password: 'x' }) === 'emailInvalid' && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'nope', confirmEmail: 'nope', password: '12345678', confirmPassword: '12345678' }) === 'emailInvalid')
-check('steam_bind double-entry email must match (case-insensitively trimmed)', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'User@Example.com', confirmEmail: ' user@example.com ', password: '12345678', confirmPassword: '12345678' }) === null && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'c@d.co', password: '12345678', confirmPassword: '12345678' }) === 'emailMismatch')
-check('steam_bind requires >= 8 password characters', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: 'short', confirmPassword: 'short' }) === 'passwordTooShort')
-check('steam_bind double-entry password must match', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '87654321' }) === 'passwordMismatch')
+check('email_login ignores the code field completely', validateFatiaoCredentialForm({ mode: 'email_login', email: 'a@b.co', password: 'x', code: '' }) === null && validateFatiaoCredentialForm({ mode: 'email_login', email: 'a@b.co', password: 'x', code: '12' }) === null)
+check('an invalid email is rejected in both modes', validateFatiaoCredentialForm({ mode: 'email_login', email: 'nope', password: 'x' }) === 'emailInvalid' && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'nope', confirmEmail: 'nope', password: '12345678', confirmPassword: '12345678', code: '123456' }) === 'emailInvalid')
+check('steam_bind double-entry email must match (case-insensitively trimmed)', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'User@Example.com', confirmEmail: ' user@example.com ', password: '12345678', confirmPassword: '12345678', code: '123456' }) === null && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'c@d.co', password: '12345678', confirmPassword: '12345678', code: '123456' }) === 'emailMismatch')
+check('steam_bind requires an email verification code', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '12345678' }) === 'codeRequired' && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '12345678', code: '  ' }) === 'codeRequired' && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '12345678', code: '12' }) === 'codeRequired')
+check('steam_bind requires >= 8 password characters', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: 'short', confirmPassword: 'short', code: '123456' }) === 'passwordTooShort')
+check('steam_bind double-entry password must match', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '87654321', code: '123456' }) === 'passwordMismatch')
 check('email_login does not require a confirm password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'a@b.co', password: 'x', confirmPassword: 'y' }) === null)
 
 console.log('[F3] parseFatiaoAuthErrorCode')
 check('finds E_EMAIL_TAKEN inside a wrapped message', parseFatiaoAuthErrorCode('bind failed: E_EMAIL_TAKEN (409)') === 'E_EMAIL_TAKEN')
 check('finds E_STEAM_OWNERSHIP_REQUIRED', parseFatiaoAuthErrorCode('E_STEAM_OWNERSHIP_REQUIRED') === 'E_STEAM_OWNERSHIP_REQUIRED')
+check('finds E_INVALID_CODE', parseFatiaoAuthErrorCode('bind failed: E_INVALID_CODE (400)') === 'E_INVALID_CODE')
+check('finds E_CODE_EXPIRED', parseFatiaoAuthErrorCode('E_CODE_EXPIRED') === 'E_CODE_EXPIRED')
 check('returns null for an unknown message', parseFatiaoAuthErrorCode('boom') === null && parseFatiaoAuthErrorCode(undefined) === null)
 
 console.log('[F4] FatiaoAI row renders the wallet block and NO quota ring')
@@ -1611,6 +1619,7 @@ check('the signed-out card has no docs link (only the one pricing door)', byProp
 check('email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
 check('no Steam entitlement probe → email_login mode is preselected', (byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0]?.props.className ?? '').includes('active'), JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').map(n => n.props.className)))
 check('email_login mode hides both confirm fields', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)
+check('email_login mode hides the verification code field and send-code button', byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0)
 check('the submit button is the FatiaoAI one', byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length}`)
 check('submit label is localized (Sign in)', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.loginSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
 check('no region select for FatiaoAI', byProp(tree, 'data-ft-oauth-region-select', '1').length === 0)
@@ -1619,6 +1628,7 @@ check('no region select for FatiaoAI', byProp(tree, 'data-ft-oauth-region-select
 byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind')[0].props.onClick()
 tree = render()
 check('bind mode reveals confirm email + confirm password', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
+check('bind mode reveals the verification code field and send-code button', byProp(tree, 'data-ft-oauth-email-code', '1').length === 1 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 1)
 check('bind submit label is localized', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
 
 // double-entry mismatch must block the call and show localized copy
@@ -1639,6 +1649,17 @@ check('validation failure never calls modelAuthOAuthLogin', !calls.some(c => c.m
 
 // short password in bind mode
 byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
+tree = render()
+calls.length = 0
+byProp(tree, 'data-ft-oauth-send-code', '1')[0].props.onClick()
+await new Promise(r => setTimeout(r, 5))
+tree = render()
+check('clicking send-code calls modelAuthFatiaoAiSendBindEmailCode with the trimmed email', calls.some(c => c.method === 'modelAuthFatiaoAiSendBindEmailCode' && c.email === 'user@example.com'), JSON.stringify(calls))
+const codeNotice = byProp(tree, 'data-ft-oauth-code-notice', '1')
+check('send-code success shows [data-ft-oauth-code-notice="1"] with localized copy', codeNotice.length === 1 && texts(walk(codeNotice[0])).join('') === t('en', 'oauth.fatiao.codeSent'), JSON.stringify(codeNotice.length === 1 ? texts(walk(codeNotice[0])).join('') : null))
+const sendCodeAfter = byProp(tree, 'data-ft-oauth-send-code', '1')[0]
+check('send-code enters a 60s countdown with disabled resend label', !!sendCodeAfter && sendCodeAfter.props?.disabled === true && texts(walk(sendCodeAfter)).join('') === t('en', 'oauth.fatiao.resendCodeIn', { seconds: '60' }), JSON.stringify(sendCodeAfter ? { disabled: sendCodeAfter.props?.disabled, label: texts(walk(sendCodeAfter)).join('') } : null))
+byProp(tree, 'data-ft-oauth-email-code', '1')[0].props.onChange({ target: { value: '123456' } })
 tree = render()
 byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'short' } })
 tree = render()
@@ -1664,8 +1685,8 @@ await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 check(
-  'email_login submit calls modelAuthOAuthLogin with method+email+password',
-  calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'email_login' && c.options?.email === 'user@example.com' && c.options?.password === 'secret123'),
+  'email_login submit calls modelAuthOAuthLogin with method+email+password and no code',
+  calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'email_login' && c.options?.email === 'user@example.com' && c.options?.password === 'secret123' && !('code' in (c.options ?? {}))),
   JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin').slice(-2)),
 )
 // NB: the fake runtime runs each effect once and never re-syncs `selectedProviderIdRef`,
@@ -2084,14 +2105,16 @@ bannerClaim?.props.onClaim(); tree = render()
 check('banner claim opens [data-ft-fatiao-login-form="1"] while fatiaoActiveConnected', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-login-form', '1').length}`)
 check('connected bind form hides mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
 check('connected bind form shows confirm fields (steam_bind)', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
+check('connected bind form shows the verification code field and send-code button', byProp(tree, 'data-ft-oauth-email-code', '1').length === 1 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 1)
 check('connected bind submit label is bindEmailSubmit', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
 calls.length = 0
 byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
 byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
 byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
 byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
+byProp(tree, 'data-ft-oauth-email-code', '1')[0].props.onChange({ target: { value: '654321' } }); tree = render()
 await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
-check('connected bind submit calls steam_bind with email+password', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_bind' && c.options?.email === 'user@example.com'), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+check('connected bind submit calls steam_bind with email+password+code', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_bind' && c.options?.email === 'user@example.com' && c.options?.code === '654321'), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
 // 2. Connected + ineligible still shows the gift-card button (shown whenever connected), never bind-email
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true })] } }
 Runtime.reset(); tree = await mount()

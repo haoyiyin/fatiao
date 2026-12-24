@@ -4,7 +4,8 @@
  * FatiaoAI accounts are email + password accounts that may be linked to Steam.
  * Three sign-in methods share the same console session contract:
  *   - `steam_ticket`:  POST /api/auth/steam/ticket         (Steam ticket, auto-connect)
- *   - `steam_bind`:    POST /api/auth/steam/bind-email     (Steam ticket + email + password)
+ *   - `steam_bind`:    POST /api/auth/steam/bind-email     (Steam ticket + email + password + email code)
+ *   - bind email code: POST /api/auth/steam/bind-email/code (Steam ticket + email)
  *   - `email_login`:   POST /api/auth/desktop/email/login  (email + password; desktop OAuth session)
  *
  * Inference uses the OAuth `access` token directly: the local OAuth gateway
@@ -159,6 +160,87 @@ export interface CreateFatiaoAiAdapterOptions {
   getSteamAuthTicket?: (opts?: { force?: boolean }) => Promise<FatiaoSteamTicketResult>
   /** Injectable Steam persona-name reader for the steam_ticket account label. */
   getSteamPersonaName?: () => Promise<string | undefined>
+}
+
+export type FatiaoAiAdapterOptions = CreateFatiaoAiAdapterOptions
+
+export async function sendFatiaoAiSteamBindEmailCode(
+  email: string,
+  opts?: FatiaoAiAdapterOptions & { signal?: AbortSignal },
+): Promise<{ sent: true; cooldownSeconds: number }> {
+  const trimmedEmail = typeof email === 'string' ? email.trim() : ''
+  if (trimmedEmail.length === 0 || !trimmedEmail.includes('@')) {
+    throw new Error('E_INVALID_BODY: Valid email is required')
+  }
+  const origin = resolveFatiaoAiOrigin(opts?.origin, opts?.env)
+  const doFetch: typeof globalThis.fetch =
+    opts?.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+  const store = opts?.credentialStore ?? getOAuthCredentialStore()
+  const secrets: (string | undefined)[] = []
+
+  let existingAccess: string | undefined
+  if (store) {
+    try {
+      const existing = await store.read('fatiaoai-oauth')
+      if (existing && existing.type === 'oauth') {
+        existingAccess = asString((existing as unknown as OAuthStoredCredential).access)
+      }
+    } catch {
+      existingAccess = undefined
+    }
+  }
+  if (existingAccess) secrets.push(existingAccess)
+
+  let ticketResult: FatiaoSteamTicketResult
+  try {
+    if (opts?.getSteamAuthTicket) {
+      ticketResult = await opts.getSteamAuthTicket()
+    } else {
+      const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
+      ticketResult = await getSteamAuthTicketAsync()
+    }
+  } catch (err) {
+    const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+  }
+  if (
+    !ticketResult?.ok ||
+    typeof ticketResult.ticketHex !== 'string' ||
+    ticketResult.ticketHex.length === 0
+  ) {
+    const reason = ticketResult?.reason ?? 'no-steam'
+    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+  }
+  secrets.push(ticketResult.ticketHex)
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  }
+  if (existingAccess) headers.Authorization = `Bearer ${existingAccess}`
+  const res = await fetchWithDeadline(
+    doFetch,
+    `${origin}/api/auth/steam/bind-email/code`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email: trimmedEmail, ticket: ticketResult.ticketHex }),
+      redirect: 'error',
+    },
+    API_TIMEOUT_MS,
+    opts?.signal,
+  )
+  if (!res.ok) {
+    const mapped = await readApiError(res, secrets)
+    throw new Error(`${mapped.code}: ${mapped.message}`)
+  }
+  const payload = asRecord(await res.json().catch(() => undefined))
+  const rawCooldown = payload.cooldownSeconds
+  const cooldownSeconds =
+    typeof rawCooldown === 'number' && Number.isFinite(rawCooldown) && rawCooldown > 0
+      ? rawCooldown
+      : 60
+  return { sent: true, cooldownSeconds }
 }
 
 export const FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME = 'fatiaoai-autoconnect-optout.json'
@@ -972,9 +1054,17 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
         }
       }
+      let code = ''
+      if (method === 'steam_bind') {
+        code = typeof ctx.code === 'string' ? ctx.code.trim() : ''
+        if (code.length < 4) {
+          throw new Error('E_INVALID_CODE: Verification code is required')
+        }
+      }
 
       const store = resolveStore()
       const secrets: (string | undefined)[] = [password || undefined]
+      if (code) secrets.push(code)
 
       // For steam_bind while already signed in (e.g. via steam_ticket), read the
       // existing credential BEFORE posting so we can attach its access token and
@@ -1058,7 +1148,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         secrets.push(ticketResult.ticketHex)
         const res = await postJson(
           '/api/auth/steam/bind-email',
-          { email, password, ticket: ticketResult.ticketHex },
+          { email, password, code, ticket: ticketResult.ticketHex },
           existingAccess,
           ctx.signal,
           API_TIMEOUT_MS,
