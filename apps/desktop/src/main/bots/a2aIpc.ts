@@ -1,6 +1,6 @@
 // bots/a2aIpc.ts — the bot-to-bot A2A bus on the wire (#253).
 //
-//   a2a:traces ({ limit?, botId? })                    → Result<A2aTrace[]>
+//   a2a:traces ({ limit?, botId?, parentSessionId? })  → Result<A2aTrace[]>
 //   a2a:invoke ({ callerBotId, targetBotId, … })        → Result<…>
 //
 // Split out of the retired group-chat IPC when group chat was removed (#276): the
@@ -37,7 +37,11 @@ function failure(message: string, fatiaoCode?: string): Err {
 const BotIdSchema = z.string().min(1).max(64)
 
 const TracesParamsSchema = z
-  .object({ limit: z.number().int().min(1).max(2_000).optional(), botId: BotIdSchema.optional() })
+  .object({
+    limit: z.number().int().min(1).max(2_000).optional(),
+    botId: BotIdSchema.optional(),
+    parentSessionId: z.string().min(1).max(128).optional(),
+  })
   .strict()
   .optional()
 

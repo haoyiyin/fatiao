@@ -18,6 +18,8 @@ import {
   REATTACH_BOTTOM_PX
 } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
+import A2aTraceRow from '../bots/A2aTraceRow'
+import { isA2aToolName, matchA2aTurnTraces } from '../bots/a2aTurnTraces'
 import ArtifactChatCard from './ArtifactChatCard'
 import { buildTurnProcessLayout, derivePreFirstTokenHint, shouldShowPreFirstTokenPending } from './turnProcessRailModel'
 import { TurnProcessRail } from './TurnProcessRail'
@@ -85,6 +87,7 @@ export default function MessageList({
   onEditSave,
   running,
   fatiaoActive,
+  bots,
   onOpenFatiaoTopup,
 }: {
   onSend?: (text: string) => void
@@ -101,12 +104,22 @@ export default function MessageList({
   running?: boolean
   /** True only when the active session actually runs on a FatiaoAI provider. */
   fatiaoActive?: boolean
+  /** Bot registry for resolving A2A display names / avatars in trace rows. */
+  bots?: readonly BotRecord[]
   /** Opens the in-place Steam top-up modal from the balance-error row. */
   onOpenFatiaoTopup?: () => void
 }): JSX.Element {
   const { store, dispatch, hasOlderMessages, loadingOlderMessages, loadOlderMessages } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  const resolveBotName = useCallback(
+    (botId: string): string | undefined => {
+      const clean = botId.startsWith('@') ? botId.slice(1) : botId
+      const bot = bots?.find((b) => b.id === botId) ?? bots?.find((b) => b.id === clean)
+      return bot?.name
+    },
+    [bots],
+  )
   // #203：一次 render 只读一次钟 —— 同一屏里所有分隔条对「今天 / 昨天」的判断一致。
   const now = Date.now()
   const active =
@@ -402,6 +415,56 @@ export default function MessageList({
   }
   const paintMessages = displayMessages.filter((m) => !nestedToolIds.has(m.id))
   const lastAssistantDisplayIdx = paintMessages.findLastIndex((m) => m.role === 'assistant')
+
+  // In-chat A2A collaboration traces: load persisted traces for the active
+  // session and refresh on run start/end plus when an a2a.send tool row appears
+  // or settles. Missing IPC (tests/preload mocks) is a graceful no-op.
+  const [a2aTraces, setA2aTraces] = useState<A2aTrace[]>([])
+  const a2aToolSig = transcript
+    .filter((m) => m.role === 'tool-call' && isA2aToolName(m.toolName))
+    .map((m) => `${m.id}:${m.toolRunning === true ? 'r' : m.toolOk === false ? 'f' : 'd'}`)
+    .join(',')
+  const activeSessionId = active?.id ?? null
+  useEffect(() => {
+    if (isPreview || !activeSessionId) {
+      setA2aTraces([])
+      return
+    }
+    const load = (window as unknown as {
+      api?: { a2a?: { traces?: (opts?: { limit?: number; parentSessionId?: string }) => Promise<unknown> } }
+    }).api?.a2a?.traces
+    if (typeof load !== 'function') {
+      setA2aTraces([])
+      return
+    }
+    let cancelled = false
+    void Promise.resolve(load({ parentSessionId: activeSessionId, limit: 200 }))
+      .then((raw) => {
+        if (cancelled) return
+        let payload: unknown = raw
+        if (raw && typeof raw === 'object' && 'ok' in raw) {
+          const env = raw as { ok?: boolean; value?: unknown }
+          payload = env.ok === true ? env.value : []
+        }
+        const list = Array.isArray(payload) ? (payload as A2aTrace[]) : []
+        setA2aTraces(
+          list.filter(
+            (t) => !t || typeof t !== 'object' || !t.parentSessionId || t.parentSessionId === activeSessionId,
+          ),
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setA2aTraces([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isPreview, activeSessionId, isRunning, a2aToolSig])
+
+  const a2aMatch = matchA2aTurnTraces(transcript, a2aTraces, {
+    callerBotId: active?.botId ?? store.activeBotId,
+    now,
+  })
   // #203：每行的「上一条真实消息」—— 工具行被跳过。一次工具能跑几十分钟，
   // 用它当分隔条锚点会在同一轮对话中间插时间条（win-arm64 真机复现）。
   const prevRealMessage: ((typeof paintMessages)[number] | null)[] = []
@@ -749,11 +812,13 @@ export default function MessageList({
           )}
           <React.Fragment key={m.id}>
             {m.role === 'tool-call' ? (
-              <ToolCallRow message={m} />
+              <ToolCallRow message={m} resolveBotName={resolveBotName} />
             ) : (
               <MessageBubble
                 message={m}
                 canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
+                a2aTraces={m.role === 'assistant' ? a2aMatch.byAssistantId.get(m.id) : undefined}
+                bots={bots}
                 isLastAssistant={i === lastAssistantDisplayIdx}
                 sessionId={active?.id}
                 nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
@@ -806,6 +871,20 @@ export default function MessageList({
       </React.Fragment>
       </React.Fragment>
       )})}
+      {a2aMatch.orphan.length > 0 && (
+        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
+          <div className="ft-assistant-row">
+            <div className="ft-assistant-col">
+              <A2aTraceRow
+                traces={a2aMatch.orphan}
+                locale={locale}
+                bots={bots}
+                botName={resolveBotName}
+              />
+            </div>
+          </div>
+        </div>
+      )}
       {trailingActiveRail && (
         <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
           <div className="ft-assistant-row">

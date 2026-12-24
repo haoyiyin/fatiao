@@ -39,6 +39,8 @@ interface ChatPanelProps {
   queueBusy?: boolean
   /** #252 — other bots available for an @ mention in this session. */
   peerBots?: readonly BotRecord[]
+  /** Full bot registry for resolving A2A trace/tool display names and avatars. */
+  bots?: readonly BotRecord[]
   /**
    * Chat-area balance reminder → Settings ▸ Model ▸ FatiaoAI ▸ top-up modal.
    * The panel never opens the modal itself: the top-up UI lives in the OAuth
@@ -78,6 +80,7 @@ export default function ChatPanel({
   onQueueSendNow,
   queueBusy,
   peerBots,
+  bots,
   onOpenFatiaoTopup,
   onEditSave,
   pendingApprovals = [],
@@ -176,6 +179,7 @@ export default function ChatPanel({
         onEditSave={onEditSave}
         running={running}
         fatiaoActive={fatiaoActive}
+        bots={bots}
         onOpenFatiaoTopup={onOpenFatiaoTopup ? openTopup : undefined}
       />
       <PluginAskHost locale={locale} />

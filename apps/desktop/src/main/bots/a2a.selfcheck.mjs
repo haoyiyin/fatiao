@@ -308,6 +308,90 @@ try {
     assert.equal(nested.code, a2a.E_A2A_CYCLE, 'A→B→A must be a cycle even from inside a run')
   })
 
+  await checkAsync('[4d] error chains never duplicate the caller bot', async () => {
+    assert.equal(
+      a2a.formatA2aErrorChain(['bot-a', 'bot-b'], 'bot-b', 'bot-a'),
+      'bot-a -> bot-b -> bot-a',
+    )
+    assert.equal(
+      a2a.formatA2aErrorChain(['bot-a'], 'bot-b', 'bot-c'),
+      'bot-a -> bot-b -> bot-c',
+    )
+    const rec = recorder()
+    const cycle = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-b',
+      targetBotId: 'bot-a',
+      message: 'loop',
+      hopChain: ['bot-a', 'bot-b'],
+      runTargetFn: rec.fn,
+    })
+    assert.equal(cycle.code, a2a.E_A2A_CYCLE)
+    assert.equal(cycle.message, 'A2A cycle refused: bot-a -> bot-b -> bot-a')
+    assert.ok(!cycle.message.includes('bot-b -> bot-b'), cycle.message)
+    assert.equal(rec.calls.length, 0)
+
+    const tooDeep = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-b',
+      targetBotId: 'bot-c',
+      message: 'deep',
+      hopChain: ['bot-a', 'bot-b'],
+      maxHops: 2,
+      runTargetFn: rec.fn,
+    })
+    assert.equal(tooDeep.code, a2a.E_A2A_MAX_HOPS)
+    assert.equal(tooDeep.message, 'A2A depth limit reached (2 hops): bot-a -> bot-b -> bot-c')
+    assert.ok(!tooDeep.message.includes('bot-b -> bot-b'), tooDeep.message)
+    assert.equal(rec.calls.length, 0)
+  })
+
+  await checkAsync('[4e] an A -> B -> C relay carries the root chat parentSessionId on every hop', async () => {
+    const rootParent = 'chat-relay-root'
+    const hopParents = []
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-b',
+      message: 'relay to C',
+      parentSessionId: rootParent,
+      runTargetFn: async (req) => {
+        assert.equal(req.parentSessionId, rootParent)
+        // What a2a.send inside B's A2A session resolves: root chat parent, not a2a_bot-b.
+        assert.equal(a2a.resolveA2aParentSessionId(req.sessionId), rootParent)
+        const nested = await a2a.invokeA2a({
+          dataRoot: root,
+          callerBotId: 'bot-b',
+          targetBotId: 'bot-c',
+          message: 'C, please help',
+          parentSessionId: a2a.resolveA2aParentSessionId(req.sessionId),
+          hopChain: a2a.a2aHopChainForSession(req.sessionId),
+          runTargetFn: async (childReq) => {
+            hopParents.push(childReq.parentSessionId)
+            return { ok: true, text: 'C replied' }
+          },
+        })
+        assert.equal(nested.ok, true, nested.ok ? '' : `${nested.code}: ${nested.message}`)
+        assert.equal(nested.trace.hopDepth, 1)
+        assert.equal(nested.trace.parentSessionId, rootParent)
+        return { ok: true, text: nested.reply }
+      },
+    })
+    assert.equal(res.ok, true, res.ok ? '' : `${res.code}: ${res.message}`)
+    assert.equal(res.trace.parentSessionId, rootParent)
+    assert.equal(res.trace.hopDepth, 0)
+    assert.equal(hopParents.length, 1)
+    assert.equal(hopParents[0], rootParent)
+    const relayed = a2a.readA2aTraces(root, { parentSessionId: rootParent })
+    assert.equal(relayed.length, 2, `expected both relay hops, got ${relayed.length}`)
+    assert.ok(relayed.every((t) => t.parentSessionId === rootParent))
+    assert.deepEqual(
+      relayed.map((t) => `${t.callerBotId}->${t.targetBotId}@${t.hopDepth}`).sort(),
+      ['bot-a->bot-b@0', 'bot-b->bot-c@1'],
+    )
+    assert.equal(a2a.resolveA2aParentSessionId('a2a_bot-a'), 'a2a_bot-a')
+  })
+
   // ── 5. Hop budget ─────────────────────────────────────────────────────────
   await checkAsync('[5] A→B→C→D is allowed, the 5th hop is E_A2A_MAX_HOPS', async () => {
     const rec = recorder('ok')
@@ -479,7 +563,7 @@ try {
   })
 
   // ── 8. Trace reading (the Activity / chat trace query) ────────────────────
-  check('[8] readA2aTraces returns newest-last and filters by bot', () => {
+  check('[8] readA2aTraces returns newest-last and filters by bot / parentSessionId', () => {
     const all = a2a.readA2aTraces(root)
     assert.ok(all.length >= 5, `expected the guard traces too, got ${all.length}`)
     const forB = a2a.readA2aTraces(root, { botId: 'bot-b' })
@@ -488,6 +572,13 @@ try {
     const limited = a2a.readA2aTraces(root, { limit: 2 })
     assert.equal(limited.length, 2)
     assert.equal(limited[1].createdAt >= limited[0].createdAt, true)
+    const forMain = a2a.readA2aTraces(root, { parentSessionId: 'main' })
+    assert.ok(forMain.length > 0)
+    assert.ok(forMain.every((t) => t.parentSessionId === 'main'))
+    const forRelay = a2a.readA2aTraces(root, { parentSessionId: 'chat-relay-root' })
+    assert.equal(forRelay.length, 2)
+    assert.ok(forRelay.every((t) => t.parentSessionId === 'chat-relay-root'))
+    assert.equal(a2a.readA2aTraces(root, { parentSessionId: 'missing' }).length, 0)
   })
 
   // ── 9. Tools + the approval gate that must not deny them ─────────────────

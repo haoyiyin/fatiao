@@ -916,9 +916,9 @@ const api = {
   //    carries a stable `fatiaoCode` (E_A2A_CYCLE / E_A2A_MAX_HOPS /
   //    E_A2A_TIMEOUT / E_A2A_CANCELLED / …). ──
   a2a: {
-    traces: (opts?: { limit?: number; botId?: string }): Promise<unknown> =>
-      ipcRenderer.invoke('a2a:traces', opts ?? {}),
     invoke: (input: unknown): Promise<unknown> => ipcRenderer.invoke('a2a:invoke', input),
+    traces: (opts?: { limit?: number; botId?: string; parentSessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('a2a:traces', opts ?? {}),
   },
 
   // ── Channels (#251): the retired `agents` pack's five adapters, now host code.

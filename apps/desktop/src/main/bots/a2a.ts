@@ -218,6 +218,22 @@ export function traceRef(trace: A2aTrace): A2aTraceRef {
   }
 }
 
+/**
+ * Render an A2A delegation chain once per hop. `chain` ends with the caller of
+ * the CURRENT hop on a nested call, so appending `callerBotId` unconditionally
+ * printed the same bot twice (`botA -> botB -> botB -> botA`).
+ */
+export function formatA2aErrorChain(
+  chain: readonly string[],
+  callerBotId: string,
+  targetBotId: string,
+): string {
+  const parts = [...chain]
+  if (parts[parts.length - 1] !== callerBotId) parts.push(callerBotId)
+  parts.push(targetBotId)
+  return parts.join(' -> ')
+}
+
 /** Keep the jsonl bounded: over 1 MiB, rewrite the last 2000 rows in place. */
 function compactIfHuge(file: string): void {
   try {
@@ -244,7 +260,7 @@ export function appendA2aTrace(dataRoot: string, trace: A2aTrace): void {
 /** Newest-last. Unparsable lines are skipped (a torn append is not a crash). */
 export function readA2aTraces(
   dataRoot: string,
-  opts: { limit?: number; botId?: string } = {},
+  opts: { limit?: number; botId?: string; parentSessionId?: string } = {},
 ): A2aTrace[] {
   const limit = Math.max(1, Math.min(opts.limit ?? 200, TRACE_KEEP_ROWS))
   let text = ''
@@ -260,6 +276,7 @@ export function readA2aTraces(
       const parsed = JSON.parse(line) as A2aTrace
       if (!parsed || typeof parsed.id !== 'string') continue
       if (opts.botId && parsed.callerBotId !== opts.botId && parsed.targetBotId !== opts.botId) continue
+      if (opts.parentSessionId && parsed.parentSessionId !== opts.parentSessionId) continue
       rows.push(parsed)
     } catch {
       /* skip a torn line */
@@ -319,15 +336,27 @@ export const A2A_CALLER_SLUG = 'a2a'
  * fresh one — that is what makes A→B→A a cycle at runtime, not only in tests.
  */
 const hopChains = new Map<string, string[]>()
+/**
+ * Root chat session that started the A2A cascade, keyed by the child A2A session.
+ * A nested `a2a.send` (B -> C inside A -> B's `a2a_<B>` session) reads this map so
+ * every hop of the relay carries the ORIGINATING chat's `parentSessionId`.
+ */
+const rootParentSessions = new Map<string, string>()
 const targetQueues = new Map<string, Promise<void>>()
 
 export function a2aHopChainForSession(sessionId: string): string[] {
   return hopChains.get(sessionId) ?? []
 }
 
+/** Root chat session for an A2A child session (itself when called directly). */
+export function resolveA2aParentSessionId(sessionId: string): string {
+  return rootParentSessions.get(sessionId) ?? sessionId
+}
+
 /** Test seam: forget every run-scoped chain. */
 export function resetA2aState(): void {
   hopChains.clear()
+  rootParentSessions.clear()
 }
 
 /**
@@ -486,7 +515,7 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
     return finish(
       'cycle',
       E_A2A_CYCLE,
-      `A2A cycle refused: ${[...chain, callerBotId, targetBotId].join(' -> ')}`,
+      `A2A cycle refused: ${formatA2aErrorChain(chain, callerBotId, targetBotId)}`,
     )
   }
 
@@ -495,7 +524,7 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
     return finish(
       'max-hops',
       E_A2A_MAX_HOPS,
-      `A2A depth limit reached (${maxHops} hops): ${[...chain, callerBotId].join(' -> ')} -> ${targetBotId}`,
+      `A2A depth limit reached (${maxHops} hops): ${formatA2aErrorChain(chain, callerBotId, targetBotId)}`,
     )
   }
 
@@ -549,9 +578,11 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
     // starting a run nobody can observe (that run would cost tokens and write a
     // trace for work that should never have begun).
     let runPromise: Promise<unknown> | null = null
+    const effectiveParentSessionId = opts.parentSessionId ?? sessionId
     try {
       if (!ac.signal.aborted) {
         hopChains.set(sessionId, childChain)
+        rootParentSessions.set(sessionId, effectiveParentSessionId)
         runPromise = Promise.resolve().then(() =>
           runTarget({
             dataRoot: opts.dataRoot,
@@ -573,6 +604,7 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
       clearTimeout(timer)
       opts.signal?.removeEventListener('abort', onCallerAbort)
       if (hopChains.get(sessionId) === childChain) hopChains.delete(sessionId)
+      if (rootParentSessions.get(sessionId) === effectiveParentSessionId) rootParentSessions.delete(sessionId)
       // An aborted run may still be executing (runners are cooperative). Do not
       // hand the target's queue slot to the next caller until it has settled, or
       // two target turns would overlap. Bounded: an uncooperative runner cannot
@@ -850,12 +882,15 @@ const sendFn = async (args: unknown, ctx?: { signal?: AbortSignal }): Promise<Ob
   if (!dataRoot) return { ok: false, message: 'a2a: data root is not available in this seat' }
   const a = args as z.infer<typeof SendArgsSchema>
   const sessionId = getCurrentAgentSessionId() ?? undefined
+  // Inside a child A2A session (`a2a_<bot>`), keep the originating chat session
+  // as the trace parent so every hop of an A -> B -> C relay links to the same turn.
+  const effectiveParentSessionId = sessionId ? resolveA2aParentSessionId(sessionId) : undefined
   const res = await invokeA2a({
     dataRoot,
     callerBotId: callerBotIdForTools(),
     targetBotId: a.targetBotId,
     message: a.message,
-    ...(sessionId ? { parentSessionId: sessionId } : {}),
+    ...(effectiveParentSessionId ? { parentSessionId: effectiveParentSessionId } : {}),
     // A nested call inherits the chain of the run it is inside, so a real
     // A→B→A delegation is refused at runtime, not only in the selfcheck.
     ...(sessionId ? { hopChain: a2aHopChainForSession(sessionId) } : {}),

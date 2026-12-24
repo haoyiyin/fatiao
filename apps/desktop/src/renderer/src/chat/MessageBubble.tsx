@@ -30,6 +30,8 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { ReactionBadges, ReactionPickerButton } from './ReactionBar'
 import { ToolCallRow } from './StreamRows'
+import A2aTraceRow from '../bots/A2aTraceRow'
+import type { A2aTurnTrace } from '../bots/a2aTurnTraces'
 import { formatThinkingDurationSeconds, isThinkingActiveReader, setThinkingActiveReader, clearThinkingActiveReader } from './thinkingDisplay'
 
 /** Render user body with ref chips interleaved at their sent positions. */
@@ -481,17 +483,26 @@ interface MessageBubbleProps {
    */
   topupAction?: { label: string; onTopup: () => void }
   processRail?: ReactNode
+  /** A2A collaboration/handoff hops matched to this assistant turn. */
+  a2aTraces?: readonly A2aTurnTrace[]
+  /** Bot registry for resolving display names and avatars. */
+  bots?: readonly BotRecord[]
 }
 
 export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, topupAction, processRail }: MessageBubbleProps): JSX.Element {
+function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, topupAction, processRail, a2aTraces, bots }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
   const { locale } = settings
+  const resolveBotName = (botId: string): string | undefined => {
+    const clean = botId.startsWith('@') ? botId.slice(1) : botId
+    const bot = bots?.find((b) => b.id === botId) ?? bots?.find((b) => b.id === clean)
+    return bot?.name
+  }
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
   const [editing, setEditing] = useState(false)
@@ -786,9 +797,17 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">
                   {nestedTools.map((tm) => (
-                    <ToolCallRow key={tm.id} message={tm} />
+                    <ToolCallRow key={tm.id} message={tm} resolveBotName={resolveBotName} />
                   ))}
                 </div>
+              )}
+              {a2aTraces && a2aTraces.length > 0 && (
+                <A2aTraceRow
+                  traces={a2aTraces}
+                  locale={locale}
+                  bots={bots}
+                  botName={resolveBotName}
+                />
               )}
               {bodyBlock}
               <AnnotationMentionRow items={annotationMentions} />
