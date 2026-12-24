@@ -304,6 +304,17 @@ easier.
     (`agent/sandbox/fsJail.protected.selfcheck.mjs`). Upstream OAuth forwarding
     (`agent/oauth/providers/grok.ts`) enforces `allowedOrigins` strictly with no hardcoded loopback
     or `localhost` bypasses in production (`agent/oauth/providers/grok.selfcheck.mjs`).
+17. **Per-bot structured memory and consolidation stay physically partitioned and fail-closed on
+    inferred/forgotten entries.** Every Bot owns an isolated memory directory (`default` keeps
+    `<dataRoot>/agent/plugins/memory/data`, custom bots use `<dataRoot>/bots/<botId>/memory`
+    and never widen worker sandbox roots to `<dataRoot>/bots/<botId>`), an isolated `sessions.db`
+    (`facts`, `facts_fts`, `fact_versions`, `fact_entities`, `fact_tombstones`, `memory_suggestions`,
+    `consolidation_runs`), and `CONSOLIDATION.md`. All caches (DB handles, session fingerprints, recall
+    anti-repeat windows, consolidation locks) are keyed per bot/dir/sessionId; `inferred` facts are
+    never auto-promoted into `USER.md`/`MEMORY.md` without user confirmation; forgotten entries
+    leave permanent tombstones (`memory/factStore.selfcheck.mjs`, `memory/consolidation.selfcheck.mjs`,
+    `bots/hostMemoryUpgrade.selfcheck.mjs`). Bot deletion cancels consolidation and closes the bot's
+    SQLite WAL handles before `rmSync`.
 
 ## 8. Coding conventions
 
@@ -479,6 +490,13 @@ await wb.csv.readFile(abs, { map: (value: string) => value })
 return { allow: res.allow, reason: res.reason, source: rules as const } // drops terminate + breaks prefix
 // CORRECT: real blocking host approval card (fail-closed unattended) and verbatim bridge passthrough
 return { allow: res.allow, reason: res.reason, source: res.source, ...(res.terminate === true ? { terminate: true } : {}) }
+
+// WRONG: process-wide single fingerprint cache across bots, auto-promoting inferred facts, or resolving global lastModel ahead of bot.defaultModel
+let _lastFingerprint: string | null = null
+if (score >= 0.72) addMemoryEntry(dir, 'memory', fact.content) // promotes unconfirmed inferred facts
+// CORRECT: key caches per (dataDir, sessionRoot), require origin in {said, confirmed} for promotion, and check bot.defaultModel before global lastModel
+const _lastFingerprints = new Map<string, string>()
+if ((fact.origin === 'said' || fact.origin === 'confirmed') && score >= PROMOTE_MIN_SCORE) addMemoryEntry(dir, target, fact.content)
 ```
 
 ## 9. Writing a selfcheck

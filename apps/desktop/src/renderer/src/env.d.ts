@@ -116,6 +116,132 @@ interface BotMemorySnapshot {
   entries: BotMemoryEntry[]
   counts: Record<string, number>
 }
+
+// Structured facts + consolidation surfaces.
+type BotFactCategory = 'user_pref' | 'project' | 'tool' | 'general'
+type BotFactOrigin = 'said' | 'confirmed' | 'inferred' | 'unknown'
+type BotFactStatus = 'active' | 'ended' | 'merged'
+interface BotFactRecord {
+  id: number
+  content: string
+  category: BotFactCategory
+  origin: BotFactOrigin
+  trust: number
+  keywords: string[]
+  entities: string[]
+  tags: string
+  validFrom: string | null
+  validTo: string | null
+  status: BotFactStatus
+  mergedInto: number | null
+  versionId: number
+  retrievalCount: number
+  helpfulCount: number
+  unhelpfulCount: number
+  lastRecalledAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+interface BotFactVersion {
+  id: number
+  factId: number
+  versionId: number
+  action: string
+  content: string
+  origin: BotFactOrigin
+  validFrom: string | null
+  validTo: string | null
+  keywords: string[]
+  entities: string[]
+  createdAt: number
+}
+interface BotFactInput {
+  content: string
+  category?: BotFactCategory
+  origin?: BotFactOrigin
+  entities?: string[]
+  keywords?: string[]
+  tags?: string
+  validFrom?: string
+}
+interface BotFactUpdateInput {
+  mode?: 'correct' | 'end' | 'change'
+  content?: string
+  category?: BotFactCategory
+  origin?: BotFactOrigin
+  entities?: string[]
+  keywords?: string[]
+  validFrom?: string
+  validTo?: string
+  expectVersion?: number
+}
+interface BotFactsListOpts {
+  query?: string
+  search?: string
+  status?: 'active' | 'ended' | 'all'
+  category?: BotFactCategory
+  origin?: BotFactOrigin
+  limit?: number
+  offset?: number
+}
+interface BotMemorySuggestion {
+  id: number
+  kind: string
+  status: string
+  title: string
+  summary: string
+  payload: Record<string, unknown>
+  dedupeKey: string
+  score: number
+  createdAt: number
+  resolvedAt: number | null
+}
+interface BotConsolidationRun {
+  id: number
+  trigger: string
+  status: string
+  startedAt: number
+  finishedAt: number
+  summary: string
+  stats: Record<string, unknown>
+  usedLlm: boolean
+}
+interface BotConsolidationStats {
+  active: number
+  ended: number
+  merged: number
+  entities: number
+  tombstones: number
+  byOrigin: Record<string, number>
+  byCategory: Record<string, number>
+}
+interface BotConsolidationStatus {
+  botId: string
+  schedule: { dailyAt: string; enabled: boolean }
+  lastRun: BotConsolidationRun | null
+  recentRuns: BotConsolidationRun[]
+  pendingSuggestions: BotMemorySuggestion[]
+  pendingSuggestionCount: number
+  consolidationLogTail: string
+  stats: BotConsolidationStats | Record<string, unknown>
+}
+interface BotConsolidationCycleResult {
+  ok: boolean
+  botId: string
+  trigger: string
+  status: string
+  usedLlm: boolean
+  extracted: number
+  promoted: number
+  merged: number
+  suggestionsCreated: number
+  suggestionCount: number
+  stats: Record<string, unknown>
+}
+interface BotMemorySuggestionResolveOpts {
+  editedContent?: string
+  keepFactId?: number
+}
 interface BotCronJob {
   id: string
   botId: string
@@ -1007,6 +1133,32 @@ interface Window {
       memoryList: (botId: string) => Promise<BotResult<BotMemorySnapshot>>
       memoryAdd: (botId: string, content: string, target?: BotMemoryTarget) => Promise<BotResult<unknown>>
       memoryRemove: (botId: string, target: BotMemoryTarget, content: string) => Promise<BotResult<unknown>>
+      memoryUpdate: (
+        botId: string,
+        target: BotMemoryTarget,
+        oldContent: string,
+        content: string,
+      ) => Promise<BotResult<unknown>>
+      factsList: (botId: string, opts?: BotFactsListOpts) => Promise<BotResult<BotFactRecord[]>>
+      factsAdd: (botId: string, input: BotFactInput) => Promise<BotResult<BotFactRecord>>
+      factsUpdate: (
+        botId: string,
+        factId: number,
+        input: BotFactUpdateInput,
+      ) => Promise<BotResult<BotFactRecord>>
+      factsForget: (
+        botId: string,
+        factId: number,
+      ) => Promise<BotResult<{ ok: boolean; forgotten: boolean; factId: number; reason?: string }>>
+      factsHistory: (botId: string, factId: number) => Promise<BotResult<BotFactVersion[]>>
+      memoryConsolidationStatus: (botId: string) => Promise<BotResult<BotConsolidationStatus>>
+      memoryConsolidationRun: (botId: string) => Promise<BotResult<BotConsolidationCycleResult>>
+      memorySuggestionResolve: (
+        botId: string,
+        suggestionId: number,
+        decision: 'accept' | 'dismiss',
+        opts?: BotMemorySuggestionResolveOpts,
+      ) => Promise<BotResult<BotMemorySuggestion>>
       cronList: (botId: string) => Promise<BotResult<BotCronJob[]>>
       cronUpdate: (botId: string, id: string, patch: BotCronPatch) => Promise<BotResult<BotCronJob>>
       cronRemove: (botId: string, id: string) => Promise<BotResult<boolean>>

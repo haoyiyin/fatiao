@@ -27,11 +27,39 @@ const TARGET_FILE: Record<MemoryTarget, string> = {
 // ── Index reconciler ───────────────────────────────────────────────
 
 export type MemoryIndexReconciler = (dir: string, target: string, content: string) => boolean
+export type MemoryIndexUpserter = (
+  dir: string,
+  target: string,
+  content: string,
+  oldContent?: string,
+) => boolean
 
 let _reconcileIndex: MemoryIndexReconciler = () => false
+let _upsertIndex: MemoryIndexUpserter = () => false
 
 export function setMemoryIndexReconciler(fn: MemoryIndexReconciler | null | undefined): void {
   _reconcileIndex = typeof fn === 'function' ? fn : () => false
+}
+
+export function setMemoryIndexUpserter(fn: MemoryIndexUpserter | null | undefined): void {
+  _upsertIndex = typeof fn === 'function' ? fn : () => false
+}
+
+/** Push every Markdown entry of one bot dir into its FTS index. Returns rows synced. */
+export function syncMarkdownToIndex(dir: string): number {
+  let synced = 0
+  for (const target of ['user', 'memory', 'failure'] as MemoryTarget[]) {
+    try {
+      const file = resolveTargetFile(dir, target)
+      if (!existsSync(file)) continue
+      for (const entry of parseEntries(readFileSync(file, 'utf8'))) {
+        if (_upsertIndex(dir, target, stripMetadata(entry))) synced++
+      }
+    } catch {
+      /* best-effort */
+    }
+  }
+  return synced
 }
 
 // ── Bot partition (#250) ───────────────────────────────────────────
@@ -315,6 +343,7 @@ export function addMemoryEntry(
       }
       remaining.push(entry)
       atomicWriteTarget(file, target, remaining.join(ENTRY_DELIMITER))
+      _upsertIndex(dir, target, stripMetadata(entry))
       return { ok: true, added: true, entry }
     }
 
@@ -328,6 +357,7 @@ export function addMemoryEntry(
 
   const newRaw = existing ? `${existing}${ENTRY_DELIMITER}${entry}` : entry
   atomicWriteTarget(file, target, newRaw)
+  _upsertIndex(dir, target, stripMetadata(entry))
 
   return { ok: true, added: true, entry }
 }
@@ -521,6 +551,7 @@ export function replaceMemoryEntry(
   }
 
   atomicWriteTarget(file, target, remaining.join(ENTRY_DELIMITER))
+  _upsertIndex(dir, target, stripMetadata(next), stripMetadata(old))
 
   const sqliteReconciled = _reconcileIndex(dir, target, old)
 

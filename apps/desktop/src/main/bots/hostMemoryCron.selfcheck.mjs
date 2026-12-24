@@ -37,6 +37,7 @@ async function check(name, fn) {
 
 const read = (path) => readFileSync(path, 'utf8')
 const viewSrc = read(join(HERE, '..', '..', 'renderer', 'src', 'bots', 'BotConfigView.tsx'))
+const memoryPanelSrc = read(join(HERE, '..', '..', 'renderer', 'src', 'bots', 'BotMemoryPanel.tsx'))
 
 // ── (1) retired UI packs are host capabilities, not rail/pack rows ──────────
 {
@@ -253,13 +254,15 @@ const noCreate = () => {
 
 await check('BotConfigView has no inline job creation, but edits/deletes existing jobs', noCreate)
 
-await check('BotConfigView uses host IPC, not plugin method names', () => {
-  assert.match(viewSrc, /window\.api\.bots\s*\.memoryList\(botId\)/)
-  assert.match(viewSrc, /window\.api\.bots\.memoryAdd\(botId, content\)/)
-  assert.match(viewSrc, /window\.api\.bots\.memoryRemove\(botId, row\.target, row\.content\)/)
-  assert.match(viewSrc, /window\.api\.bots\s*\.cronList\(botId\)/)
+await check('BotConfigView/BotMemoryPanel use host IPC, not plugin method names', () => {
+  const memoryUi = viewSrc + '\n' + memoryPanelSrc
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryList\(botId\)/)
+  assert.match(memoryUi, /window\.api\.bots\.memoryAdd\(botId, content, addTarget\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryUpdate\(/)
+  assert.match(memoryUi, /window\.api\.bots\.memoryRemove\(botId, row\.target, row\.content\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.cronList\(botId\)/)
   assert.match(viewSrc, /window\.api\.bots\.cronRemove\(botId, id\)/)
-  assert.doesNotMatch(viewSrc, /slug:\s*'(?:memory|automation)'/)
+  assert.doesNotMatch(memoryUi, /slug:\s*'(?:memory|automation)'/)
 })
 
 await check('all six host channels are registered, exposed by preload and typed', () => {

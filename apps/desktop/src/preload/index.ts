@@ -849,6 +849,44 @@ const api = {
       ipcRenderer.invoke('bots:memoryAdd', { botId: id, content, ...(target ? { target } : {}) }),
     memoryRemove: (id: string, target: string, content: string): Promise<unknown> =>
       ipcRenderer.invoke('bots:memoryRemove', { botId: id, target, content }),
+    memoryUpdate: (id: string, target: string, oldContent: string, content: string): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memoryUpdate', { botId: id, target, oldContent, content }),
+    factsList: (id: string, opts?: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('bots:factsList', {
+        botId: id,
+        ...(opts && typeof opts === 'object'
+          ? (opts as Record<string, unknown>)
+          : typeof opts === 'string'
+            ? { query: opts }
+            : {}),
+      }),
+    factsAdd: (id: string, input: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('bots:factsAdd', { botId: id, input }),
+    factsUpdate: (id: string, factId: number, input: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('bots:factsUpdate', {
+        botId: id,
+        factId,
+        input: typeof input === 'string' ? { mode: input } : input,
+      }),
+    factsForget: (id: string, factId: number): Promise<unknown> =>
+      ipcRenderer.invoke('bots:factsForget', { botId: id, factId }),
+    factsHistory: (id: string, factId: number): Promise<unknown> =>
+      ipcRenderer.invoke('bots:factsHistory', { botId: id, factId }),
+    memoryConsolidationStatus: (id: string): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memoryConsolidationStatus', { botId: id }),
+    memoryConsolidationRun: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:memoryConsolidationRun', { botId: id }),
+    memorySuggestionResolve: (
+      id: string,
+      suggestionId: number,
+      decision: 'accept' | 'dismiss',
+      opts?: unknown,
+    ): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memorySuggestionResolve', {
+        botId: id,
+        suggestionId,
+        decision,
+        ...(opts && typeof opts === 'object' ? { opts } : {}),
+      }),
     cronList: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:cronList', { botId: id }),
     cronUpdate: (id: string, jobId: string, patch: unknown): Promise<unknown> =>
       ipcRenderer.invoke('bots:cronUpdate', { botId: id, id: jobId, patch }),

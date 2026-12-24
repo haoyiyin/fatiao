@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { ToolDef, Observation } from './types'
-import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import { register, isRegistered } from './registry'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { getSessionEntry, sessionBotIdOf } from '../session/store'
@@ -197,12 +196,10 @@ function getCurrentBotId(): string {
   return 'default'
 }
 
-// Memory package disabled => hide its store from file.search/file.grep. Results are
-// relative to dataRoot, so compare against the relative marker (the store lives in
-// the pack dir now: agent/plugins/memory/data).
+// Host memory is always enabled now (bug #4 retired the old capability switch);
+// per-bot directory scoping is enforced separately by `isPathAllowedForBot`.
 function memoryHiddenFilter(): (p: string) => boolean {
-  if (!dataRoot() || capabilityEnabled(dataRoot(), 'memory')) return () => true
-  return (p: string) => !p.toLowerCase().replace(/\\/g, '/').startsWith('agent/plugins/memory/data/')
+  return () => true
 }
 
 async function getFinder(): Promise<FileFinder> {

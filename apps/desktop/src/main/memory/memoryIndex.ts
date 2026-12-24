@@ -88,19 +88,26 @@ export function deleteMemory(dir: string, opts: DeleteMemoryOpts): DeleteMemoryR
     const escapeLike = (s: string) => s.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
 
     let info = db.prepare('DELETE FROM memories WHERE target = ? AND content = ?').run(opts.target, stripped)
-    if ((info.changes ?? 0) === 0) {
+    const tableChanges = info.changes ?? 0
+    if (tableChanges === 0) {
       const escaped = escapeLike(stripped)
       info = db.prepare("DELETE FROM memories WHERE target = ? AND content LIKE ? ESCAPE '\\'").run(opts.target, `%${escaped}%`)
     }
 
-    db.prepare('DELETE FROM memory_fts WHERE target = ? AND content = ?').run(opts.target, stripped)
+    // Preserve the table change count BEFORE the FTS deletes — the exact FTS
+    // delete overwrites `info.changes` with 0 when the row was stored via
+    // memories but absent from memory_fts, which previously skipped the LIKE
+    // fallback and left stale FTS rows behind.
+    const ftsExact = db.prepare('DELETE FROM memory_fts WHERE target = ? AND content = ?').run(opts.target, stripped)
+    let likeChanges = 0
 
-    if ((info.changes ?? 0) === 0) {
+    if ((ftsExact.changes ?? 0) === 0) {
       const escaped = escapeLike(stripped)
-      db.prepare("DELETE FROM memory_fts WHERE target = ? AND content LIKE ? ESCAPE '\\'").run(opts.target, `%${escaped}%`)
+      const ftsLike = db.prepare("DELETE FROM memory_fts WHERE target = ? AND content LIKE ? ESCAPE '\\'").run(opts.target, `%${escaped}%`)
+      likeChanges = ftsLike.changes ?? 0
     }
 
-    return { ok: true, deleted: (info.changes ?? 0) > 0 }
+    return { ok: true, deleted: tableChanges > 0 || (ftsExact.changes ?? 0) > 0 || likeChanges > 0 }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

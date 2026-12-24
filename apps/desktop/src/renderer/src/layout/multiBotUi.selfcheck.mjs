@@ -214,13 +214,24 @@ check('3 cron times are validated before they reach the automation pack', () => 
 // `bots:*` channels, never name a plugin method, and Schedule must not create.
 check('3 #266 Memory/Schedule use host IPC instead of pluginsCall', () => {
   const view = read('bots', 'BotConfigView.tsx')
-  assert.match(view, /window\.api\.bots\s*\.memoryList\(botId\)/)
-  assert.match(view, /window\.api\.bots\.memoryAdd\(botId, content\)/)
-  assert.match(view, /window\.api\.bots\.memoryRemove\(botId, row\.target, row\.content\)/)
+  const panel = read('bots', 'BotMemoryPanel.tsx')
+  const memoryUi = view + '\n' + panel
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryList\(botId\)/)
+  assert.match(memoryUi, /window\.api\.bots\.memoryAdd\(botId, content, addTarget\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryUpdate\(/)
+  assert.match(memoryUi, /window\.api\.bots\.memoryRemove\(botId, row\.target, row\.content\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.factsList\(botId, opts\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.factsAdd\(botId, input\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.factsUpdate\(botId, fact\.id, \{ mode: 'end' \}\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.factsForget\(botId, fact\.id\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.factsHistory\(botId, fact\.id\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryConsolidationStatus\(botId\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.memoryConsolidationRun\(botId\)/)
+  assert.match(memoryUi, /window\.api\.bots\s*\.memorySuggestionResolve\(botId, id, decision\)/)
   assert.match(view, /window\.api\.bots\s*\.cronList\(botId\)/)
   assert.match(view, /window\.api\.bots\.cronUpdate\(botId, id, \{/)
   assert.match(view, /window\.api\.bots\.cronRemove\(botId, id\)/)
-  assert.doesNotMatch(view, /slug:\s*'(?:memory|automation)'/)
+  assert.doesNotMatch(memoryUi, /slug:\s*'(?:memory|automation)'/)
 })
 
 check('3 #266 Schedule tab is edit/delete-only (no inline create form)', () => {

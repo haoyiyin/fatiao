@@ -114,7 +114,7 @@ export type RefineModelOverride = { providerId: string; modelId: string }
  * `makeConverse` 共用这一份（**不要复制第二份**：模型的优先级规则改一次就得改两处，
  * 第二份迟早漂移）。解析失败 / 没配模型 / 没凭据 ⇒ null（**永不抛**）。
  */
-async function resolveRefineModel(modelOverride?: RefineModelOverride | null): Promise<{
+async function resolveRefineModel(modelOverride?: RefineModelOverride | null, botId?: string): Promise<{
   runtime: Awaited<ReturnType<typeof createRunModelRuntime>>
   model: ReturnType<typeof resolveModel>
 } | null> {
@@ -128,18 +128,34 @@ async function resolveRefineModel(modelOverride?: RefineModelOverride | null): P
     if (pinned) {
       override = pinned
     } else {
-      try {
-        const { getMainSettings } = await import('../settings/store')
-        const s = getMainSettings()
-        if (s.lastModel?.providerId && s.lastModel?.modelId) override = s.lastModel
-        else if (s.llmProvider && s.llmModel) override = { providerId: s.llmProvider, modelId: s.llmModel }
-      } catch {
-        /* settings not ready — fall through to env/config resolution */
+      const dr = resolveLlmDataRoot()
+      const bid = typeof botId === 'string' && botId.trim() ? botId.trim() : undefined
+      if (bid) {
+        try {
+          const { getBot } = await import('../bots/store')
+          const bot = getBot(dr, bid)
+          if (bot?.defaultModel?.providerId && bot?.defaultModel?.modelId) {
+            override = { providerId: bot.defaultModel.providerId, modelId: bot.defaultModel.modelId }
+          }
+        } catch {
+          /* bot store unavailable — fall through to settings/env */
+        }
+      }
+      if (!override) {
+        try {
+          const { getMainSettings } = await import('../settings/store')
+          const s = getMainSettings()
+          if (s.lastModel?.providerId && s.lastModel?.modelId) override = s.lastModel
+          else if (s.llmProvider && s.llmModel) override = { providerId: s.llmProvider, modelId: s.llmModel }
+        } catch {
+          /* settings not ready — fall through to env/config resolution */
+        }
       }
     }
 
     const dataRoot = resolveLlmDataRoot()
-    const llm = resolveLlmConfig({ dataRoot, override })
+    const normalizedBotId = typeof botId === 'string' && botId.trim() ? botId.trim() : undefined
+    const llm = resolveLlmConfig({ dataRoot, override, botId: normalizedBotId })
     if (!llm.provider || !llm.model) return null
 
     const runtime = await createRunModelRuntime(dataRoot)
@@ -164,8 +180,9 @@ async function resolveRefineModel(modelOverride?: RefineModelOverride | null): P
 /** Resolves null (never throws) when no model is configured/reachable. */
 export async function makeRefineCompleteSimple(
   modelOverride?: RefineModelOverride | null,
+  botId?: string,
 ): Promise<RefineCompleteSimple | null> {
-  const resolved = await resolveRefineModel(modelOverride)
+  const resolved = await resolveRefineModel(modelOverride, botId)
   if (!resolved) return null
   const { runtime, model } = resolved
   return async (systemPrompt, userMessages, opts) => {

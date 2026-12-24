@@ -48,6 +48,17 @@ export function humanizeToolCall(toolName: unknown, toolArgs: unknown, locale: s
     const botStr = typeof bot === 'string' ? bot : String(bot)
     return { verb: tr('toolRow.action.delegateBot', { bot: botStr }), target: typeof botStr === 'string' ? botStr.slice(0, 60) : '', rawName, mapped: true }
   }
+  // fact_store / fact_feedback — structured per-bot facts
+  if (name === 'fact_store' || name === 'fact_feedback') {
+    const raw = args.query ?? args.entity ?? args.action ?? ''
+    const preview = Array.isArray(raw) ? raw.join(', ') : raw == null ? '' : String(raw)
+    return {
+      verb: tr(name === 'fact_store' ? 'toolRow.action.factStore' : 'toolRow.action.factFeedback'),
+      target: trimPreview(preview),
+      rawName,
+      mapped: true,
+    }
+  }
   // memory_* / plugin.memory.*
   if (name.startsWith('memory_') || name.startsWith('plugin.memory.')) {
     const q = args.query ?? args.key ?? args.message ?? ''

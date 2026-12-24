@@ -15,6 +15,9 @@ import { isMainChatId, mainChatId } from '../session/paths'
 import { deleteSessionAssets } from '../artifact/store'
 import { DEFAULT_BOT_ID } from './types'
 import { stopAndRemoveHostBotJobs } from '../automation/index'
+import { cancelBotConsolidation } from '../memory/consolidationScheduler'
+import { closeMemoryDb } from '../memory/memoryDb'
+import { hostMemoryDirForBot } from '../memory/index'
 
 /**
  * Data root injected at registration (`registerBotsIpc`). No hook reads it since
@@ -64,6 +67,19 @@ const deletedFor = new Map<string, string[]>()
  * fresh id, and the renderer sends with `main_<botId>` — it would never adopt it).
  */
 export async function deleteBotSessions(botId: string): Promise<string[]> {
+  // Stop consolidation for this bot and release its SQLite WAL handles before any
+  // directory removal: win32 cannot unlink an open sessions.db-wal. Best-effort
+  // so a missing DB / plain-node harness never breaks the deletion cascade.
+  try {
+    cancelBotConsolidation(botId)
+  } catch {
+    /* best-effort */
+  }
+  try {
+    closeMemoryDb(hostMemoryDirForBot(dataRootFor(), botId))
+  } catch {
+    /* best-effort */
+  }
   const ids = ownedSessionIds(botId)
   for (const sessionId of ids) {
     const main = isMainChatId(sessionId)

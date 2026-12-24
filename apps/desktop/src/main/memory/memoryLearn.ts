@@ -19,6 +19,7 @@ import {
 } from './memoryStore'
 import { upsertMemory, deleteMemory } from './memoryIndex'
 import { openMemoryDb } from './memoryDb'
+import { isTombstoned } from './factStore'
 import { ensureSessionIndex } from './sessionIndex'
 import { createHash } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync } from 'node:fs'
@@ -189,6 +190,12 @@ export function applyMemoryOps(dataDir: string, ops: MemoryOp[]): ApplyMemoryOps
         if (!scan.ok) {
           result.skipped++
           result.errors.push(`add blocked: ${scan.reason}`)
+          continue
+        }
+        const tomb = isTombstoned(dataDir, content)
+        if (tomb.blocked) {
+          result.skipped++
+          result.errors.push(`add blocked: tombstoned (${tomb.reason ?? 'forget'})`)
           continue
         }
 
