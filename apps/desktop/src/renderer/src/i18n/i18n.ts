@@ -365,6 +365,7 @@ export type MessageKey =
   | 'oauth.sharing.giftCardsHint'
   | 'oauth.sharing.giftCardsActiveCount'
   | 'oauth.sharing.giftCardAmountLabel'
+  | 'oauth.sharing.giftCardMinAmount'
   | 'oauth.sharing.giftCardNoteLabel'
   | 'oauth.sharing.giftCardNotePlaceholder'
   | 'oauth.sharing.giftCardSubmit'
@@ -1624,6 +1625,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.giftCardsHint': '创建礼品卡会立即从可用共享收益中扣除；未兑换的礼品卡可随时删除并全额退回；已兑换的礼品卡按 1:1 计入接收方的调用余额（不可提现）。',
   'oauth.sharing.giftCardsActiveCount': '生效中 {count} / {max}',
   'oauth.sharing.giftCardAmountLabel': '礼品卡金额 (USD)',
+  'oauth.sharing.giftCardMinAmount': '最低创建金额 {amount}',
   'oauth.sharing.giftCardNoteLabel': '备注（可选）',
   'oauth.sharing.giftCardNotePlaceholder': '添加备注',
   'oauth.sharing.giftCardSubmit': '创建礼品卡',
@@ -2895,6 +2897,7 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.giftCardsHint': 'Creating a gift card deducts from your available sharing earnings immediately. Unredeemed cards can be deleted anytime for a full refund; redeemed cards credit the recipient\'s usage balance 1:1 (non-withdrawable).',
   'oauth.sharing.giftCardsActiveCount': '{count} / {max} active',
   'oauth.sharing.giftCardAmountLabel': 'Gift card amount (USD)',
+  'oauth.sharing.giftCardMinAmount': 'Minimum gift card amount {amount}',
   'oauth.sharing.giftCardNoteLabel': 'Note (optional)',
   'oauth.sharing.giftCardNotePlaceholder': 'Add a note',
   'oauth.sharing.giftCardSubmit': 'Create Gift Card',

@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "Crear una tarjeta de regalo descuenta al instante de tus ganancias de uso compartido disponibles; las tarjetas sin canjear se pueden eliminar en cualquier momento con reembolso total; las tarjetas canjeadas acreditan 1:1 el saldo de uso del destinatario (no retirable).",
   "oauth.sharing.giftCardsActiveCount": "{count} / {max} activas",
   "oauth.sharing.giftCardAmountLabel": "Importe de la tarjeta de regalo (USD)",
+  "oauth.sharing.giftCardMinAmount": "Importe mínimo de tarjeta de regalo {amount}",
   "oauth.sharing.giftCardNoteLabel": "Nota (opcional)",
   "oauth.sharing.giftCardNotePlaceholder": "Añade una nota",
   "oauth.sharing.giftCardSubmit": "Crear tarjeta de regalo",

@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "기프트 카드를 만들면 사용 가능한 공유 수익에서 즉시 차감됩니다. 미사용 카드는 언제든 삭제하여 전액 환불받을 수 있으며, 사용된 카드는 수령인의 사용 잔액에 1:1로 적립됩니다(출금 불가).",
   "oauth.sharing.giftCardsActiveCount": "활성 {count} / {max}",
   "oauth.sharing.giftCardAmountLabel": "기프트 카드 금액 (USD)",
+  "oauth.sharing.giftCardMinAmount": "기프트 카드 최소 생성 금액 {amount}",
   "oauth.sharing.giftCardNoteLabel": "메모(선택)",
   "oauth.sharing.giftCardNotePlaceholder": "메모 추가",
   "oauth.sharing.giftCardSubmit": "기프트 카드 만들기",

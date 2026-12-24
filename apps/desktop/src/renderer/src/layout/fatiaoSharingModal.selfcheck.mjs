@@ -1060,8 +1060,8 @@ try {
       ...baseSnapshot().earnings,
       availableUsd: '5.00000000',
       availableUnits: '500000000',
-      minGiftCardUnits: '1000000',
-      minGiftCardUsd: '0.01000000',
+      minGiftCardUnits: '500000000',
+      minGiftCardUsd: '5.00000000',
       maxActiveGiftCards: 50,
       activeGiftCardCount: 2,
     },
@@ -1112,8 +1112,8 @@ try {
       giftCards: undefined,
       earnings: {
         ...giftSnapshotBase.earnings,
-        min_gift_card_units: '1000000',
-        min_gift_card_usd: '0.01000000',
+        min_gift_card_units: '500000000',
+        min_gift_card_usd: '5.00000000',
         max_active_gift_cards: 50,
         active_gift_card_count: 2,
       },
@@ -1133,11 +1133,12 @@ try {
     },
   })
   check('normalize preserves gift card summary limits/count',
-    giftNorm?.earnings?.minGiftCardUnits === '1000000' &&
-      giftNorm?.earnings?.minGiftCardUsd === '0.01000000' &&
+    giftNorm?.earnings?.minGiftCardUnits === '500000000' &&
+      giftNorm?.earnings?.minGiftCardUsd === '5.00000000' &&
       giftNorm?.earnings?.maxActiveGiftCards === 50 &&
       giftNorm?.earnings?.activeGiftCardCount === 2 &&
-      snakeGiftNorm?.earnings?.minGiftCardUnits === '1000000' &&
+      snakeGiftNorm?.earnings?.minGiftCardUnits === '500000000' &&
+      snakeGiftNorm?.earnings?.minGiftCardUsd === '5.00000000' &&
       snakeGiftNorm?.earnings?.maxActiveGiftCards === 50 &&
       snakeGiftNorm?.earnings?.activeGiftCardCount === 2,
     JSON.stringify({ gift: giftNorm?.earnings, snake: snakeGiftNorm?.earnings }))
@@ -1171,21 +1172,66 @@ try {
       byProp(tree, 'data-ft-sharing-tab', 'giftCards').length === 1)
   byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
   tree = render()
-  check('giftCards pane renders hint and active count X / 50',
+  check('giftCards pane renders hint, $5.00 minimum hint, and active count X / 50',
     byProp(tree, 'data-ft-sharing-pane', 'giftCards').length === 1 &&
       byProp(tree, 'data-ft-sharing-giftcard-hint', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-min', '1').length === 1 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-min', '1')[0])).join('') ===
+        t('en', 'oauth.sharing.giftCardMinAmount', { amount: '$5.00' }) &&
       byProp(tree, 'data-ft-sharing-giftcard-active-count', '1').length === 1 &&
       texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0])).join('').includes('2 / 50'),
-    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0] ?? { children: [] })).join('')))
+    JSON.stringify({
+      min: texts(walk(byProp(tree, 'data-ft-sharing-giftcard-min', '1')[0] ?? { children: [] })).join(''),
+      count: texts(walk(byProp(tree, 'data-ft-sharing-giftcard-active-count', '1')[0] ?? { children: [] })).join(''),
+    }))
+
+  // proactive min hint: configured and omitted fallback in en + zh
+  {
+    currentSnapshot = giftSnapshotBase
+    let zhTree = await mount(props({ locale: 'zh' }))
+    byProp(zhTree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+    zhTree = render(props({ locale: 'zh' }))
+    check('gift card min hint renders $5.00 in zh when configured',
+      byProp(zhTree, 'data-ft-sharing-giftcard-min', '1').length === 1 &&
+        texts(walk(byProp(zhTree, 'data-ft-sharing-giftcard-min', '1')[0])).join('') ===
+          t('zh', 'oauth.sharing.giftCardMinAmount', { amount: '$5.00' }),
+      texts(walk(byProp(zhTree, 'data-ft-sharing-giftcard-min', '1')[0] ?? { children: [] })).join(''))
+
+    const omittedEarnings = { ...giftSnapshotBase.earnings }
+    delete omittedEarnings.minGiftCardUnits
+    delete omittedEarnings.minGiftCardUsd
+    currentSnapshot = { ...giftSnapshotBase, earnings: omittedEarnings }
+    for (const locale of ['en', 'zh']) {
+      let fallbackTree = await mount(props({ locale }))
+      byProp(fallbackTree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+      fallbackTree = render(props({ locale }))
+      check(`gift card min hint falls back to $5.00 in ${locale} when limits are omitted`,
+        byProp(fallbackTree, 'data-ft-sharing-giftcard-min', '1').length === 1 &&
+          texts(walk(byProp(fallbackTree, 'data-ft-sharing-giftcard-min', '1')[0])).join('') ===
+            t(locale, 'oauth.sharing.giftCardMinAmount', { amount: '$5.00' }),
+        texts(walk(byProp(fallbackTree, 'data-ft-sharing-giftcard-min', '1')[0] ?? { children: [] })).join(''))
+    }
+    currentSnapshot = giftSnapshotBase
+    tree = await mount()
+    byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+    tree = render()
+  }
 
   console.log('\n[13] gift cards — validation + max fill + create/copy')
   check('gift card submit disabled initially', byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
-  byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '0.005' } })
+  byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '4.99' } })
   tree = render()
-  check('amount < $0.01 rejected and submit disabled',
+  check('amount below $5.00 minimum rejected mentioning $5.00 and submit disabled',
     byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 1 &&
-      texts(tree).join(' ').includes('$0.01') &&
-      byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
+      texts(tree).join(' ').includes('$5.00') &&
+      byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true,
+    texts(tree).join(' '))
+  byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '5.00' } })
+  tree = render()
+  check('amount $5.00 clears the error and enables submit',
+    byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === false,
+    texts(tree).join(' '))
   byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: '5.01' } })
   tree = render()
   check('amount > available rejected and submit disabled',
@@ -1194,8 +1240,9 @@ try {
       byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true)
   byProp(tree, 'data-ft-sharing-giftcard-max', '1')[0].props.onClick()
   tree = render()
-  check('gift card Max fills availableUnits as 5.00',
-    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value === '5.00',
+  check('gift card Max fills availableUnits as 5.00 and clears the error',
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value === '5.00' &&
+      byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 0,
     String(byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value))
   check('valid gift card amount enables submit', byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === false)
   check('note input has maxLength 120', byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0]?.props.maxLength === 120)
@@ -1346,6 +1393,44 @@ try {
     byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 0 &&
       texts(tree).join(' ').includes(t('en', 'oauth.sharing.giftCardDeleteSuccess')) &&
       true)
+
+  // Pre-existing historical < $5.00 active card can still be deleted and refunded.
+  currentSnapshot = giftSnapshotBase
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  const historicalDeleteBtn = byProp(tree, 'data-ft-sharing-giftcard-delete', 'gc-active')[0]
+  check('historical <$5.00 active card renders $2.00 and its delete control',
+    byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active').length === 1 &&
+      !!historicalDeleteBtn &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active')[0])).join(' ').includes('$2.00'),
+    texts(walk(byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active')[0] ?? { children: [] })).join(' '))
+  historicalDeleteBtn.props.onClick()
+  tree = render()
+  check('historical <$5.00 card opens inline delete confirmation mentioning $2.00',
+    byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-active').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-delete-cancel', 'gc-active').length === 1 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-delete-prompt', 'gc-active')[0])).join('').includes('$2.00'),
+    texts(tree).join(' '))
+  const snapshotAfterHistoricalDelete = {
+    ...giftSnapshotBase,
+    earnings: { ...giftSnapshotBase.earnings, activeGiftCardCount: 1 },
+    giftCards: giftSnapshotBase.giftCards.filter((card) => card.id !== 'gc-active'),
+  }
+  deleteGiftCardHandler = async () => ({ ok: true, value: { status: snapshotAfterHistoricalDelete } })
+  calls.length = 0; statusUpdates = []
+  byProp(tree, 'data-ft-sharing-giftcard-delete-confirm', 'gc-active')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? snapshotAfterHistoricalDelete }))
+  const historicalDeleteCall = calls.filter((c) => c.method === 'modelAuthSharingDeleteGiftCard').at(-1)
+  check('confirm delete calls modelAuthSharingDeleteGiftCard for historical <$5.00 card',
+    historicalDeleteCall?.params?.id === 'gc-active',
+    JSON.stringify(historicalDeleteCall?.params))
+  check('historical <$5.00 card delete succeeds and removes the row',
+    byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active').length === 0 &&
+      texts(tree).join(' ').includes(t('en', 'oauth.sharing.giftCardDeleteSuccess')),
+    texts(tree).join(' '))
+
   // active count limit blocks submit
   currentSnapshot = baseSnapshot({
     earnings: { ...baseSnapshot().earnings, availableUsd: '5.00000000', availableUnits: '500000000', maxActiveGiftCards: 1, activeGiftCardCount: 1 },
@@ -1392,9 +1477,67 @@ try {
       byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 0,
     JSON.stringify({ banners: fallbackBanners.map((n) => textOf(n)), created: byProp(tree, 'data-ft-sharing-giftcard-created', '1').length, amount: byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0]?.props.value }))
 
+  // Dynamic server minimum: positive overrides are followed without clamping.
+  console.log('\n[14b] gift cards — dynamic server minimum overrides')
+  for (const c of [
+    {
+      label: 'higher $10.00',
+      minGiftCardUnits: '1000000000',
+      minGiftCardUsd: '10.00000000',
+      availableUsd: '20.00000000',
+      availableUnits: '2000000000',
+      formatted: '$10.00',
+      below: '9.99',
+      valid: '10.00',
+    },
+    {
+      label: 'lower $2.00',
+      minGiftCardUnits: '200000000',
+      minGiftCardUsd: '2.00000000',
+      availableUsd: '5.00000000',
+      availableUnits: '500000000',
+      formatted: '$2.00',
+      below: '1.99',
+      valid: '2.00',
+    },
+  ]) {
+    currentSnapshot = {
+      ...giftSnapshotBase,
+      earnings: {
+        ...giftSnapshotBase.earnings,
+        minGiftCardUnits: c.minGiftCardUnits,
+        minGiftCardUsd: c.minGiftCardUsd,
+        availableUsd: c.availableUsd,
+        availableUnits: c.availableUnits,
+      },
+    }
+    tree = await mount()
+    byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+    tree = render()
+    check(`dynamic server minimum (${c.label}) renders in proactive hint`,
+      byProp(tree, 'data-ft-sharing-giftcard-min', '1').length === 1 &&
+        texts(walk(byProp(tree, 'data-ft-sharing-giftcard-min', '1')[0])).join('') ===
+          t('en', 'oauth.sharing.giftCardMinAmount', { amount: c.formatted }),
+      texts(walk(byProp(tree, 'data-ft-sharing-giftcard-min', '1')[0] ?? { children: [] })).join(''))
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: c.below } })
+    tree = render()
+    check(`dynamic server minimum (${c.label}) rejects ${c.below} mentioning ${c.formatted}`,
+      byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 1 &&
+        texts(tree).join(' ').includes(c.formatted) &&
+        byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === true,
+      texts(tree).join(' '))
+    byProp(tree, 'data-ft-sharing-giftcard-amount', '1')[0].props.onChange({ target: { value: c.valid } })
+    tree = render()
+    check(`dynamic server minimum (${c.label}) accepts ${c.valid} and enables submit`,
+      byProp(tree, 'data-ft-sharing-giftcard-amount-error', '1').length === 0 &&
+        byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0]?.props.disabled === false,
+      texts(tree).join(' '))
+  }
+  currentSnapshot = giftSnapshotBase
+
   console.log('\n[15] gift card i18n — zh/en + 7 locale packs genuinely translated')
   const giftSharingKeys = [
-    'tabGiftCards', 'giftCardsHint', 'giftCardsActiveCount', 'giftCardAmountLabel', 'giftCardNoteLabel',
+    'tabGiftCards', 'giftCardsHint', 'giftCardsActiveCount', 'giftCardAmountLabel', 'giftCardMinAmount', 'giftCardNoteLabel',
     'giftCardNotePlaceholder', 'giftCardSubmit', 'giftCardCreating', 'giftCardAmountTooSmall',
     'giftCardAmountExceeds', 'giftCardCreatedTitle', 'giftCardCreatedHint', 'giftCardCopy', 'giftCardCopied',
     'giftCardListTitle', 'giftCardListEmpty', 'giftCardStatusActive', 'giftCardStatusRedeemed',

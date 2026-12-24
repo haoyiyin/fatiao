@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "Создание подарочной карты сразу списывает средства из доступного дохода от совместного использования; неактивированные карты можно удалить в любой момент с полным возвратом; активированные карты зачисляются 1:1 на баланс использования получателя (без вывода).",
   "oauth.sharing.giftCardsActiveCount": "Активно {count} / {max}",
   "oauth.sharing.giftCardAmountLabel": "Сумма подарочной карты (USD)",
+  "oauth.sharing.giftCardMinAmount": "Минимальная сумма подарочной карты {amount}",
   "oauth.sharing.giftCardNoteLabel": "Примечание (необязательно)",
   "oauth.sharing.giftCardNotePlaceholder": "Добавьте примечание",
   "oauth.sharing.giftCardSubmit": "Создать подарочную карту",
