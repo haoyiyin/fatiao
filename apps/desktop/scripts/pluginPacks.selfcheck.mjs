@@ -203,20 +203,6 @@ for (const slug of slugs) {
   if (existsSync(worker)) workers.push(worker)
 }
 
-// todo dock contract (2026-09-28 user decision): the task list belongs to the
-// agent, so the UI must not cycle a task's status or show a per-row "running"
-// spinner; the per-row × delete (todoRemove + deleteHint) IS wanted and must
-// stay. Guard by source, because the dry-run above only proves it renders.
-check('todo dock is agent-owned (no status cycling, delete kept)', () => {
-  const src = readFileSync(join(ROOT, 'resources/plugins/todo/ui/client.js'), 'utf8')
-  for (const banned of ["host.call('todoUpdate'", 'antd.Spin', 'cycleHint']) {
-    assert(!src.includes(banned), `todo ui/client.js must not contain ${banned}`)
-  }
-  for (const required of ["host.call('todoRemove'", 'deleteHint']) {
-    assert(src.includes(required), `todo ui/client.js must keep ${required}`)
-  }
-})
-
 check('pythonenv.mjs copies are byte-identical', () => {
   const unique = new Set(pythonenvHashes.values())
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)

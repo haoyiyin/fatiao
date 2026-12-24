@@ -42,7 +42,7 @@ changes, and a pack reload must not leak listeners).
 | `net.fetch(url, init)` | HTTP **to loopback only** (`127.0.0.1` / `localhost` / `[::1]`); 15 s, 16 MiB, redirects re-checked per hop. Envelope: `{ok:true, value:{status, headers, body:Uint8Array}}` — or `{ok:false, message}`. The intended bridge to a local daemon your backend spawns. |
 | `settings.locale` | a **live accessor** (getter) reading the current locale — read it while rendering; see the note under the table. |
 | `fatiao.composer.getDraft()` / `.setDraft(text)` / `.pushAttachment(a)` | drive the composer of the live session (works on both the chat page and the new-task page). |
-| `fatiao.ask.raise({header, question, options, multiSelect?})` / `.result(askId)` | raise the host ask-user UI yourself (same registry as the `ask` pack; owner-passed UIs still prefer `plugin_ask_question`). |
+| `fatiao.ask.raise({header, question, options, multiSelect?})` / `.result(askId)` | raise the host ask-user UI yourself (same registry as the host ask tool; owner-passed UIs still prefer `ask_question`). |
 | `fatiao.on(event, opts|cb, cb?)` / `.off` | the host event bus (allowlist: `agent:done`, `agent:error`, `todo:updated`, `session:switched`, `artifact:created`, `tool:call`, `tool:result`, `plugin:enabled`, `plugin:disabled`, `pane:replaced`). Pass `{sessionId}` — the ambient session id is not set for you. |
 
 **Two failure styles — do not mix them up.** `ctx.host.call` (PORT A) **throws** when your backend answers

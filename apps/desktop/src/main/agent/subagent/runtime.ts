@@ -1,36 +1,47 @@
-// subagent/subagentRuntime.js — ported subagent engine + preset policy.
+// subagent/runtime.ts — host-owned subagent engine + preset policy (issue #117).
 //
-// Faithful port of apps/desktop/src/main/agent/subagent/:
-//   types.ts (constants, schemas, appendCapped, friendlySubagentError)
-//   SubagentManager.ts (per-session queue/cap/emit/persist/runOne)
-//   subagentPolicy.ts (max-concurrent clamp + presets parse/format)
-//
-// Plain ESM, node core only: this module is imported by backend.js, which runs
-// in BOTH seats (Electron main and the sandboxed agent worker). Children are
-// spawned by the caller through an injected spawnChild fn; this file never
-// constructs a child session.
+// Port of the subagent pack's subagentRuntime.js (itself ported from the old
+// host subagent engine). Plain Node core only; child sessions are injected by
+// the caller through `spawnChild`.
 
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { SubagentAgentView, SubagentStatus } from '../types'
 
-// ── Tool names + constants (ported from types.ts) ──
-// Registry ids of the agent-seat tools (the model-facing api names are
-// plugin_subagent_agent / _result / _steer; the registry ids below are what
-// host-side name checks use).
-
-export const AGENT_TOOL_NAME = 'plugin.subagent.agent'
-export const GET_SUBAGENT_RESULT_TOOL_NAME = 'plugin.subagent.result'
-export const STEER_SUBAGENT_TOOL_NAME = 'plugin.subagent.steer'
+export const SUBAGENT_SPAWN_TOOL_NAME = 'subagent_spawn'
+export const SUBAGENT_RESULT_TOOL_NAME = 'subagent_result'
+export const SUBAGENT_STEER_TOOL_NAME = 'subagent_steer'
 
 export const SUBAGENT_TOOL_NAMES = [
-  AGENT_TOOL_NAME,
-  GET_SUBAGENT_RESULT_TOOL_NAME,
-  STEER_SUBAGENT_TOOL_NAME,
-]
+  SUBAGENT_SPAWN_TOOL_NAME,
+  SUBAGENT_RESULT_TOOL_NAME,
+  SUBAGENT_STEER_TOOL_NAME,
+] as const
 
-export function isSubagentToolName(name) {
-  return SUBAGENT_TOOL_NAMES.includes(name)
+export const LEGACY_SUBAGENT_TOOL_NAMES = [
+  'plugin.subagent.agent',
+  'plugin.subagent.result',
+  'plugin.subagent.steer',
+  'plugin_subagent_agent',
+  'plugin_subagent_result',
+  'plugin_subagent_steer',
+] as const
+
+// Legacy aliases kept for host callers that still import the old names.
+export const AGENT_TOOL_NAME = SUBAGENT_SPAWN_TOOL_NAME
+export const GET_SUBAGENT_RESULT_TOOL_NAME = SUBAGENT_RESULT_TOOL_NAME
+export const STEER_SUBAGENT_TOOL_NAME = SUBAGENT_STEER_TOOL_NAME
+
+export function isSubagentToolName(name: string): boolean {
+  if (typeof name !== 'string') return false
+  if ((SUBAGENT_TOOL_NAMES as readonly string[]).includes(name)) return true
+  if ((LEGACY_SUBAGENT_TOOL_NAMES as readonly string[]).includes(name)) return true
+  return (
+    name.startsWith('subagent_') ||
+    name.startsWith('plugin.subagent.') ||
+    name.startsWith('plugin_subagent_')
+  )
 }
 
 export const TEXT_CAP = 8000
@@ -38,37 +49,28 @@ export const TEXT_CAP = 8000
 export const MAX_CONCURRENT = 10
 export const EMIT_THROTTLE_MS = 200
 
-/**
- * Session-dir snapshot the host re-reads on re-subscribe. The legacy
- * pi-subagents-state.json is only honored as a fallback so an existing data
- * dir keeps its dock snapshot; the first write migrates it (see
- * migrateSubagentStateFile). Keep in sync with
- * apps/desktop/src/main/session/sessionLayout.ts.
- */
 export const SUBAGENT_STATE_FILE = 'subagents-state.json'
 export const LEGACY_SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
 
-/** Move a legacy snapshot onto the new name; never destroys anything. */
-export function migrateSubagentStateFile(sessionCwd) {
+export function migrateSubagentStateFile(sessionCwd: string): void {
   try {
     const next = join(sessionCwd, SUBAGENT_STATE_FILE)
     const legacy = join(sessionCwd, LEGACY_SUBAGENT_STATE_FILE)
     if (!existsSync(legacy) || existsSync(next)) return
     renameSync(legacy, next)
   } catch {
-    // best-effort migration — a failure leaves the legacy file untouched and
-    // the host still reads it through its own fallback
+    // best-effort migration — a failure leaves the legacy file untouched
   }
 }
 
-export function appendCapped(prev, delta, cap = TEXT_CAP) {
+export function appendCapped(prev: string, delta: string, cap = TEXT_CAP): string {
   const next = prev + delta
   if (next.length <= cap) return next
   return next.slice(next.length - cap)
 }
 
 /** Map internal cancel/error codes to user-facing copy (UI + tool results). */
-export function friendlySubagentError(error, localeHint) {
+export function friendlySubagentError(error: string | undefined, localeHint?: string): string | undefined {
   if (!error) return undefined
   const raw = error.trim()
   if (!raw) return undefined
@@ -83,13 +85,12 @@ export function friendlySubagentError(error, localeHint) {
   ) {
     if (key === 'session_delete') return zh ? '会话已删除' : 'Session deleted'
     if (key === 'superseded') return zh ? '已被新任务取代' : 'Replaced by a newer run'
-    // parent stop / normal cancel
     return zh ? '已停止' : 'Stopped'
   }
   return raw
 }
 
-// ── Parameter schemas (ported from types.ts typebox shapes → JSON Schema) ──
+// ── Parameter schemas (JSON Schema) ──
 
 export const AgentParamsSchema = {
   type: 'object',
@@ -131,7 +132,25 @@ export const SteerParamsSchema = {
   required: ['agent_id', 'message'],
 }
 
-// ── Presets policy (ported from subagentPolicy.ts) ──
+export const SubagentSpawnParamsSchema = AgentParamsSchema
+export const SubagentResultParamsSchema = GetResultParamsSchema
+export const SubagentSteerParamsSchema = SteerParamsSchema
+
+// ── Presets policy ──
+
+export interface SubagentPreset {
+  name: string
+  prompt: string
+  description?: string
+  model?: string
+  maxTurns?: number
+  timeoutMs?: number
+}
+
+export interface SubagentConfig {
+  maxConcurrent: number
+  presets: SubagentPreset[]
+}
 
 const DEFAULT_MAX = 10
 const MAX_PRESET_NAME = 80
@@ -144,31 +163,19 @@ const MAX_MAX_TURNS = 100
 const MIN_TIMEOUT_MS = 1000
 const MAX_TIMEOUT_MS = 3600000
 
-function isRecord(v) {
+function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 /** Own `max-concurrent` config (1–10); invalid/missing → 10. */
-export function resolveMaxConcurrent(config) {
-  const v = isRecord(config) ? config['max-concurrent'] : undefined
+export function resolveMaxConcurrent(config: unknown): number {
+  const v = isRecord(config) ? config['max-concurrent'] ?? config.maxConcurrent : undefined
   if (typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 10) return v
   return DEFAULT_MAX
 }
 
-/**
- * Parse the pack's `presets` config string (JSON array of {name, prompt}).
- * Bad JSON / bad entries skipped (fail-open), capped at 20.
- */
-export function parsePluginSubagentPresets(raw) {
-  if (typeof raw !== 'string') return []
-  let arr
-  try {
-    arr = JSON.parse(raw)
-  } catch {
-    return []
-  }
-  if (!Array.isArray(arr)) return []
-  const out = []
+export function validateSubagentPresetsArray(arr: unknown[]): SubagentPreset[] {
+  const out: SubagentPreset[] = []
   for (const item of arr) {
     if (out.length >= MAX_PRESETS) return out
     if (!isRecord(item)) continue
@@ -180,21 +187,32 @@ export function parsePluginSubagentPresets(raw) {
     const timeoutMs = item.timeoutMs
     if (
       maxTurns !== undefined &&
-      (typeof maxTurns !== 'number' || !Number.isInteger(maxTurns) ||
-        maxTurns < MIN_MAX_TURNS || maxTurns > MAX_MAX_TURNS)
-    ) continue
+      (typeof maxTurns !== 'number' ||
+        !Number.isInteger(maxTurns) ||
+        maxTurns < MIN_MAX_TURNS ||
+        maxTurns > MAX_MAX_TURNS)
+    ) {
+      continue
+    }
     if (
       timeoutMs !== undefined &&
-      (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) ||
-        timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS)
-    ) continue
+      (typeof timeoutMs !== 'number' ||
+        !Number.isInteger(timeoutMs) ||
+        timeoutMs < MIN_TIMEOUT_MS ||
+        timeoutMs > MAX_TIMEOUT_MS)
+    ) {
+      continue
+    }
     const description = item.description
     const model = item.model
     if (
       description !== undefined &&
-      (typeof description !== 'string' || description.length < 1 ||
+      (typeof description !== 'string' ||
+        description.length < 1 ||
         description.length > MAX_PRESET_DESCRIPTION)
-    ) continue
+    ) {
+      continue
+    }
     if (model !== undefined && (typeof model !== 'string' || model.length > MAX_PRESET_MODEL)) continue
     out.push({
       name,
@@ -208,17 +226,36 @@ export function parsePluginSubagentPresets(raw) {
   return out
 }
 
-export function presetsFromConfig(config) {
+/**
+ * Parse the pack's `presets` config string (JSON array of {name, prompt}).
+ * Bad JSON / bad entries skipped (fail-open), capped at 20.
+ */
+export function parsePluginSubagentPresets(raw: unknown): SubagentPreset[] {
+  let arr: unknown
+  if (Array.isArray(raw)) arr = raw
+  else if (typeof raw !== 'string') return []
+  else {
+    try {
+      arr = JSON.parse(raw)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(arr)) return []
+  return validateSubagentPresetsArray(arr)
+}
+
+export function presetsFromConfig(config: unknown): SubagentPreset[] {
   return parsePluginSubagentPresets(isRecord(config) ? config.presets : undefined)
 }
 
 /**
  * Render presets as a system-prompt appendix (verbatim host copy). '' when none.
  */
-export function formatPresetsForPrompt(presets) {
+export function formatPresetsForPrompt(presets: SubagentPreset[]): string {
   if (presets.length === 0) return ''
   const entries = presets.map((p) => {
-    const hints = []
+    const hints: string[] = []
     if (p.maxTurns !== undefined) hints.push(`max_turns ${p.maxTurns}`)
     if (p.timeoutMs !== undefined) hints.push(`timeout ${Math.round(p.timeoutMs / 1000)}s`)
     const suffix = hints.length ? `（${hints.join('，')}）` : ''
@@ -235,18 +272,64 @@ export function formatPresetsForPrompt(presets) {
   )
 }
 
-// ── SubagentManager (ported from SubagentManager.ts) ──
+// ── SubagentManager ──
+
+export interface ChildHandle {
+  done: Promise<{ ok: boolean; text?: string; error?: string }>
+  abort: () => Promise<void> | void
+  dispose: () => void
+  steer?: (message: string) => Promise<void> | void
+  session?: unknown
+}
+
+export interface SpawnChildOpts {
+  agentId: string
+  prompt: string
+  name: string
+  description: string
+  signal: AbortSignal
+  onTextDelta: (delta: string) => void
+  onToolActivity: (toolName: string) => void
+}
+
+export interface SubagentManagerOpts {
+  parentSessionId: string
+  parentRunId?: string | null
+  sessionCwd?: string
+  maxConcurrent?: number
+  signal?: AbortSignal
+  emit?: (event: unknown) => void
+  spawnChild?: (opts: SpawnChildOpts) => Promise<ChildHandle> | ChildHandle
+}
+
+interface AgentRecord {
+  id: string
+  name: string
+  description: string
+  status: SubagentStatus
+  text: string
+  prompt: string
+  controller: AbortController
+  waiters: Array<(v: SubagentAgentView) => void>
+  activeTool?: string
+  error?: string
+  startedAt?: number
+  endedAt?: number
+  session?: { abort?: () => Promise<void> | void; dispose?: () => void; steer?: (m: string) => unknown }
+  runPromise?: Promise<void>
+}
 
 export class SubagentManager {
-  constructor(opts) {
-    this.opts = opts
-    this.agents = new Map()
-    this.queue = []
-    this.running = 0
-    this.lastEmit = 0
-    this.emitTimer = null
-    this.closed = false
+  opts: SubagentManagerOpts
+  agents = new Map<string, AgentRecord>()
+  queue: string[] = []
+  running = 0
+  lastEmit = 0
+  emitTimer: ReturnType<typeof setTimeout> | null = null
+  closed = false
 
+  constructor(opts: SubagentManagerOpts) {
+    this.opts = opts
     if (opts.signal) {
       if (opts.signal.aborted) {
         this.closed = true
@@ -256,19 +339,18 @@ export class SubagentManager {
     }
   }
 
-  snapshot() {
+  snapshot(): SubagentAgentView[] {
     return [...this.agents.values()].map((a) => this.toView(a))
   }
 
-  toView(a) {
-    // Keep raw error codes; UI/tool layer maps via friendlySubagentError + locale
+  toView(a: AgentRecord): SubagentAgentView {
     return {
       id: a.id,
       name: a.name,
       description: a.description,
       status: a.status,
       text: a.text,
-      activity: a.activeTool ? '⏳ ' + a.activeTool : (a.text ? a.text.slice(-80) : undefined),
+      activity: a.activeTool ? '⏳ ' + a.activeTool : a.text ? a.text.slice(-80) : undefined,
       ...(a.activeTool ? { activeTool: a.activeTool } : {}),
       ...(a.error ? { error: a.error } : {}),
       ...(a.startedAt ? { startedAt: a.startedAt } : {}),
@@ -276,7 +358,7 @@ export class SubagentManager {
     }
   }
 
-  emitSnapshot(force = false) {
+  emitSnapshot(force = false): void {
     const now = Date.now()
     if (!force && now - this.lastEmit < EMIT_THROTTLE_MS) {
       if (!this.emitTimer) {
@@ -304,34 +386,32 @@ export class SubagentManager {
     this.persistState(now)
   }
 
-  persistState(ts) {
+  persistState(ts: number): void {
     const sessionCwd = this.opts.sessionCwd
     if (!sessionCwd) return
     try {
       mkdirSync(sessionCwd, { recursive: true })
-      // Silent first-write migration: an existing data dir holds the legacy
-      // name; move it so old and new sessions end up on the same file.
       migrateSubagentStateFile(sessionCwd)
       writeFileSync(
         join(sessionCwd, SUBAGENT_STATE_FILE),
-        JSON.stringify({
-          agents: this.snapshot(),
-          ts,
-        }),
+        JSON.stringify({ agents: this.snapshot(), ts }),
       )
     } catch {
-      // best-effort persistence — never crash a run over a snapshot write
+      // best-effort persistence
     }
   }
 
-  spawnWithPrompt(params) {
-    if (this.closed) {
-      throw new Error('parent run ended; cannot spawn subagent')
-    }
+  spawnWithPrompt(params: {
+    name: string
+    prompt: string
+    description: string
+    runInBackground?: boolean
+  }): { agent_id: string; name: string; status: SubagentStatus; done?: Promise<SubagentAgentView> } {
+    if (this.closed) throw new Error('parent run ended; cannot spawn subagent')
     const id = `sub_${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const controller = new AbortController()
 
-    const rec = {
+    const rec: AgentRecord = {
       id,
       name: params.name.trim() || 'Agent',
       description: params.description.trim() || 'task',
@@ -359,7 +439,7 @@ export class SubagentManager {
     return { agent_id: id, name: rec.name, status: rec.status }
   }
 
-  async waitUntilDone(agentId) {
+  async waitUntilDone(agentId: string): Promise<SubagentAgentView> {
     const rec = this.agents.get(agentId)
     if (!rec) throw new Error(`unknown agent_id: ${agentId}`)
     if (rec.status === 'completed' || rec.status === 'failed' || rec.status === 'cancelled') {
@@ -370,14 +450,14 @@ export class SubagentManager {
     })
   }
 
-  async getResult(agentId, wait = false) {
+  async getResult(agentId: string, wait = false): Promise<SubagentAgentView> {
     const rec = this.agents.get(agentId)
     if (!rec) throw new Error(`unknown agent_id: ${agentId}`)
     if (wait) return this.waitUntilDone(agentId)
     return this.toView(rec)
   }
 
-  async steer(agentId, message) {
+  async steer(agentId: string, message: string): Promise<void> {
     const rec = this.agents.get(agentId)
     if (!rec) throw new Error(`unknown agent_id: ${agentId}`)
     if (rec.status !== 'running' || !rec.session) {
@@ -389,7 +469,7 @@ export class SubagentManager {
     await rec.session.steer(message)
   }
 
-  cancelAll(reason = 'cancelled') {
+  cancelAll(reason = 'cancelled'): void {
     this.closed = true
     for (const id of this.queue) {
       const rec = this.agents.get(id)
@@ -405,25 +485,21 @@ export class SubagentManager {
       if (rec.status !== 'running') continue
       rec.controller.abort()
       const sess = rec.session
-      // Mark cancelled immediately so UI stops spinning even if session.abort hangs.
       rec.status = 'cancelled'
       rec.error = reason
       rec.endedAt = Date.now()
       rec.activeTool = undefined
       this.finishWaiters(rec)
       if (sess) {
-        void sess.abort().catch(() => {})
+        void sess.abort?.()
         try {
-          sess.dispose()
+          sess.dispose?.()
         } catch {
           /* ignore */
         }
         rec.session = undefined
       }
     }
-    // Defensive forced settle: any agent still queued/running (e.g. a hung
-    // handle whose runOne never settles on await handle.done) must still release
-    // the parent's waiters. finishWaiters is idempotent (splices waiters).
     for (const rec of this.agents.values()) {
       if (rec.status === 'queued' || rec.status === 'running') {
         rec.status = 'cancelled'
@@ -436,26 +512,22 @@ export class SubagentManager {
     this.emitSnapshot(true)
   }
 
-  /** True if any agent is still queued/running. */
-  hasActive() {
+  hasActive(): boolean {
     for (const a of this.agents.values()) {
       if (a.status === 'queued' || a.status === 'running') return true
     }
     return false
   }
 
-  /** Cancel all + wait for in-flight runOne finally (bounded). */
-  async cancelAndDrain(reason = 'cancelled', timeoutMs = 8000) {
+  async cancelAndDrain(reason = 'cancelled', timeoutMs = 8000): Promise<void> {
     this.cancelAll(reason)
-    const pending = [...this.agents.values()]
-      .map((a) => a.runPromise)
-      .filter((p) => !!p)
+    const pending = [...this.agents.values()].map((a) => a.runPromise).filter((p): p is Promise<void> => !!p)
     if (pending.length === 0) return
-    let timer
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
         Promise.allSettled(pending),
-        new Promise((resolve) => {
+        new Promise<void>((resolve) => {
           timer = setTimeout(resolve, timeoutMs)
         }),
       ])
@@ -464,16 +536,16 @@ export class SubagentManager {
     }
   }
 
-  finishWaiters(rec) {
+  finishWaiters(rec: AgentRecord): void {
     const view = this.toView(rec)
     const ws = rec.waiters.splice(0, rec.waiters.length)
     for (const w of ws) w(view)
   }
 
-  pump() {
+  pump(): void {
     const cap = this.opts.maxConcurrent ?? MAX_CONCURRENT
     while (this.running < cap && this.queue.length > 0 && !this.closed) {
-      const id = this.queue.shift()
+      const id = this.queue.shift()!
       const rec = this.agents.get(id)
       if (!rec || rec.status !== 'queued') continue
       this.running++
@@ -482,9 +554,6 @@ export class SubagentManager {
       this.emitSnapshot(true)
       rec.runPromise = this.runOne(rec)
         .finally(() => {
-          // Defensive net: if runOne short-circuited before its final
-          // finishWaiters (throw, or a hang on await handle.done never
-          // settling), settle any waiters still pending. Idempotent.
           if (rec.status === 'queued' || rec.status === 'running') {
             this.finishWaiters(rec)
           }
@@ -496,9 +565,8 @@ export class SubagentManager {
     }
   }
 
-  async runOne(rec) {
+  async runOne(rec: AgentRecord): Promise<void> {
     const signal = rec.controller.signal
-    // Abort before session create (stop mid-queue-start)
     if (signal.aborted || this.closed) {
       if (rec.status === 'running' || rec.status === 'queued') {
         rec.status = 'cancelled'
@@ -521,16 +589,15 @@ export class SubagentManager {
         name: rec.name,
         description: rec.description,
         signal,
-        onTextDelta: (delta) => {
+        onTextDelta: (delta: string) => {
           rec.text = appendCapped(rec.text, delta)
           this.emitSnapshot(false)
         },
-        onToolActivity: (toolName) => {
+        onToolActivity: (toolName: string) => {
           rec.activeTool = toolName
           this.emitSnapshot(false)
         },
       })
-      // Stop may have fired while spawn was in flight
       if (signal.aborted || this.closed || rec.status === 'cancelled') {
         try {
           await handle.abort()
@@ -554,13 +621,12 @@ export class SubagentManager {
         return
       }
 
-      rec.session = handle
+      rec.session = handle as AgentRecord['session']
 
       const result = await handle.done
       rec.activeTool = undefined
       rec.endedAt = Date.now()
-      // cancelAll may flip status during await — re-read
-      const statusAfter = rec.status
+      const statusAfter = rec.status as SubagentStatus
       if (statusAfter === 'cancelled' || signal.aborted || result.error === 'cancelled') {
         rec.status = 'cancelled'
         rec.error = rec.error || result.error || 'cancelled'

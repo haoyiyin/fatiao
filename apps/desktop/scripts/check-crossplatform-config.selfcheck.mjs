@@ -220,12 +220,9 @@ const IN_REPO_WORKSHOP_ONLY = ['knowledge', 'proactive']
 const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
   'agent-phone',
-  'ask',
   'automation',
-  'browser',
   'computer-use',
   'evolution',
-  'file',
   'locale-ar',
   'locale-es',
   'locale-ja',
@@ -249,9 +246,7 @@ const EXPECTED_BUNDLED = [
   'provider-qwen',
   'provider-xai',
   'provider-zai',
-  'subagent',
   'three-tone-chime',
-  'todo',
   'voice-input',
 ].sort()
 const sortedEq = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')

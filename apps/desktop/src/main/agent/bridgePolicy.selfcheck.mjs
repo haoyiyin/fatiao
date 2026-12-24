@@ -181,8 +181,8 @@ function seedFamily(root, slug, cap, tools) {
 }
 
 // ── 6. Declared family gate (dataRoot-aware disk packs) ──
-// Root A: all families enabled → familyToolNames carries the names; risk and
-// capability reverse-lookup follow the owner pack's tools.json.
+// Root A: windowsOps + web are still pack-declared families; browser/file are
+// host-owned modules since #117 and must NOT be re-declared as pack families.
 const rootA = mkdtempSync(join(tmpdir(), 'fatiao-family-a-'))
 try {
   seedFamily(rootA, 'windows', 'windowsOps', [
@@ -207,9 +207,7 @@ try {
   // expectations flip with the host platform (see familyTools.readFamilyDecls).
   const winHost = process.platform === 'win32'
   const names = familyToolNames(rootA)
-  for (const t of ['browser.open', 'web.fetch', 'file.search']) {
-    check(names.has(t), `familyToolNames includes ${t} when all enabled`)
-  }
+  check(names.has('web.fetch'), 'familyToolNames includes web.fetch when enabled')
   if (winHost) {
     check(names.has('mouse.moveTo'), 'familyToolNames includes mouse.moveTo on Windows')
     check(names.has('key.sendText'), 'familyToolNames includes key.sendText (windowsOps)')
@@ -217,15 +215,15 @@ try {
     check(!names.has('mouse.moveTo'), 'familyToolNames excludes mouse.moveTo off Windows')
     check(!names.has('key.sendText'), 'familyToolNames excludes key.sendText off Windows')
   }
-  check(names.has('browser.click'), 'familyToolNames includes browser.click')
   check(names.has('web.search'), 'familyToolNames includes web.search')
-  check(names.has('file.grep'), 'familyToolNames includes file.grep')
+  // #117: retired family packs cannot re-claim browser/file declarations.
+  check(!names.has('browser.open') && !names.has('browser.click'), 'familyToolNames ignores browser.* pack declarations (#117 host-owned)')
+  check(!names.has('file.search') && !names.has('file.grep'), 'familyToolNames ignores file.* pack declarations (#117 host-owned)')
 
   // Risk map from owner tools.json (via setBridgeDataRoot → familyRiskMap).
   setBridgeDataRoot(rootA)
-  check(riskForTool('browser.open') === 'network', 'riskForTool(browser.open) → network')
   check(riskForTool('web.fetch') === 'network', 'riskForTool(web.fetch) → network')
-  check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
+  check(riskForTool('browser.open') === 'none', 'riskForTool(browser.open) → none from family map (host-owned)')
   if (winHost) {
     check(riskForTool('mouse.moveTo') === 'input', 'riskForTool(mouse.moveTo) → input')
   } else {
@@ -233,9 +231,9 @@ try {
   }
 
   // Capability reverse lookup — which capability gates this declared name?
-  check(toolCapability('browser.open', rootA) === 'browser', 'toolCapability(browser.open) → browser')
-  check(toolCapability('file.search', rootA) === 'file', 'toolCapability(file.search) → file')
   check(toolCapability('web.fetch', rootA) === 'web', 'toolCapability(web.fetch) → web')
+  check(toolCapability('browser.open', rootA) === null, 'toolCapability(browser.open) → null (host-owned module)')
+  check(toolCapability('file.search', rootA) === null, 'toolCapability(file.search) → null (host-owned module)')
   check(toolCapability('totally.made.up.tool', rootA) === null, 'toolCapability(unknown name) → null')
   if (winHost) {
     check(toolCapability('mouse.moveTo', rootA) === 'windowsOps', 'toolCapability(mouse.moveTo) → windowsOps')
@@ -248,9 +246,9 @@ try {
 
   const bridged = allBridgedRegistryNames(rootA)
   check(bridged.includes('mouse.moveTo') === winHost, 'allBridgedRegistryNames mouse.moveTo follows the host platform')
-  check(bridged.includes('browser.open'), 'allBridgedRegistryNames includes browser.open')
   check(bridged.includes('web.fetch'), 'allBridgedRegistryNames includes web.fetch')
-  check(bridged.includes('file.search'), 'allBridgedRegistryNames includes file.search')
+  check(!bridged.includes('browser.open'), 'allBridgedRegistryNames ignores browser.* pack declarations')
+  check(!bridged.includes('file.search'), 'allBridgedRegistryNames ignores file.* pack declarations')
   check(bridged.includes('skill.list'), 'allBridgedRegistryNames includes skill.list (registered)')
   check(!bridged.includes('process.kill'), 'allBridgedRegistryNames(rootA) still excludes process.kill')
 
@@ -261,7 +259,7 @@ try {
 
 // Root B: same packs seeded, then windows disabled BEFORE the first
 // familyToolNames call (familyTools caches per dataRoot, so disable on a fresh
-// root to force a cache miss). mouse.* must vanish; the other families remain.
+// root to force a cache miss). mouse.* must vanish; web remains.
 const rootB = mkdtempSync(join(tmpdir(), 'fatiao-family-b-'))
 try {
   seedFamily(rootB, 'windows', 'windowsOps', [
@@ -285,9 +283,9 @@ try {
   setPluginDisabledKey(rootB, 'windows', true)
 
   check(!familyToolNames(rootB).has('mouse.moveTo'), 'familyToolNames omits mouse.moveTo when windows pack disabled')
-  check(familyToolNames(rootB).has('file.search'), 'familyToolNames still includes file.search when windows pack disabled')
+  check(familyToolNames(rootB).has('web.search'), 'familyToolNames still includes web.search when windows pack disabled')
   check(!allBridgedRegistryNames(rootB).includes('mouse.moveTo'), 'allBridgedRegistryNames omits mouse.moveTo when windows pack disabled')
-  check(allBridgedRegistryNames(rootB).includes('file.search'), 'allBridgedRegistryNames keeps file.search when windows pack disabled')
+  check(allBridgedRegistryNames(rootB).includes('web.search'), 'allBridgedRegistryNames keeps web.search when windows pack disabled')
   check(toolCapability('mouse.moveTo', rootB) === null, 'toolCapability(mouse.moveTo) → null when windows pack disabled')
 } finally {
   rmSync(rootB, { recursive: true, force: true })

@@ -167,6 +167,8 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   'skill_list',
   'plugin_list',
   'plugin_knowledge_ask',
+  'todo',
+  'ask_question',
   'plugin_todo_todo',
   'plugin_ask_question',
   // #8 — a chat reaction is UI-only cosmetic data: it never reads the

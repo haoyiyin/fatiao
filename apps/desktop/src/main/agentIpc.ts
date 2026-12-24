@@ -197,8 +197,11 @@ export function cancelAgentRun(
   skipDrain.add(sessionId)
   const aborted = runRegistry.abortRun(sessionId)
   endApprovalRunContext(sessionId)
-  // Child draining is pack-owned: the run's abort settles the parent pi session,
-  // which fires the subagent pack's `agent_settled` hook (cancelAndDrain).
+  // Host-owned subagents (#117): cancel directly through the in-process seat's
+  // registry (the worker seat cancels its own children on abort).
+  void import('./agent/piSession')
+    .then((m) => m.cancelDirectSubagents(sessionId, 'cancelled'))
+    .catch(() => {})
   return aborted ? { ok: true } : { ok: true, value: { alreadyIdle: true } }
 }
 
@@ -330,7 +333,7 @@ export function registerAgentIpc(
     const Schema = z.object({
       requestId: z.string().min(1),
       // string | boolean | null (cancel)
-      value: z.union([z.string(), z.boolean(), z.null()]).optional(),
+      value: z.union([z.string(), z.array(z.string()), z.boolean(), z.null()]).optional(),
     })
     const parsed = Schema.safeParse(params)
     if (!parsed.success) {

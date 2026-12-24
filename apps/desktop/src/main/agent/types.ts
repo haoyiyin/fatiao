@@ -73,6 +73,12 @@ export interface AgentResult {
   message?: string
 }
 
+export interface AskUserOptionItem {
+  label: string
+  description?: string
+  preview?: string
+}
+
 export type ToolRisk = 'none' | 'input' | 'mutate' | 'network' | 'secret'
 
 export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
@@ -182,9 +188,11 @@ export type AgentEvent = {
   noticeKey?: string
   /** ask_user HITL */
   requestId?: string
-  askKind?: 'select' | 'input' | 'confirm'
+  askKind?: 'select' | 'multi_select' | 'input' | 'confirm'
   title?: string
   options?: string[]
+  askOptions?: AskUserOptionItem[]
+  allowCustom?: boolean
   placeholder?: string
   /** todo snapshot */
   tasks?: Array<{

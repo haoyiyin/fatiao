@@ -1004,19 +1004,6 @@ export async function provideHostServices(): Promise<void> {
     // slug-bound: ignore any slug in args, return caller's config unmasked
     return readPluginConfig(join(pluginsRoot(dataRoot), callerSlug))
   })
-  // Pack pi extensions raise HITL through the SAME askUserUi registry the
-  // ask_user_question tool uses — never a second pending map. Used by the sandbox
-  // worker seat; the in-process seat calls raiseAskUser directly. raisePromptIntent
-  // emits the ask_user event through the active run context's own emitter (the
-  // host installed it via beginAskUserRunContext), so no extra emit is needed here;
-  // we just await the shared pending registry and return the answer in one
-  // round-trip. A missing run context rejects clearly (host_call_result ok:false).
-  provideHostService('askRaise', async (args, callerSlug) => {
-    if (!callerSlug) throw new Error('[hostBridge] askRaise requires caller context')
-    const { raiseAskUser } = await import('./agent/askUserUi')
-    const { answer } = await raiseAskUser(args)
-    return answer
-  })
   // Cross-pack store seam: the evolution pack applies memory-kind refinements
   // through this name, and whichever pack owns the memory store answers it. The
   // host only routes by service name — it never touches the pack's files.

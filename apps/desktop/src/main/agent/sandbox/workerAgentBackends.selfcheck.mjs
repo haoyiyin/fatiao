@@ -6,13 +6,13 @@
  * Covers the worker half of the agent-seat mechanism (plan §3/§4):
  *   - per-slug load-once from <dataRoot>/agent/plugins/<slug>/backend.js, with the
  *     pack-facing bridge shape (registerTool / registerService / host.call /
- *     emitAgentEvent / askRaise / createChildSession / hooks / log)
+ *     emitAgentEvent / createChildSession / hooks / log)
  *   - fail-closed per pack: a backend that throws (or calls a port the worker
  *     does not offer — registerIpcChannel / registerRetrieval / onLifecycle) only
  *     loses ITS tools; other packs still load
  *   - hook fan-out (beforeAgentStart slug order, settled) + getWorkerAgentTool
  *   - listLoadedWorkerAgentBackends exposes services (cancel_subagents drain)
- *   - askRaise resolves through the ask-budget hostCall
+ *   - askRaise is removed from the bridge surface; createChildSession resolves
  *   - STATIC: agentWorker.ts excludes agent-seat names from the bridged tool
  *     extension, registers them via defineTool, and throws the documented
  *     unavailable-impl error
@@ -154,17 +154,13 @@ try {
     check('a bad pack does not disturb the good pack', typeof goodBefore?.fn === 'function')
   }
 
-  // ── 5. askRaise budget + createChildSession + missing-deps fail-closed ────
+  // ── 5. createChildSession + missing-deps fail-closed; askRaise removed ────
   {
-    let askArgs = null
     setWorkerAgentBackendDeps({
       dataRoot: dr,
       cwd: '/tmp/sess',
       require: async () => ({}),
-      hostCall: async (name, args, slug) => {
-        if (name === 'askRaise') askArgs = { args, slug }
-        return 'answered'
-      },
+      hostCall: async () => 'answered',
       emitEvent: () => {},
     })
     writePack(
@@ -172,9 +168,8 @@ try {
       `
       export function register(bridge) {
         bridge.registerTool('q', async (a, toolCtx) => {
-          const answer = await bridge.askRaise({ title: 't' })
           const child = bridge.createChildSession ? await bridge.createChildSession({ prompt: 'p' }) : 'none'
-          return { answer, child }
+          return { hasAskRaise: typeof bridge.askRaise === 'function', child }
         })
       }
       `,
@@ -182,8 +177,7 @@ try {
     patchWorkerAgentBackendDeps({ createChildSession: async (o) => ({ prompt: o.prompt }) })
     await ensureWorkerAgentBackends([tool('plugin_askpack_q', 'askpack', 'q')])
     const res = await getWorkerAgentTool('askpack', 'q').fn({}, { sessionId: 's', runId: 'r', seat: 'worker' })
-    check('askRaise routes to the host askRaise service', askArgs?.args?.title === 't' && askArgs?.slug === 'askpack')
-    check('askRaise returns the host answer', res.answer === 'answered')
+    check('worker bridge no longer exposes askRaise', res.hasAskRaise === false)
     check('createChildSession reaches the run child factory', res.child.prompt === 'p')
   }
 
@@ -229,7 +223,7 @@ try {
   check('missing impl throws the documented message', /agent tool unavailable in sandbox worker: \$\{t\.registryName\}/.test(src))
   check('agentWorker gates on getWorkerAgentTool(slug, tool)', /getWorkerAgentTool\(t\.slug, t\.tool\)/.test(src))
   check('agentWorker calls ensureWorkerAgentBackends(start.agentTools)', /ensureWorkerAgentBackends\(agentTools\)/.test(src))
-  check('cancel_subagents also drains worker agent backends', /listLoadedWorkerAgentBackends\(\)/.test(src) && /services\.get\('cancelAndDrain'\)/.test(src))
+  check('cancel_subagents cancels the host subagent registry directly', /workerSubagentRegistry\.cancelAll\(msg\.reason/.test(src))
 }
 
 console.log(failed === 0 ? '\nworkerAgentBackends.selfcheck: all passed' : `\n${failed} failed`)

@@ -1,24 +1,18 @@
-// todo/response-envelope.js — port of src/main/agent/todo/response-envelope.ts
-// (vendored/adapted from @juicesharp/rpiv-todo@2.4.0). The text the model sees
-// is unchanged; only the TS types are gone.
+// todo/envelope.ts — port of the pack's response-envelope.js (vendored from
+// @juicesharp/rpiv-todo@2.4.0). Model-facing text is unchanged.
 
-import { deriveBlocks } from './state-reducer.js'
+import { deriveBlocks } from './reducer'
+import type { Task, TaskMutationParams, TaskOp, TaskState } from './types'
 
-// ---------------------------------------------------------------------------
-// Content formatter
-// ---------------------------------------------------------------------------
-
-function formatListLine(t) {
+function formatListLine(t: Task): string {
   const block = t.blockedBy?.length
     ? ` ⛓ ${t.blockedBy.map((id) => `#${id}`).join(',')}`
     : ''
-  const form = t.status === 'in_progress' && t.activeForm
-    ? ` (${t.activeForm})`
-    : ''
+  const form = t.status === 'in_progress' && t.activeForm ? ` (${t.activeForm})` : ''
   return `[${t.status}] #${t.id} ${t.subject}${form}${block}`
 }
 
-function formatGetLines(task, state) {
+function formatGetLines(task: Task, state: TaskState): string {
   const blocks = deriveBlocks(state.tasks).get(task.id) ?? []
   const lines = [`#${task.id} [${task.status}] ${task.subject}`]
   if (task.description) lines.push(`  description: ${task.description}`)
@@ -26,14 +20,12 @@ function formatGetLines(task, state) {
   if (task.blockedBy?.length) {
     lines.push(`  blockedBy: ${task.blockedBy.map((id) => `#${id}`).join(', ')}`)
   }
-  if (blocks.length) {
-    lines.push(`  blocks: ${blocks.map((id) => `#${id}`).join(', ')}`)
-  }
+  if (blocks.length) lines.push(`  blocks: ${blocks.map((id) => `#${id}`).join(', ')}`)
   if (task.owner) lines.push(`  owner: ${task.owner}`)
   return lines.join('\n')
 }
 
-export function formatContent(op, state) {
+export function formatContent(op: TaskOp, state: TaskState): string {
   switch (op.kind) {
     case 'create': {
       const t = state.tasks.find((x) => x.id === op.taskId)
@@ -44,10 +36,7 @@ export function formatContent(op, state) {
       if (!op.changed) {
         return `No change: #${op.id} already matches the requested values (status: ${op.toStatus})`
       }
-      const transition =
-        op.fromStatus !== op.toStatus
-          ? ` (${op.fromStatus} → ${op.toStatus})`
-          : ''
+      const transition = op.fromStatus !== op.toStatus ? ` (${op.fromStatus} → ${op.toStatus})` : ''
       return `Updated #${op.id}${transition}`
     }
     case 'delete':
@@ -56,13 +45,9 @@ export function formatContent(op, state) {
       return `Cleared ${op.count} tasks`
     case 'list': {
       let view = state.tasks
-      if (!op.includeDeleted)
-        view = view.filter((t) => t.status !== 'deleted')
-      if (op.statusFilter)
-        view = view.filter((t) => t.status === op.statusFilter)
-      return view.length === 0
-        ? 'No tasks'
-        : view.map(formatListLine).join('\n')
+      if (!op.includeDeleted) view = view.filter((t) => t.status !== 'deleted')
+      if (op.statusFilter) view = view.filter((t) => t.status === op.statusFilter)
+      return view.length === 0 ? 'No tasks' : view.map(formatListLine).join('\n')
     }
     case 'get':
       return formatGetLines(op.task, state)
@@ -71,15 +56,16 @@ export function formatContent(op, state) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Tool result envelope
-// ---------------------------------------------------------------------------
-
-export function buildToolResult(action, params, state, op) {
+export function buildToolResult(
+  action: string,
+  params: TaskMutationParams,
+  state: TaskState,
+  op: TaskOp,
+): { content: Array<{ type: 'text'; text: string }>; details: Record<string, unknown> } {
   const text = formatContent(op, state)
-  const details = {
+  const details: Record<string, unknown> = {
     action,
-    params: params,
+    params,
     tasks: state.tasks,
     nextId: state.nextId,
     ...(op.kind === 'error' ? { error: op.message } : {}),

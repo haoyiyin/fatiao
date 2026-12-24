@@ -104,12 +104,14 @@ function stringArg(args: unknown, keys: string[]): string | null {
  * Read-only builtins whose arguments carry NO filesystem path: they read the
  * app's own registered/in-memory stores (skill registry, plugin list, memory /
  * session search, todo, the HITL question), so their shape alone is enough and
- * there is nothing to contain. `plugin_ask_question` is already a human gate.
+ * there is nothing to contain. `ask_question` is already a human gate.
  */
 const PATHLESS_READ_TOOLS: ReadonlySet<string> = new Set([
   'skill_list',
   'plugin_list',
   'plugin_knowledge_ask',
+  'todo',
+  'ask_question',
   'plugin_todo_todo',
   'plugin_ask_question',
   'memory_search',

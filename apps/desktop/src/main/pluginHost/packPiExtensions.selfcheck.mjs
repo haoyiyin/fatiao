@@ -27,9 +27,9 @@
  *   - resolvePiFactories prefers pack factories, falls back to the host builtin,
  *     and yields [] when neither exists
  * PORT C additions:
- *   - emitEvent / askRaise / createChildSession pass through the loader in both seats
- *   - the worker askRaise path frames a host_call('askRaise') and rejects on denial
- *   - both seats route require/askRaise/createChildSession through the process-
+ *   - emitEvent / createChildSession pass through the loader in both seats
+ *   - askRaise is removed from the api/bridge surface
+ *   - both seats route require/createChildSession through the process-
  *     appropriate ports (worker shim / hostCall / runChildSession)
  *   - emitEvent stamps the run identity AFTER the pack event (no spoofing)
  *   - better-sqlite3 is admitted by BOTH require allowlists AND actually loadable
@@ -143,7 +143,7 @@ function writePack(
 
 // A template whose ports record their arguments so we can prove loader binding.
 function recordingTemplate() {
-  const calls = { require: [], hostCall: [], askRaise: [], emitEvent: [], createChildSession: [], log: [] }
+  const calls = { require: [], hostCall: [], emitEvent: [], createChildSession: [], log: [] }
   return {
     calls,
     template: {
@@ -160,12 +160,7 @@ function recordingTemplate() {
         calls.hostCall.push({ name, args, slug })
         return `ok:${slug}:${name}`
       },
-      // PORT C ports: askRaise is slug-bound (like require/hostCall); emitEvent
-      // and createChildSession are pass-throughs.
-      askRaise: async (payload, slug) => {
-        calls.askRaise.push({ payload, slug })
-        return `answer:${slug}`
-      },
+      // PORT C ports: emitEvent and createChildSession are pass-throughs.
       emitEvent: (event) => calls.emitEvent.push(event),
       createChildSession: async (opts) => {
         calls.createChildSession.push({ opts })
@@ -470,7 +465,6 @@ export async function createExtensions(api) {
     hasChild: typeof api.createChildSession === 'function',
   }
   if (api.emitEvent) api.emitEvent({ kind: 'assistant_text', text: 'progress' })
-  seen.answer = await api.askRaise({ kind: 'confirm', title: 'ok?' })
   seen.child = await api.createChildSession({ prompt: 'do it' })
   globalThis.__portc = seen
   return {}
@@ -482,15 +476,12 @@ export async function createExtensions(api) {
       await loadPackPiExtensions(dr, template)
       const seen = globalThis.__portc
       check('S12 api exposes emitEvent', seen?.hasEmit === true)
-      check('S12 api exposes askRaise', seen?.hasAsk === true)
+      check('S12 api no longer exposes askRaise', seen?.hasAsk === false)
       check('S12 api exposes createChildSession', seen?.hasChild === true)
       check(
         'S12 emitEvent passes the event through to the process emitter',
         calls.emitEvent.length === 1 && calls.emitEvent[0]?.kind === 'assistant_text' && calls.emitEvent[0]?.text === 'progress',
       )
-      check('S12 askRaise receives loader-bound slug', calls.askRaise[0]?.slug === 'portc')
-      check('S12 askRaise forwards payload args', calls.askRaise[0]?.payload?.kind === 'confirm' && calls.askRaise[0]?.payload?.title === 'ok?')
-      check('S12 askRaise resolves through template', seen?.answer === 'answer:portc')
       check('S12 createChildSession resolves to the process handle', seen?.child?.done && typeof seen.child.abort === 'function' && typeof seen.child.dispose === 'function' && typeof seen.child.steer === 'function')
       delete globalThis.__portc
     } finally {
@@ -498,30 +489,29 @@ export async function createExtensions(api) {
     }
   }
 
-  // ── 13. PORT C: askRaise host-call path (worker frame → host service) ────
+  // ── 13. worker ask_user_raise HITL frame (replaces askRaise hostCall) ─────
   {
     const frames = []
     workerPack.setWorkerHostCallSender((f) => frames.push(f))
-    const p = workerPack.makeWorkerHostCall('widgets')('askRaise', { kind: 'select', options: ['a', 'b'] })
+    const p = workerPack.askUserRaiseOnHost({ kind: 'select', options: ['a', 'b'] }, 1000)
     const f = frames[0]
-    check('S13 worker askRaise emits a host_call frame', f?.type === 'host_call' && f?.name === 'askRaise')
-    check('S13 askRaise frame binds the pack slug', f?.slug === 'widgets')
-    check('S13 askRaise frame carries the payload', f?.args?.kind === 'select' && f?.args?.options?.length === 2)
-    workerPack.resolveWorkerHostCall({ requestId: f.requestId, slug: 'widgets', ok: true, value: 'a' })
-    check('S13 host answer resolves the askRaise promise', (await p) === 'a')
-    check('S13 pending cleared after host answer', workerPack.pendingWorkerHostCallCount() === 0)
+    check('S13 worker ask emits an ask_user_raise frame', f?.type === 'ask_user_raise')
+    check('S13 ask_user_raise frame carries the payload', f?.payload?.kind === 'select' && f?.payload?.options?.length === 2)
+    workerPack.resolveWorkerAskUserRaise({ requestId: f.requestId, ok: true, answer: 'a' })
+    check('S13 host answer resolves the ask_user_raise promise', (await p) === 'a')
+    check('S13 pending ask cleared after host answer', workerPack.pendingWorkerAskCount() === 0)
 
     // Host denial rejects (fail-closed, never hangs).
-    const q = workerPack.makeWorkerHostCall('widgets')('askRaise', { kind: 'confirm' })
+    const q = workerPack.askUserRaiseOnHost({ kind: 'confirm' }, 1000)
     const rid = frames[frames.length - 1].requestId
-    workerPack.resolveWorkerHostCall({ requestId: rid, slug: 'widgets', ok: false, error: 'no active ask-user run context' })
+    workerPack.resolveWorkerAskUserRaise({ requestId: rid, ok: false, error: 'no active ask-user run context' })
     let rejected = false
     try {
       await q
     } catch (err) {
       rejected = /no active ask-user run context/.test(err.message)
     }
-    check('S13 denied askRaise rejects clearly (never hangs)', rejected)
+    check('S13 denied ask_user_raise rejects clearly (never hangs)', rejected)
     workerPack.setWorkerHostCallSender(null)
   }
 
@@ -536,8 +526,8 @@ export async function createExtensions(api) {
       Array.isArray(WORKER_PI_REQUIRE_ALLOWLIST) && WORKER_PI_REQUIRE_ALLOWLIST.includes('better-sqlite3'),
     )
     check(
-      'S14 host HOST_SERVICE_ALLOWLIST admits askRaise',
-      /HOST_SERVICE_ALLOWLIST[^\n]*'askRaise'/.test(HOST_BRIDGE_SRC),
+      'S14 host HOST_SERVICE_ALLOWLIST removed askRaise',
+      !/HOST_SERVICE_ALLOWLIST[^\n]*'askRaise'/.test(HOST_BRIDGE_SRC),
     )
     check(
       'S14 host HOST_SERVICE_ALLOWLIST admits refineOnce',
@@ -586,23 +576,23 @@ export async function createExtensions(api) {
         /setSessionTitle[\s\S]{0,300}setSessionTitleService/.test(PLUGIN_RUNTIME_SRC),
     )
     check(
-      'S14 inproc seat supplies emitEvent/askRaise/createChildSession',
-      /emitEvent:/.test(PI_SESSION_SRC) && /askRaise:/.test(PI_SESSION_SRC) && /createChildSession:/.test(PI_SESSION_SRC),
+      'S14 inproc seat supplies emitEvent/createChildSession without askRaise',
+      /emitEvent:/.test(PI_SESSION_SRC) && !/askRaise:/.test(PI_SESSION_SRC) && /createChildSession:/.test(PI_SESSION_SRC),
     )
     check(
-      'S14 worker seat supplies emitEvent/askRaise/createChildSession',
-      /emitEvent:/.test(AGENT_WORKER_SRC) && /askRaise:/.test(AGENT_WORKER_SRC) && /createChildSession:/.test(AGENT_WORKER_SRC),
+      'S14 worker seat supplies emitEvent/createChildSession without askRaise',
+      /emitEvent:/.test(AGENT_WORKER_SRC) && !/askRaise:/.test(AGENT_WORKER_SRC) && /createChildSession:/.test(AGENT_WORKER_SRC),
     )
     // The worker seat must be wired to the worker-appropriate ports, not the
-    // host ones: require → workerPackRequire (allowlist mirror), askRaise →
-    // makeWorkerHostCall('askRaise'), createChildSession → runChildSession.
+    // host ones: require → workerPackRequire (allowlist mirror),
+    // createChildSession → runChildSession; HITL ask uses its own frame.
     check(
       'S14 worker seat routes require through workerPackRequire',
       /require:\s*\(id, slug\)\s*=>\s*workerPackRequire\(slug\)/.test(AGENT_WORKER_SRC),
     )
     check(
-      "S14 worker seat routes askRaise through hostCall('askRaise')",
-      /askRaise:\s*\(payload, slug\)\s*=>\s*makeWorkerHostCall\(slug\)\('askRaise'/.test(AGENT_WORKER_SRC),
+      'S14 worker seat routes ask_question through the ask_user_raise frame',
+      /createHostAskExtension[\s\S]{0,200}askUserRaiseOnHost\(payload, HOST_CALL_ASK_TIMEOUT_MS\)/.test(AGENT_WORKER_SRC),
     )
     check(
       'S14 worker createChildSession delegates to runChildSession (sandbox wiring)',
@@ -679,10 +669,8 @@ export async function createExtensions(api) {
       /export const HOST_CALL_ASK_TIMEOUT_MS = 600_000/.test(WORKER_PACK_PI_SRC),
     )
     check(
-      "S16 worker askRaise passes the ask budget to hostCall('askRaise')",
-      /askRaise:\s*\(payload, slug\)\s*=>\s*makeWorkerHostCall\(slug\)\('askRaise',\s*payload,\s*HOST_CALL_ASK_TIMEOUT_MS\)/.test(
-        AGENT_WORKER_SRC,
-      ),
+      'S16 worker ask_user_raise passes the ask budget to askUserRaiseOnHost',
+      /askUserRaiseOnHost\(payload, HOST_CALL_ASK_TIMEOUT_MS\)/.test(AGENT_WORKER_SRC),
     )
     // Behaviour: a per-call override is honored (short budget → fast rejection).
     // The host-call timer is unref'd (production: a pending host call must not
@@ -746,8 +734,8 @@ export async function createExtensions(api) {
         workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.refineOnce === 600_000,
     )
     check(
-      'S16 askRaise keeps its HITL budget in the map too',
-      workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.askRaise === 600_000,
+      'S16 askRaise is not in the host-call service map (HITL uses ask_user_raise)',
+      workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.askRaise === undefined,
     )
     check(
       'S16 generic services keep the 60s default',

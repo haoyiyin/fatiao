@@ -338,7 +338,12 @@ check('worker: tool_execution_end branch located in agentWorker.ts', workerBranc
 // Anchor on the block BODY and walk back to its enclosing `if (`, so mutating the
 // gate condition still yields a runnable slice (cf. the M11 note in lane-d.md).
 const wBodyAt = workerBranch.indexOf('const ghostName')
-const wEmitGateAt = workerBranch.indexOf('if (!toolNames.includes(e.toolName)', wBodyAt + 1)
+// Walk back from the emit gate's toolNames check to its enclosing `if (` so
+// the #117 host-parent-tool exemption (`!HOST_PARENT_TOOL_NAMES.has(...)`)
+// stays outside the sliced nudge block without depending on its exact text.
+const wEmitCheckAt = workerBranch.indexOf('toolNames.includes(e.toolName)', wBodyAt + 1)
+const wEmitGateAt =
+  wEmitCheckAt === -1 ? -1 : workerBranch.lastIndexOf('if (', wEmitCheckAt)
 const wBlockOpen = wBodyAt === -1 ? -1 : workerBranch.lastIndexOf('if (', wBodyAt)
 const workerBlock =
   wBlockOpen === -1 || wEmitGateAt === -1 ? '' : workerBranch.slice(wBlockOpen, wEmitGateAt)
@@ -409,6 +414,7 @@ try {
     'sessionId',
     'toolNames',
     'loudAgentToolNames',
+    'HOST_PARENT_TOOL_NAMES',
     'emit',
     'unknownToolNudgeGuard',
     'sandboxDebug',
@@ -451,6 +457,7 @@ function workerHarness(steerImpl) {
         runId,
         'sess-1',
         toolNames,
+        new Set(),
         new Set(),
         (ev) => emitted.push(ev),
         h.guard,

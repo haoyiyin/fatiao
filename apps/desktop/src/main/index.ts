@@ -21,13 +21,15 @@ import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
-import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
+import { registerKnowledgeTools, registerSkillTools, registerPluginTools, registerBrowserTools, registerFileSearchTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { registerCustomModelTools } from './agent/customModels/tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
+import { registerTodoIpc } from './agent/todo/tool'
+import { registerSubagentIpc } from './agent/subagent/presets'
 import { isTrustedAppUrl } from './ipcSender'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot, setArtifactIndexHook, sweepOrphanArtifactBlobs } from './artifact/store'
@@ -974,6 +976,8 @@ function bootstrap(): void {
     // here (was lost when registerCoreTools left the boot path in f91c405).
     registerSkillTools()
     registerPluginTools()
+    registerBrowserTools()
+    registerFileSearchTools()
     registerArtifactImportTools()
     // models-* agent tools (custom model CRUD): host-owned since the `models`
     // pack was removed (2026-10-27) — same boot slot the other static host
@@ -1070,6 +1074,16 @@ function bootstrap(): void {
     registerLibraryIpc(() => mainWindow)
     registerSearchIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
+    // #117: host-owned todo + subagent preset IPC, gated by the main window sender.
+    registerTodoIpc(dataRoot, () => mainWindow, ipcMain)
+    registerSubagentIpc(
+      dataRoot,
+      (event) => {
+        const ev = event as { senderFrame?: unknown; sender?: unknown } | null | undefined
+        return isTrustedSender(ev?.senderFrame ?? ev?.sender, mainWindow?.webContents)
+      },
+      ipcMain,
+    )
     // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
     // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。
     registerActivityIpc(() => mainWindow, () => dataRoot)

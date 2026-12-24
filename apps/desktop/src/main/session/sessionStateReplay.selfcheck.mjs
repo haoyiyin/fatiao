@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * sessionStateReplay selfcheck — the todo/subagent session snapshots are
- * PACK-OWNED content that must survive a run end + session switch.
+ * HOST-OWNED content that must survive a run end + session switch.
  *
  * Contract under test (host-side defect: the agentIpc terminal branch used to
  * overwrite todo-state.json with {tasks:[],…} on done/error/cancelled):
- *   1. sessionStateReplayable: a snapshot WITHOUT runId (a pack write) is
+ *   1. sessionStateReplayable: a snapshot WITHOUT runId (a host todo write) is
  *      always replayable — a missing runId means "replay it", never "reject".
  *      A snapshot WITH a runId only replays for that run (legacy host file /
  *      foreign run).
- *   2. Real round-trip: the todo pack store persists tasks to the session dir;
+ *   2. Real round-trip: the host todo store persists tasks to the session dir;
  *      the file carries {tasks,nextId,ts} and NO runId; the host rehydrate
  *      predicate replays it for ANY later run/session view → a todo written by
  *      the model survives run end and session switch.
@@ -29,12 +29,8 @@ installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const { sessionStateReplayable } = await import('./sessionStateReplay.ts')
-const { createTodoStore, TODO_STATE_FILE } = await import(
-  new URL('../../../resources/plugins/todo/todo-store.js', import.meta.url).href
-)
-const { applyTaskMutation } = await import(
-  new URL('../../../resources/plugins/todo/state-reducer.js', import.meta.url).href
-)
+const { createTodoStore, TODO_STATE_FILE } = await import('../agent/todo/store.ts')
+const { applyTaskMutation } = await import('../agent/todo/reducer.ts')
 
 let failures = 0
 const check = (name, cond) => {
@@ -47,7 +43,7 @@ const check = (name, cond) => {
 
 // ── 1. predicate ──
 check('null snapshot is not replayable', sessionStateReplayable(null, 'run-1') === false)
-check('missing runId means replay (pack snapshot)', sessionStateReplayable({ tasks: [] }, 'run-9') === true)
+check('missing runId means replay (host snapshot)', sessionStateReplayable({ tasks: [] }, 'run-9') === true)
 check('empty runId means missing → replay', sessionStateReplayable({ runId: '' }, 'run-9') === true)
 check('matching runId replays', sessionStateReplayable({ runId: 'run-1' }, 'run-1') === true)
 check('foreign runId is rejected', sessionStateReplayable({ runId: 'run-1' }, 'run-2') === false)
@@ -84,8 +80,8 @@ await store.withStateLock(sessionId, api, async () => {
 
 const filePath = join(root, sessionId, TODO_STATE_FILE)
 const raw = JSON.parse(readFileSync(filePath, 'utf8'))
-check('pack snapshot shape is {tasks,nextId,ts} with NO runId', Array.isArray(raw.tasks) && typeof raw.nextId === 'number' && typeof raw.ts === 'number' && !('runId' in raw))
-check('pack snapshot holds the model task', raw.tasks.length === 1 && raw.tasks[0].subject === 'survives run end')
+check('host snapshot shape is {tasks,nextId,ts} with NO runId', Array.isArray(raw.tasks) && typeof raw.nextId === 'number' && typeof raw.ts === 'number' && !('runId' in raw))
+check('host snapshot holds the model task', raw.tasks.length === 1 && raw.tasks[0].subject === 'survives run end')
 
 // Run ends — the host must not touch the file (source lock below). A later
 // subscribe for a NEW runId / idle session rehydrates it.
@@ -99,7 +95,7 @@ check(
   rehydratedEvent?.tasks?.length === 1 && rehydratedEvent.tasks[0].subject === 'survives run end',
 )
 
-// Session switch: a fresh pack store instance + a fresh host view over the same
+// Session switch: a fresh host store instance + a fresh host view over the same
 // dir sees the same todo (no runId gate).
 const storeAfterSwitch = createTodoStore()
 const switched = await storeAfterSwitch.readState(sessionId, api)
@@ -107,7 +103,7 @@ check('session switch: pack store re-reads the file', switched.tasks.some((t) =>
 check('session switch: host rehydrate predicate still replays', sessionStateReplayable(JSON.parse(readFileSync(filePath, 'utf8')), undefined) === true)
 
 // A legacy host-written empty snapshot (with runId) still cannot replay for a
-// different run — the pack content is never masked by a leftover host file.
+// different run — the todo content is never masked by a leftover host file.
 const legacy = { tasks: [], nextId: 0, ts: Date.now(), runId: 'run-1' }
 check('legacy host snapshot only replays for its own run', sessionStateReplayable(legacy, 'run-1') === true && sessionStateReplayable(legacy, 'run-2') === false)
 

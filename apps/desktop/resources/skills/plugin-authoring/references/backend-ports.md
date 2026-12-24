@@ -61,13 +61,12 @@ injected globals there.
 | `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
 | `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
 | `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
-| `askRaise(payload)` | raise the host ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
 | `createChildSession(opts)` | child agent session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
 
 ### The worker seat is smaller (fail-closed)
 
 `backend.js` is also loaded inside the sandboxed agent worker. There the bridge provides `registerTool`,
-`registerService`, `require`, `host.call`, `askRaise`, `emitEvent`, `createChildSession` and
+`registerService`, `require`, `host.call`, `emitEvent`, `createChildSession` and
 `onLifecycle` — but **not** `registerIpcChannel` / `registerRetrieval`: calling those throws at load
 (only that pack's worker-side tools fail). `onLifecycle` in the worker only ever replays `app-ready`.
 Keep worker-reachable code free of renderer/IPC assumptions.
@@ -110,17 +109,16 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
-| `bridge.askRaise(payload)` | raise the host's ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
 | `bridge.createChildSession(opts)` | run a child agent session (subagent plumbing); resolves to `{abort, dispose, steer, done}`. |
 
 ### `host.call` service names (the whole list)
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
-`getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
+`getPluginConfig`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
 `annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`,
 `providerKeyStatus`, `providerOAuthLogin`, `providerOAuthLogout`, `providerOAuthCancel`.
 
-That is the whole surface — **20** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
+That is the whole surface — **19** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
 authority and `pluginAuthoringSkill.selfcheck.mjs` fails when this list and that array drift apart.
 
 Notes that save a debugging session:
@@ -311,7 +309,7 @@ and when both files exist the legacy one is ignored with a deprecation log.
 - Hook errors are swallowed by the runtime's runner (the run continues), but a **system-prompt replacement
   discards whatever other packs appended**, so either append to `e.systemPrompt` or expose an opt-in.
 - `api` shape: `{ slug, dataRoot, agentDir, dataDir, sessionId, cwd, require, hostCall, log, seat,
-  createChildSession?, emitEvent?, askRaise? }`. `hostCall(name,args)` reaches the same service list as
+  createChildSession?, emitEvent? }`. `hostCall(name,args)` reaches the same service list as
   `bridge.host.call`.
 - Do not read the model registry from the hook context: the pinned runtime has no `complete` there — use
   `hostCall('completeOnce', …)`.

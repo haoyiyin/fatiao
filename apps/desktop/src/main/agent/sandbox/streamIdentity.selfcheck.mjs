@@ -89,7 +89,7 @@ function idSpreadMatches(body) {
 //   - the event is then stamped with the current turn (emit → workerStampEvent)
 function makeBuiltinForwarder() {
   // Mirrors agentWorker.ts: agent-seat names are silent via toolNames.
-  const silentBuiltins = new Set(['plugin_ask_question', 'plugin_todo_todo', 'plugin_subagent_agent', 'plugin_subagent_result', 'plugin_subagent_steer'])
+  const silentBuiltins = new Set(['ask_question', 'todo', 'subagent_spawn', 'subagent_result', 'subagent_steer'])
   // mirrors agentWorker.ts: toolNames (worker-side bridged tools)
   const toolNames = ['bridged_tool']
   // mirrors agentWorker.ts: builtinToolCallIdField()
@@ -253,8 +253,8 @@ async function run() {
 
     // (F) silent builtins / bridged names are still filtered out (unchanged)
     const f5 = makeBuiltinForwarder()
-    f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_silent', toolName: 'plugin_ask_question', args: {} })
-    f5.onPiEvent({ type: 'tool_execution_end', toolCallId: 'tc_silent', toolName: 'plugin_ask_question', result: {}, isError: false })
+    f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_silent', toolName: 'ask_question', args: {} })
+    f5.onPiEvent({ type: 'tool_execution_end', toolCallId: 'tc_silent', toolName: 'ask_question', result: {}, isError: false })
     f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_bridge', toolName: 'bridged_tool', args: {} })
     check(f5.events.length === 0,
       'silent + bridged tool names still emit nothing (no double-emit regression)')

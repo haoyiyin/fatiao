@@ -24,14 +24,10 @@
 //   seat?               'inproc' | 'worker'  which process hosts the agent runtime
 //   createChildSession?(opts)    Promise<{abort,dispose,steer,done}>; both seats
 //   emitEvent?(event)            agent-event emitter when the process has one
-//   askRaise?(payload)           HITL raise → Promise<answer>; both seats
 //
 // The last three are OPTIONAL: the loader passes through whatever the process can
-// actually supply and never invents them. `askRaise` is slug-bound like
-// `require`/`hostCall` (the process declares `(payload, slug)`), so the worker
-// can implement it as a `hostCall('askRaise', payload)` without knowing the pack
-// slug up front. `seat` is always set by the loader's caller (main = 'inproc',
-// sandbox worker = 'worker').
+// actually supply and never invents them. `seat` is always set by the loader's
+// caller (main = 'inproc', sandbox worker = 'worker').
 //
 // PORT B TODAY: only the hook-heavy packs (`memory`, `selfImprove`) still ship an
 // extension.js, plus the generic `agentHooks` key any pack may use to register
@@ -127,25 +123,21 @@ export type PackAgentExtensionApi = {
   /** Child agent session; resolves to runChildSession's { abort, dispose, steer, done }. */
   createChildSession?: (opts: unknown) => Promise<unknown>
   emitEvent?: (event: unknown) => void
-  /** Raise a host HITL prompt and await the user's answer. */
-  askRaise?: (payload: unknown) => Promise<unknown>
 }
 
 /**
- * What a hosting process supplies. `slug`/`hostCall`/`require`/`askRaise`/`log`
+ * What a hosting process supplies. `slug`/`hostCall`/`require`/`log`
  * are rebound per pack: those functions take an explicit slug (the loader drops
  * it from the pack view).
  */
 export type PackAgentApiTemplate = Omit<
   PackAgentExtensionApi,
-  'slug' | 'dataDir' | 'require' | 'hostCall' | 'log' | 'askRaise'
+  'slug' | 'dataDir' | 'require' | 'hostCall' | 'log'
 > & {
   slug?: string
   /** Two-arg form: the loader binds the pack slug as the second argument. */
   require: (id: string, slug: string) => Promise<any>
   hostCall: PackAgentHostCall
-  /** Two-arg form; the loader binds the pack slug so the worker can use hostCall. */
-  askRaise?: (payload: unknown, slug: string) => Promise<unknown>
   log?: PackAgentExtensionApi['log']
 }
 
@@ -288,8 +280,6 @@ function bindApi(template: PackAgentApiTemplate, slug: string): PackAgentExtensi
     log: (message: string, ...args: unknown[]) => baseLog(`[${slug}] ${message}`, ...args),
     require: (id: string) => template.require(id, slug),
     hostCall: (name: string, args: unknown) => template.hostCall(name, args, slug),
-    // Slug-bound so the worker's implementation can call hostCall('askRaise', …).
-    askRaise: template.askRaise ? (payload: unknown) => template.askRaise!(payload, slug) : undefined,
   }
 }
 

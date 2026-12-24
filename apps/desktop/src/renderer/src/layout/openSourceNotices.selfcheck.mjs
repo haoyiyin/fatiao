@@ -118,7 +118,7 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
     ['LibreOffice engine kit runtime closure', 'apps/desktop/scripts/stage-office-engine.mjs', 'collectRuntimeClosure'],
     ['open-slide', 'apps/desktop/src/main/artifact/tools.ts', '@open-slide/core'],
     ['Project Nayuki QR Code Generator', 'apps/desktop/src/main/bots/channels/qr.js', 'nayuki'],
-    ['@juicesharp/rpiv-todo', 'apps/desktop/resources/plugins/todo/response-envelope.js', '@juicesharp/rpiv-todo'],
+    ['@juicesharp/rpiv-todo', 'apps/desktop/src/main/agent/todo/envelope.ts', '@juicesharp/rpiv-todo'],
     ['Vercel Geist Font', 'THIRD_PARTY_NOTICES', 'geist-latin-wght-normal.woff2'],
     ['trycua/cua (cua-driver)', 'apps/desktop/resources/plugins/computer-use/backend.js', 'trycua/cua'],
     ['Bundled third-party skills', 'THIRD_PARTY_NOTICES', 'nousresearch/hermes-agent'],

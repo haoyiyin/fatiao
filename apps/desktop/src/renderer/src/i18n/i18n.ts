@@ -1016,6 +1016,25 @@ export type MessageKey =
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
+  | 'askUser.other'
+  | 'askUser.otherPlaceholder'
+  | 'askUser.yes'
+  | 'askUser.no'
+  | 'todo.title'
+  | 'todo.deleteHint'
+  | 'todo.statusPending'
+  | 'todo.statusInProgress'
+  | 'todo.statusCompleted'
+  | 'todo.statusDeleted'
+  | 'todo.blockedBy'
+  | 'todo.toggleHint'
+  | 'subagent.title'
+  | 'subagent.status.running'
+  | 'subagent.status.queued'
+  | 'subagent.status.completed'
+  | 'subagent.status.failed'
+  | 'subagent.status.cancelled'
+  | 'subagent.activeTool'
   | 'artifact.format.doc'
   | 'artifact.format.sheet'
   | 'artifact.format.app'
@@ -2165,6 +2184,25 @@ const zh: Record<MessageKey, string> = {
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
+  'askUser.other': '其他 / 自定义',
+  'askUser.otherPlaceholder': '输入自定义回答…',
+  'askUser.yes': '是',
+  'askUser.no': '否',
+  'todo.title': '待办',
+  'todo.deleteHint': '删除任务',
+  'todo.statusPending': '待处理',
+  'todo.statusInProgress': '进行中',
+  'todo.statusCompleted': '已完成',
+  'todo.statusDeleted': '已删除',
+  'todo.blockedBy': '被 {ids} 阻塞',
+  'todo.toggleHint': '切换状态',
+  'subagent.title': '子代理',
+  'subagent.status.running': '运行中',
+  'subagent.status.queued': '排队中',
+  'subagent.status.completed': '已完成',
+  'subagent.status.failed': '失败',
+  'subagent.status.cancelled': '已取消',
+  'subagent.activeTool': '正在使用 {tool}',
   'artifact.format.doc': '文档',
   'artifact.format.sheet': '表格',
   'artifact.format.app': '应用',
@@ -3297,6 +3335,25 @@ const en: Record<MessageKey, string> = {
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
+  'askUser.other': 'Other / custom',
+  'askUser.otherPlaceholder': 'Type your own answer…',
+  'askUser.yes': 'Yes',
+  'askUser.no': 'No',
+  'todo.title': 'Todos',
+  'todo.deleteHint': 'Remove task',
+  'todo.statusPending': 'Pending',
+  'todo.statusInProgress': 'In progress',
+  'todo.statusCompleted': 'Completed',
+  'todo.statusDeleted': 'Deleted',
+  'todo.blockedBy': 'Blocked by {ids}',
+  'todo.toggleHint': 'Toggle status',
+  'subagent.title': 'Subagents',
+  'subagent.status.running': 'Running',
+  'subagent.status.queued': 'Queued',
+  'subagent.status.completed': 'Completed',
+  'subagent.status.failed': 'Failed',
+  'subagent.status.cancelled': 'Cancelled',
+  'subagent.activeTool': 'Using {tool}',
   'artifact.format.doc': 'Doc',
   'artifact.format.sheet': 'Sheet',
   'artifact.format.app': 'App',
