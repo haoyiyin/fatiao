@@ -744,6 +744,9 @@ export type MessageKey =
   | 'a2a.status.notFound'
   | 'a2a.status.deleting'
   | 'a2a.hops'
+  | 'a2a.askTo'
+  | 'a2a.replied'
+  | 'a2a.working'
   | 'nav.newSession'
   | 'task.defaultTitle'
   | 'composer.placeholder'
@@ -2150,6 +2153,9 @@ const zh: Record<MessageKey, string> = {
   'a2a.status.notFound': '未找到',
   'a2a.status.deleting': '删除中',
   'a2a.hops': '{count} 跳',
+  'a2a.askTo': '向 {target} 发起协作',
+  'a2a.replied': '回复',
+  'a2a.working': '正在处理协作请求…',
   'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（上传附件）',
@@ -3572,6 +3578,9 @@ const en: Record<MessageKey, string> = {
   'a2a.status.notFound': 'Bot not found',
   'a2a.status.deleting': 'Deleting',
   'a2a.hops': '{count} hops',
+  'a2a.askTo': 'asked {target}',
+  'a2a.replied': 'replied',
+  'a2a.working': 'Working on handoff…',
   'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (attach files)',

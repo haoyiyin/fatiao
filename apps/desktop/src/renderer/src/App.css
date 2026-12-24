@@ -61,6 +61,21 @@
   /* Modal backdrop (OAuth model management). Declared in both theme blocks so a
      missing declaration cannot leave the dialog floating on a transparent page. */
   --ft-scrim: rgba(0, 0, 0, 0.62);
+  --ft-a2a-thread-line: rgba(255, 255, 255, 0.20);
+  --ft-a2a-thread-line-nested: rgba(96, 165, 250, 0.45);
+  --ft-a2a-ask-border: rgba(255, 255, 255, 0.22);
+  --ft-a2a-bot-0-bg: rgba(96, 165, 250, 0.18);
+  --ft-a2a-bot-0-fg: #93c5fd;
+  --ft-a2a-bot-0-border: rgba(96, 165, 250, 0.38);
+  --ft-a2a-bot-1-bg: rgba(167, 139, 250, 0.18);
+  --ft-a2a-bot-1-fg: #c4b5fd;
+  --ft-a2a-bot-1-border: rgba(167, 139, 250, 0.38);
+  --ft-a2a-bot-2-bg: rgba(245, 158, 11, 0.18);
+  --ft-a2a-bot-2-fg: #fcd34d;
+  --ft-a2a-bot-2-border: rgba(245, 158, 11, 0.40);
+  --ft-a2a-bot-3-bg: rgba(251, 113, 133, 0.18);
+  --ft-a2a-bot-3-fg: #fda4af;
+  --ft-a2a-bot-3-border: rgba(251, 113, 133, 0.40);
 }
 
 [data-theme="light"] {
@@ -108,6 +123,21 @@
   --ft-flow-grid: rgba(0, 0, 0, 0.08);
   --ft-flow-minimap-mask: rgba(240, 240, 240, 0.7);
   --ft-scrim: rgba(0, 0, 0, 0.32);
+  --ft-a2a-thread-line: rgba(0, 0, 0, 0.22);
+  --ft-a2a-thread-line-nested: rgba(37, 99, 235, 0.44);
+  --ft-a2a-ask-border: rgba(0, 0, 0, 0.24);
+  --ft-a2a-bot-0-bg: rgba(37, 99, 235, 0.12);
+  --ft-a2a-bot-0-fg: #1d4ed8;
+  --ft-a2a-bot-0-border: rgba(37, 99, 235, 0.35);
+  --ft-a2a-bot-1-bg: rgba(124, 58, 237, 0.12);
+  --ft-a2a-bot-1-fg: #6d28d9;
+  --ft-a2a-bot-1-border: rgba(124, 58, 237, 0.35);
+  --ft-a2a-bot-2-bg: rgba(180, 83, 9, 0.12);
+  --ft-a2a-bot-2-fg: #b45309;
+  --ft-a2a-bot-2-border: rgba(180, 83, 9, 0.35);
+  --ft-a2a-bot-3-bg: rgba(225, 29, 72, 0.12);
+  --ft-a2a-bot-3-fg: #be123c;
+  --ft-a2a-bot-3-border: rgba(225, 29, 72, 0.35);
 }
 
 html,
@@ -5778,24 +5808,25 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-a2a-trace {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   font-size: 11px;
   color: var(--ft-text-muted);
   min-width: 0;
   padding: 2px 0;
+  margin-bottom: 6px;
 }
 .ft-a2a-trace-head {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  width: 100%;
   align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  max-width: 100%;
-  border: none;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--ft-border-color);
   background: var(--ft-bg-muted);
   color: var(--ft-text-secondary);
-  padding: 3px 8px;
-  border-radius: var(--ft-radius-md);
+  padding: 6px 10px;
+  border-radius: var(--ft-radius-sm);
   font-size: 11px;
   cursor: pointer;
   text-align: start;
@@ -5811,8 +5842,36 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-accent-muted);
   color: var(--ft-text-title);
 }
+.ft-a2a-trace-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ft-a2a-trace-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
 .ft-a2a-trace-caret {
   font-size: 9px;
+  flex: 0 0 auto;
+  transition: transform var(--ft-ease);
+}
+.ft-a2a-trace.open .ft-a2a-trace-caret {
+  transform: rotate(90deg);
+}
+.ft-a2a-trace-avatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.ft-a2a-trace-avatar-slot {
+  display: inline-flex;
+  align-items: center;
 }
 .ft-a2a-trace-title {
   color: var(--ft-text-title);
@@ -5850,59 +5909,164 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-a2a-trace-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid var(--ft-divider);
+  gap: 10px;
   margin: 0;
+  margin-inline-start: 10px;
+  padding: 0;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--ft-a2a-thread-line);
   list-style: none;
 }
 .ft-a2a-trace-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   min-width: 0;
   padding-block: 1px;
 }
 .ft-a2a-trace-item--nested {
-  border-inline-start: 1px solid var(--ft-divider);
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--ft-a2a-thread-line-nested);
+}
+.ft-a2a-trace-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.ft-a2a-trace-turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ft-a2a-trace-turn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-a2a-trace-bot-name {
+  color: var(--ft-text-title);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+.ft-a2a-trace-verb {
+  color: var(--ft-text-secondary);
+  min-width: 0;
 }
 .ft-a2a-trace-hop {
   color: var(--ft-text-muted);
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
 }
-.ft-a2a-trace-bot {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  color: var(--ft-text-secondary);
+.ft-a2a-trace-turn--ask .ft-a2a-trace-hop {
+  margin-inline-start: auto;
 }
-.ft-a2a-trace-avatar {
-  width: 16px;
-  height: 16px;
-  border-radius: var(--ft-radius-pill);
-  background: var(--ft-bg-muted);
-  object-fit: cover;
-  flex: 0 0 auto;
-}
-.ft-a2a-trace-initial {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9px;
-  color: var(--ft-text-secondary);
-}
-.ft-a2a-trace-bot-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 160px;
+.ft-a2a-trace-turn-head .ft-a2a-trace-duration {
+  margin-inline-start: auto;
 }
 .ft-a2a-trace-arrow {
   color: var(--ft-text-muted);
   flex: 0 0 auto;
+}
+.ft-a2a-trace-turn > .ft-a2a-trace-avatar {
+  width: 20px;
+  height: 20px;
+}
+.ft-a2a-trace-turn > .ft-a2a-trace-avatar.ft-a2a-trace-initial {
+  font-size: 10px;
+}
+.ft-a2a-trace-avatar {
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-muted);
+  object-fit: cover;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.ft-a2a-trace-avatar--preset {
+  color: var(--ft-text-secondary);
+  border: 1px solid var(--ft-border-color);
+}
+.ft-a2a-trace-avatar svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.ft-a2a-trace-initial {
+  font-size: 9px;
+  font-weight: 600;
+  border: 1px solid var(--ft-border-color);
+}
+.ft-a2a-trace-initial--0 {
+  background: var(--ft-a2a-bot-0-bg);
+  color: var(--ft-a2a-bot-0-fg);
+  border-color: var(--ft-a2a-bot-0-border);
+}
+.ft-a2a-trace-initial--1 {
+  background: var(--ft-a2a-bot-1-bg);
+  color: var(--ft-a2a-bot-1-fg);
+  border-color: var(--ft-a2a-bot-1-border);
+}
+.ft-a2a-trace-initial--2 {
+  background: var(--ft-a2a-bot-2-bg);
+  color: var(--ft-a2a-bot-2-fg);
+  border-color: var(--ft-a2a-bot-2-border);
+}
+.ft-a2a-trace-initial--3 {
+  background: var(--ft-a2a-bot-3-bg);
+  color: var(--ft-a2a-bot-3-fg);
+  border-color: var(--ft-a2a-bot-3-border);
+}
+.ft-a2a-trace-bubble {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ft-a2a-trace-bubble--ask {
+  background: var(--ft-bg-muted);
+  border: 1px dashed var(--ft-a2a-ask-border);
+  border-radius: var(--ft-radius-sm);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ft-text-secondary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ft-a2a-trace-bubble--reply {
+  background: var(--ft-bg-elevated);
+  border: 1px solid var(--ft-border-color);
+  border-radius: var(--ft-radius-sm);
+  padding: 7px 11px;
+  font-size: 13px;
+  color: var(--ft-text);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ft-a2a-trace-bubble--error {
+  background: var(--ft-danger-bg);
+  border-color: var(--ft-danger);
+  color: var(--ft-danger-text);
+}
+.ft-a2a-trace-bubble--running {
+  border-color: var(--ft-primary);
+  color: var(--ft-text-secondary);
+}
+.ft-a2a-trace-mention {
+  color: var(--ft-primary);
+  font-weight: 500;
 }
 .ft-a2a-trace-status {
   flex: 0 0 auto;
@@ -5931,13 +6095,6 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-a2a-trace-status--max-hops {
   color: var(--ft-warn);
   background: var(--ft-warn-bg);
-}
-.ft-a2a-trace-summary {
-  color: var(--ft-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 280px;
 }
 
 /* ── Bot config stage ── */

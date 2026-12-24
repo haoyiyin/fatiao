@@ -1,16 +1,23 @@
 /**
- * In-chat A2A collaboration / handoff strip shown above a bot reply.
+ * In-chat A2A collaboration / handoff thread shown above a bot reply.
  *
- * Collapsed it is one compact line (title, participating bot preview, hop count,
- * status badge and total duration). Expanded it lists every hop with resolved
- * bot display names, hop number (indented for nested relays), status pill and
- * duration. Live runs auto-expand so multi-bot progress is visible immediately.
+ * Collapsed it is one compact bar (participant avatars, title, preview, hop
+ * count, status badge and total duration). Expanded it becomes an inline
+ * dialogue thread: each hop shows the ask turn (dashed bubble) and the reply
+ * turn (solid bubble), with nested relays indented and live progress visible.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { RightOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { formatToolDuration } from '../chat/toolDisplay'
-import { a2aTracePreview, overallA2aStatus, sortA2aTurnTraces, totalA2aDurationMs } from './a2aTurnTraces'
+import { avatarPresetOf, normalizeRenderableAvatarImage } from './BotAvatar'
+import {
+  a2aParticipantBotIds,
+  a2aTracePreview,
+  overallA2aStatus,
+  sortA2aTurnTraces,
+  totalA2aDurationMs,
+} from './a2aTurnTraces'
 
 export interface A2aTraceRefLike {
   id: string
@@ -20,6 +27,7 @@ export interface A2aTraceRefLike {
   status: string
   durationMs?: number
   summary?: string
+  requestSummary?: string
   createdAt?: number
   parentSessionId?: string
 }
@@ -42,20 +50,129 @@ const STATUS_KEY: Record<string, string> = {
   deleting: 'a2a.status.deleting',
 }
 
-function statusKey(status: string): string | null {
-  return STATUS_KEY[status] ?? null
+const ERROR_STATUSES = new Set([
+  'failed',
+  'cycle',
+  'not-found',
+  'deleting',
+  'timeout',
+  'max-hops',
+  'cancelled',
+])
+
+const MENTION_SOURCE_CHARS = /[.*+?^${}()|[\]\\]/g
+
+function escapeRegExp(value: string): string {
+  return value.replace(MENTION_SOURCE_CHARS, '\\$&')
 }
 
-function safeAvatar(avatar: string | undefined): string | undefined {
-  if (typeof avatar !== 'string' || avatar.length === 0) return undefined
-  if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(avatar)) return avatar
-  if (/^https?:\/\//i.test(avatar)) return avatar
-  return undefined
+function statusKey(status: string): string | null {
+  return STATUS_KEY[status] ?? null
 }
 
 function initialOf(name: string): string {
   const clean = name.replace(/^@+/, '').trim()
   return clean.length > 0 ? clean.slice(0, 1).toUpperCase() : '?'
+}
+
+function boundText(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`
+}
+
+function paletteIndex(botId: string): 0 | 1 | 2 | 3 {
+  let hash = 0
+  for (const ch of botId) {
+    hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
+  }
+  return (hash % 4) as 0 | 1 | 2 | 3
+}
+
+function renderMentionNodes(text: string, botNames: readonly string[]): ReactNode {
+  const names = Array.from(
+    new Set(botNames.map((name) => name.trim()).filter((name) => name.length > 0)),
+  ).sort((a, b) => b.length - a.length)
+  if (!text || names.length === 0) return text
+  const re = new RegExp(`@(?:${names.map(escapeRegExp).join('|')})`, 'gi')
+  const out: ReactNode[] = []
+  let last = 0
+  let key = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(text)) !== null) {
+    if (match[0].length === 0) {
+      re.lastIndex += 1
+      continue
+    }
+    if (match.index > last) out.push(text.slice(last, match.index))
+    out.push(
+      <span key={`mention-${key++}`} className="ft-a2a-trace-mention">
+        {match[0]}
+      </span>,
+    )
+    last = match.index + match[0].length
+  }
+  if (last < text.length) out.push(text.slice(last))
+  return out.length > 0 ? out : text
+}
+
+function renderAskVerb(verb: string, targetToken: string): ReactNode {
+  const at = verb.indexOf(targetToken)
+  if (at < 0) return verb
+  return (
+    <>
+      {verb.slice(0, at)}
+      <span className="ft-a2a-trace-mention">{targetToken}</span>
+      {verb.slice(at + targetToken.length)}
+    </>
+  )
+}
+
+function AvatarBadge({
+  botId,
+  label,
+  meta,
+}: {
+  botId: string
+  label: string
+  meta: A2aBotLike | undefined
+}): JSX.Element {
+  const stored = typeof meta?.avatar === 'string' ? meta.avatar.trim() : ''
+  const imageSrc = normalizeRenderableAvatarImage(stored)
+  if (imageSrc) {
+    return <img className="ft-a2a-trace-avatar" src={imageSrc} alt="" />
+  }
+  const preset = avatarPresetOf(stored)
+  if (preset) {
+    return (
+      <span className="ft-a2a-trace-avatar ft-a2a-trace-avatar--preset" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          focusable="false"
+        >
+          {preset.shapes.map((shape, i) =>
+            shape.t === 'circle' ? (
+              <circle key={i} cx={shape.cx} cy={shape.cy} r={shape.r} />
+            ) : (
+              <path key={i} d={shape.d} />
+            ),
+          )}
+        </svg>
+      </span>
+    )
+  }
+  const index = paletteIndex(botId)
+  return (
+    <span
+      className={`ft-a2a-trace-avatar ft-a2a-trace-initial ft-a2a-trace-initial--${index}`}
+      aria-hidden="true"
+    >
+      {initialOf(label)}
+    </span>
+  )
 }
 
 export function A2aTraceRow({
@@ -104,12 +221,23 @@ export function A2aTraceRow({
     const key = statusKey(status)
     return key ? t(locale, key) : status
   }
+  const knownNames: string[] = []
+  const rememberName = (value: string | undefined): void => {
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+    if (trimmed && !knownNames.includes(trimmed)) knownNames.push(trimmed)
+  }
+  for (const bot of bots ?? []) rememberName(bot?.name)
+  for (const row of rows) {
+    rememberName(name(row.callerBotId))
+    rememberName(name(row.targetBotId))
+  }
   const preview = a2aTracePreview(rows, name)
   const overall = overallA2aStatus(rows)
   const worst = rows.find((row) => row.status !== 'ok')
   const badgeStatus = overall === 'error' && worst ? worst.status : overall
   const badgeLabel = overall === 'running' ? t(locale, 'a2a.status.running') : statusLabel(badgeStatus)
   const totalMs = totalA2aDurationMs(rows)
+  const participants = a2aParticipantBotIds(rows, 3)
 
   return (
     <div
@@ -122,77 +250,133 @@ export function A2aTraceRow({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <RightOutlined className="ft-a2a-trace-caret" aria-hidden="true" />
-        <span className="ft-a2a-trace-title">{t(locale, 'a2a.trace')}</span>
-        {preview ? <span className="ft-a2a-trace-preview">{preview}</span> : null}
-        <span className="ft-a2a-trace-count">{t(locale, 'a2a.hops', { count: rows.length })}</span>
-        {anyRunning && <span className="ft-a2a-trace-live-dot" aria-hidden="true" />}
-        <span className={`ft-a2a-trace-badge ft-a2a-trace-status ft-a2a-trace-status--${badgeStatus}`}>
-          {badgeLabel}
+        <span className="ft-a2a-trace-head-main">
+          <RightOutlined className="ft-a2a-trace-caret" aria-hidden="true" />
+          {participants.length > 0 ? (
+            <span className="ft-a2a-trace-avatars">
+              {participants.map((id) => (
+                <span key={id} className="ft-a2a-trace-avatar-slot">
+                  <AvatarBadge botId={id} label={name(id)} meta={metaOf(id)} />
+                </span>
+              ))}
+            </span>
+          ) : null}
+          <span className="ft-a2a-trace-title">{t(locale, 'a2a.trace')}</span>
+          {preview ? <span className="ft-a2a-trace-preview">{preview}</span> : null}
+          <span className="ft-a2a-trace-count">{t(locale, 'a2a.hops', { count: rows.length })}</span>
         </span>
-        {totalMs !== undefined && (
-          <span className="ft-a2a-trace-duration">{formatToolDuration(totalMs)}</span>
-        )}
+        <span className="ft-a2a-trace-head-meta">
+          {anyRunning && <span className="ft-a2a-trace-live-dot" aria-hidden="true" />}
+          <span className={`ft-a2a-trace-badge ft-a2a-trace-status ft-a2a-trace-status--${badgeStatus}`}>
+            {badgeLabel}
+          </span>
+          {totalMs !== undefined && (
+            <span className="ft-a2a-trace-duration">{formatToolDuration(totalMs)}</span>
+          )}
+        </span>
       </button>
       {open ? (
         <ul className="ft-a2a-trace-list">
-          {rows.map((trace) => {
+          {rows.map((trace, idx) => {
             const caller = name(trace.callerBotId)
             const target = name(trace.targetBotId)
             const callerMeta = metaOf(trace.callerBotId)
             const targetMeta = metaOf(trace.targetBotId)
-            const callerAvatar = safeAvatar(callerMeta?.avatar)
-            const targetAvatar = safeAvatar(targetMeta?.avatar)
-            const depth = typeof trace.hopDepth === 'number' && trace.hopDepth > 0 ? trace.hopDepth : 0
-            const summary =
-              typeof trace.summary === 'string' && trace.summary.trim().length > 0
-                ? trace.summary.trim()
-                : undefined
-            const boundedSummary =
-              summary && summary.length > 120 ? `${summary.slice(0, 119)}…` : summary
+            const hopDepth =
+              typeof trace.hopDepth === 'number' && trace.hopDepth > 0 ? trace.hopDepth : 0
+            const rawRequest =
+              typeof trace.requestSummary === 'string' ? trace.requestSummary.trim() : ''
+            const requestText = rawRequest ? boundText(rawRequest, 400) : ''
+            const rawReply = typeof trace.summary === 'string' ? trace.summary.trim() : ''
+            const replyText = rawReply ? boundText(rawReply, 400) : ''
+            const hasRequest = requestText.length > 0
+            const isRunning = trace.status === 'running'
+            const isError = ERROR_STATUSES.has(trace.status)
+            const showStatus = trace.status !== 'ok'
+            const durationLabel =
+              typeof trace.durationMs === 'number' && trace.durationMs >= 0
+                ? formatToolDuration(trace.durationMs)
+                : null
+            const targetToken = `@${target}`
+            const askVerb = t(locale, 'a2a.askTo', { target: targetToken })
             return (
               <li
                 key={trace.id}
-                className={`ft-a2a-trace-item${depth > 0 ? ' ft-a2a-trace-item--nested' : ''}`}
-                style={depth > 0 ? { paddingInlineStart: `${Math.min(depth, 4) * 12}px` } : undefined}
+                className={`ft-a2a-trace-item${hopDepth > 0 ? ' ft-a2a-trace-item--nested' : ''}`}
+                style={
+                  hopDepth > 0
+                    ? { marginInlineStart: `${Math.min(hopDepth, 4) * 14}px` }
+                    : undefined
+                }
               >
-                <span className="ft-a2a-trace-hop">#{trace.hopDepth + 1}</span>
-                <span className="ft-a2a-trace-bot" title={caller}>
-                  {callerAvatar ? (
-                    <img className="ft-a2a-trace-avatar" src={callerAvatar} alt="" />
-                  ) : (
-                    <span className="ft-a2a-trace-avatar ft-a2a-trace-initial" aria-hidden="true">
-                      {initialOf(caller)}
-                    </span>
-                  )}
-                  <span className="ft-a2a-trace-bot-name">{caller}</span>
-                </span>
-                <span className="ft-a2a-trace-arrow" aria-hidden="true">
-                  →
-                </span>
-                <span className="ft-a2a-trace-bot" title={target}>
-                  {targetAvatar ? (
-                    <img className="ft-a2a-trace-avatar" src={targetAvatar} alt="" />
-                  ) : (
-                    <span className="ft-a2a-trace-avatar ft-a2a-trace-initial" aria-hidden="true">
-                      {initialOf(target)}
-                    </span>
-                  )}
-                  <span className="ft-a2a-trace-bot-name">{target}</span>
-                </span>
-                <span className={`ft-a2a-trace-status ft-a2a-trace-status--${trace.status}`}>
-                  {statusLabel(trace.status)}
-                </span>
-                {typeof trace.durationMs === 'number' && trace.durationMs >= 0 && (
-                  <span className="ft-a2a-trace-duration">
-                    {formatToolDuration(trace.durationMs)}
-                  </span>
-                )}
-                {boundedSummary && (
-                  <span className="ft-a2a-trace-summary" title={summary}>
-                    {boundedSummary}
-                  </span>
-                )}
+                {hasRequest ? (
+                  <div className="ft-a2a-trace-turn ft-a2a-trace-turn--ask">
+                    <AvatarBadge botId={trace.callerBotId} label={caller} meta={callerMeta} />
+                    <div className="ft-a2a-trace-turn-body">
+                      <div className="ft-a2a-trace-turn-head">
+                        <span className="ft-a2a-trace-bot-name" title={caller}>
+                          {caller}
+                        </span>
+                        <span className="ft-a2a-trace-verb">
+                          {renderAskVerb(askVerb, targetToken)}
+                        </span>
+                        <span className="ft-a2a-trace-hop">#{idx + 1}</span>
+                      </div>
+                      <div className="ft-a2a-trace-bubble ft-a2a-trace-bubble--ask">
+                        {renderMentionNodes(requestText, knownNames)}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+                <div className="ft-a2a-trace-turn ft-a2a-trace-turn--reply">
+                  <AvatarBadge botId={trace.targetBotId} label={target} meta={targetMeta} />
+                  <div className="ft-a2a-trace-turn-body">
+                    <div className="ft-a2a-trace-turn-head">
+                      {hasRequest ? (
+                        <>
+                          <span className="ft-a2a-trace-bot-name" title={target}>
+                            {target}
+                          </span>
+                          <span className="ft-a2a-trace-verb">{t(locale, 'a2a.replied')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="ft-a2a-trace-bot-name" title={caller}>
+                            {caller}
+                          </span>
+                          <span className="ft-a2a-trace-arrow" aria-hidden="true">
+                            →
+                          </span>
+                          <span className="ft-a2a-trace-bot-name" title={target}>
+                            {target}
+                          </span>
+                          <span className="ft-a2a-trace-hop">#{idx + 1}</span>
+                        </>
+                      )}
+                      {showStatus ? (
+                        <span
+                          className={`ft-a2a-trace-status ft-a2a-trace-status--${trace.status}`}
+                        >
+                          {statusLabel(trace.status)}
+                        </span>
+                      ) : null}
+                      {durationLabel !== null ? (
+                        <span className="ft-a2a-trace-duration">{durationLabel}</span>
+                      ) : null}
+                    </div>
+                    {replyText || isRunning ? (
+                      <div
+                        className={`ft-a2a-trace-bubble ft-a2a-trace-bubble--reply${
+                          isError ? ' ft-a2a-trace-bubble--error' : ''
+                        }${isRunning ? ' ft-a2a-trace-bubble--running' : ''}`}
+                      >
+                        {replyText
+                          ? renderMentionNodes(replyText, knownNames)
+                          : t(locale, 'a2a.working')}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
               </li>
             )
           })}
