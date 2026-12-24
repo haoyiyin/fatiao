@@ -7806,6 +7806,26 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-variant-numeric: tabular-nums;
   color: var(--ft-text);
 }
+.ft-topup-pack--promo .ft-topup-pack-charge {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-topup-pack-breakdown {
+  font-size: 12px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-secondary);
+}
+.ft-topup-pack-total {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-ok);
+}
 .ft-topup-pack-fee {
   font-size: 11px;
   color: var(--ft-text-muted);

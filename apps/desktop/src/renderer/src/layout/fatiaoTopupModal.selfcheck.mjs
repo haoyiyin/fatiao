@@ -183,6 +183,7 @@ function defaultCatalog(overrides = {}) {
 const {
   formatFeePercent,
   hasPackFeeMarkup,
+  hasPackPromoBonus,
   normalizePacksCatalog,
   parseSteamTopupErrorCode,
   steamLanguageFromLocale,
@@ -262,6 +263,8 @@ check('hasPackFeeMarkup is false for a 1:1 face-value pack', hasPackFeeMarkup({ 
 check('hasPackFeeMarkup is true for a grossed-up pack', hasPackFeeMarkup({ creditCents: 500, chargeCents: 715 }) === true, String(hasPackFeeMarkup({ creditCents: 500, chargeCents: 715 })))
 check('hasPackFeeMarkup never reports a discount as a markup', hasPackFeeMarkup({ creditCents: 500, chargeCents: 499 }) === false)
 check('hasPackFeeMarkup tolerates a missing pack', hasPackFeeMarkup(null) === false && hasPackFeeMarkup(undefined) === false)
+check('hasPackPromoBonus is true for an active pack with a positive bonus', hasPackPromoBonus({ promoActive: true, bonusCents: 250 }) === true)
+check('hasPackPromoBonus is false when inactive, zero bonus, or missing', hasPackPromoBonus({ promoActive: false, bonusCents: 250 }) === false && hasPackPromoBonus({ promoActive: true, bonusCents: 0 }) === false && hasPackPromoBonus(null) === false && hasPackPromoBonus(undefined) === false && hasPackPromoBonus({}) === false)
 
 const bareCatalog = normalizePacksCatalog({
   enabled: true,
@@ -273,6 +276,23 @@ const bareCatalog = normalizePacksCatalog({
 })
 check('normalizePacksCatalog accepts a bare catalog', bareCatalog !== null && bareCatalog.sandbox === true && bareCatalog.packs.length === 2, JSON.stringify(bareCatalog))
 check('normalizePacksCatalog derives $ USD strings from cents', bareCatalog?.packs[0].creditUsd === '$5.00' && bareCatalog?.packs[0].chargeUsd === '$7.15', JSON.stringify(bareCatalog?.packs[0]))
+check('normalizePacksCatalog defaults promo fields when omitted', bareCatalog?.packs[0].bonusCents === 0 && bareCatalog?.packs[0].bonusUsd === '$0.00' && bareCatalog?.packs[0].totalCreditCents === 500 && bareCatalog?.packs[0].totalCreditUsd === '$5.00' && bareCatalog?.packs[0].promoActive === false && bareCatalog?.packs[0].promoEndsAt === null, JSON.stringify(bareCatalog?.packs[0]))
+const promoCatalog = normalizePacksCatalog({
+  packs: [{
+    packId: 'pack_5',
+    creditCents: 500,
+    chargeCents: 750,
+    bonusCents: 250,
+    totalCreditCents: 750,
+    promoActive: true,
+    promoEndsAt: '2026-03-01T00:00:00.000Z',
+  }],
+})
+check('normalizePacksCatalog preserves promo fields', promoCatalog?.packs[0].bonusCents === 250 && promoCatalog?.packs[0].bonusUsd === '$2.50' && promoCatalog?.packs[0].totalCreditCents === 750 && promoCatalog?.packs[0].totalCreditUsd === '$7.50' && promoCatalog?.packs[0].promoActive === true && promoCatalog?.packs[0].promoEndsAt === '2026-03-01T00:00:00.000Z', JSON.stringify(promoCatalog?.packs[0]))
+const promoDerived = normalizePacksCatalog({
+  packs: [{ packId: 'pack_5', creditCents: 500, chargeCents: 750, bonusCents: 250, promoActive: true }],
+})
+check('normalizePacksCatalog derives totalCreditCents from credit + bonus', promoDerived?.packs[0].totalCreditCents === 750 && promoDerived?.packs[0].totalCreditUsd === '$7.50' && promoDerived?.packs[0].promoEndsAt === null, JSON.stringify(promoDerived?.packs[0]))
 const wrapped = normalizePacksCatalog(defaultCatalog())
 check('normalizePacksCatalog unwraps { ok, value }', wrapped !== null && wrapped.enabled === true && wrapped.packs.length === 4, JSON.stringify(wrapped?.packs?.length))
 check('normalizePacksCatalog keeps the pack order', wrapped?.packs.map((p) => p.packId).join(',') === 'pack_5,pack_10,pack_20,pack_50', wrapped?.packs.map((p) => p.packId).join(','))
@@ -444,6 +464,69 @@ packsPayload = describedCatalog
 tree = await mount()
 const describedCard5 = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
 check('a grossed-up pack does not render the raw English description duplicate', byProp(walk(describedCard5), 'className', 'ft-topup-pack-desc').length === 0 && !texts(walk(describedCard5)).join('').includes('Fatiao calling credit'), JSON.stringify(texts(walk(describedCard5)).join('')))
+packsPayload = defaultCatalog()
+tree = await mount()
+
+console.log('\n[4-promo] active promo pack renders the 3-segment layout')
+function promoPack(packId, creditCents, chargeCents, bonusCents, promoActive = true, promoEndsAt = '2026-03-01T00:00:00.000Z') {
+  return {
+    ...pack(packId, creditCents, chargeCents),
+    bonusCents,
+    totalCreditCents: creditCents + bonusCents,
+    promoActive,
+    promoEndsAt,
+  }
+}
+packsPayload = defaultCatalog({
+  platformFeeBps: 3000,
+  packs: [
+    promoPack('pack_5', 500, 750, 250),
+    pack('pack_10', 1000, 1430),
+    pack('pack_20', 2000, 2860),
+    pack('pack_50', 5000, 7150),
+  ],
+})
+tree = await mount()
+const enPromoCard = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
+const enPromoText = texts(walk(enPromoCard)).join('')
+const enPromoCharge = byProp(walk(enPromoCard), 'data-ft-topup-pack-charge', 'pack_5')
+const enPromoBreakdown = byProp(walk(enPromoCard), 'data-ft-topup-pack-breakdown', 'pack_5')
+const enPromoTotal = byProp(walk(enPromoCard), 'data-ft-topup-pack-total', 'pack_5')
+check('promo pack_5 has data-ft-topup-pack-promo and --promo modifier', enPromoCard?.props?.['data-ft-topup-pack-promo'] === '1' && String(enPromoCard?.props?.className ?? '').includes('ft-topup-pack--promo') && !String(enPromoCard?.props?.className ?? '').includes('ft-topup-pack--markup'), JSON.stringify(enPromoCard?.props))
+check('en promo pack_5 renders Pay $7.50', enPromoCharge.length === 1 && texts(walk(enPromoCharge[0])).join('') === 'Pay $7.50', JSON.stringify(enPromoText))
+check('en promo pack_5 renders Base $5.00 + Bonus $2.50', enPromoBreakdown.length === 1 && texts(walk(enPromoBreakdown[0])).join('') === 'Base $5.00 + Bonus $2.50', JSON.stringify(enPromoText))
+check('en promo pack_5 renders Total credit $7.50', enPromoTotal.length === 1 && texts(walk(enPromoTotal[0])).join('') === 'Total credit $7.50', JSON.stringify(enPromoText))
+check('en promo pack_5 hides the platform fee note and raw description', !enPromoText.includes('Includes Steam platform fee') && byProp(walk(enPromoCard), 'data-ft-topup-pack-fee', 'pack_5').length === 0, JSON.stringify(enPromoText))
+const enNonPromoCard = byProp(tree, 'data-ft-topup-pack', 'pack_10')[0]
+const enNonPromoText = texts(walk(enNonPromoCard)).join('')
+check('en non-promo pack_10 keeps Pay $14.30 / Credit $10.00 / Includes Steam platform fee', enNonPromoCard?.props?.['data-ft-topup-pack-promo'] === undefined && enNonPromoText.includes('Pay $14.30') && enNonPromoText.includes('Credit $10.00') && enNonPromoText.includes('Includes Steam platform fee'), JSON.stringify(enNonPromoText))
+
+const zhPromoTree = await mount(props({ locale: 'zh' }))
+const zhPromoCard = byProp(zhPromoTree, 'data-ft-topup-pack', 'pack_5')[0]
+const zhPromoText = texts(walk(zhPromoCard)).join('')
+const zhPromoCharge = byProp(walk(zhPromoCard), 'data-ft-topup-pack-charge', 'pack_5')
+const zhPromoBreakdown = byProp(walk(zhPromoCard), 'data-ft-topup-pack-breakdown', 'pack_5')
+const zhPromoTotal = byProp(walk(zhPromoCard), 'data-ft-topup-pack-total', 'pack_5')
+check('zh promo pack_5 renders 实付 $7.50', zhPromoCharge.length === 1 && texts(walk(zhPromoCharge[0])).join('') === '实付 $7.50', JSON.stringify(zhPromoText))
+check('zh promo pack_5 renders 本金到账 $5.00 + 加赠 $2.50', zhPromoBreakdown.length === 1 && texts(walk(zhPromoBreakdown[0])).join('') === '本金到账 $5.00 + 加赠 $2.50', JSON.stringify(zhPromoText))
+check('zh promo pack_5 renders 共到账 $7.50', zhPromoTotal.length === 1 && texts(walk(zhPromoTotal[0])).join('') === '共到账 $7.50', JSON.stringify(zhPromoText))
+check('zh promo pack_5 hides 含 Steam 平台费', !zhPromoText.includes('含 Steam 平台费'), JSON.stringify(zhPromoText))
+
+startHandler = async () => ({ ok: true, value: { status: 'succeeded', creditedUsd: '$7.50', orderId: 'ord-promo' } })
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_5')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('succeeding on a promo pack shows +$7.50 when creditedUsd is $7.50', texts(walk(byProp(tree, 'data-ft-topup-credited', '1')[0] ?? { children: [] })).join('') === t('en', 'oauth.fatiao.topup.succeeded', { amount: '$7.50' }), JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-credited', '1')[0] ?? { children: [] })).join('')))
+
+startHandler = async () => ({ ok: true, value: { status: 'succeeded', orderId: 'ord-promo-fallback' } })
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_5')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('succeeding on a promo pack without creditedUsd falls back to $7.50', texts(walk(byProp(tree, 'data-ft-topup-credited', '1')[0] ?? { children: [] })).join('') === t('en', 'oauth.fatiao.topup.succeeded', { amount: '$7.50' }), JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-credited', '1')[0] ?? { children: [] })).join('')))
+
+startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-1' } })
 packsPayload = defaultCatalog()
 tree = await mount()
 
