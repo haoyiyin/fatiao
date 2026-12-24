@@ -151,6 +151,23 @@ export interface ChannelAccountView {
   state: string
   brand: string
   agentId: string
+  lastError: string
+  lastErrorAt: number
+  lastInboundAt: number
+  hasToken?: boolean
+  hasSecret?: boolean
+  hasAccount?: boolean
+  username?: string
+  phone?: string
+  maskedAccount?: string
+  appIdHint?: string
+  tokenHint?: string
+  dmPolicy?: string
+  allowedUserIds?: string[]
+  denied?: Record<string, unknown> | null
+  deniedPreview?: string
+  setupCheck?: Record<string, unknown> | null
+  hint?: string
 }
 
 export interface ChannelStatusView {
@@ -189,8 +206,13 @@ export function channelsRootFor(dataRoot: string): string {
 
 const SECRET_KEY = /(^|_|-|\.)?(token|secret|password|passwd|credential|credentials|cookie|cookies|authorization|auth|apikey|api_key|privatekey|private_key|signature|nonce|salt|ciphertext|sessionkey|session_key|accesstoken|access_token|refresh|webhook)$/i
 
+/** Safe, non-secret metadata keys that happen to end in a secret-ish word. */
+const SAFE_METADATA_KEYS = new Set(['hasToken', 'hasSecret', 'hasAccount', 'tokenHint', 'appIdHint'])
+
 export function isSecretKey(key: string): boolean {
-  return SECRET_KEY.test(String(key))
+  const k = String(key)
+  if (SAFE_METADATA_KEYS.has(k)) return false
+  return SECRET_KEY.test(k)
 }
 
 /** Deep copy with every secret-looking key removed. Never throws. */
@@ -488,7 +510,7 @@ export function channelStatus(channel: string): ChannelStatusView {
     if (!raw || typeof raw !== 'object') continue
     const row = raw as Record<string, unknown>
     const clean = (sanitize(row) || {}) as Record<string, unknown>
-    accounts.push({
+    const account: ChannelAccountView = {
       id: str(clean.id),
       label: str(clean.label),
       enabled: clean.enabled === true,
@@ -498,7 +520,45 @@ export function channelStatus(channel: string): ChannelStatusView {
       state: str(clean.state),
       brand: str(clean.brand),
       agentId: str(clean.agentId),
-    })
+      lastError: str(clean.lastError),
+      lastErrorAt: Number(clean.lastErrorAt) || 0,
+      lastInboundAt: Number(clean.lastInboundAt) || 0,
+    }
+    if (typeof clean.hasToken === 'boolean') account.hasToken = clean.hasToken
+    if (typeof clean.hasSecret === 'boolean') account.hasSecret = clean.hasSecret
+    if (typeof clean.hasAccount === 'boolean') account.hasAccount = clean.hasAccount
+    for (const key of [
+      'username',
+      'phone',
+      'maskedAccount',
+      'appIdHint',
+      'tokenHint',
+      'dmPolicy',
+      'deniedPreview',
+      'hint',
+    ] as const) {
+      if (typeof clean[key] === 'string') account[key] = clean[key] as string
+    }
+    if (Array.isArray(clean.allowedUserIds)) {
+      account.allowedUserIds = clean.allowedUserIds.filter((item): item is string => typeof item === 'string')
+    }
+    if (clean.denied !== undefined) {
+      const denied = sanitize(clean.denied)
+      account.denied = denied && typeof denied === 'object' && !Array.isArray(denied)
+        ? (denied as Record<string, unknown>)
+        : denied === null
+          ? null
+          : undefined
+    }
+    if (clean.setupCheck !== undefined) {
+      const setupCheck = sanitize(clean.setupCheck)
+      account.setupCheck = setupCheck && typeof setupCheck === 'object' && !Array.isArray(setupCheck)
+        ? (setupCheck as Record<string, unknown>)
+        : setupCheck === null
+          ? null
+          : undefined
+    }
+    accounts.push(account)
   }
   const declared = Number(snapshot?.botCount)
   return {
@@ -547,10 +607,10 @@ export function channelStatusForBot(botId: string) {
     bound: Boolean(binding),
     channel: binding?.channel ?? '',
     accountId: binding?.accountId ?? '',
-    enabled: view?.enabled === true,
+    enabled: view?.enabled === true && account?.enabled === true,
     connected: account?.connected === true,
     label: view?.label ?? { zh: '', en: '' },
-    accounts: view?.accounts ?? [],
+    accounts: account ? [account] : [],
   }
 }
 
@@ -849,32 +909,41 @@ async function backfillAllTitles(): Promise<void> {
  */
 export const RENDERER_CHANNEL_METHODS: readonly string[] = [
   'status',
-  'botsAdd',
+  'config',
+  'configGet',
+  'configSet',
+  'globalGet',
+  'globalSet',
+  'allowlistText',
   'botsList',
+  'botsAdd',
+  'botsUpdate',
   'botsRemove',
-  'login',
-  'logout',
-  'qr',
-  'qrStart',
-  'qrPoll',
-  'pair',
+  'botsSetEnabled',
+  'botsReconnect',
+  'botsAllowPeer',
+  'botsVerify',
   'pairStart',
   'pairPoll',
   'pairCancel',
-  'accounts',
-  'accountsList',
-  'accountAdd',
-  'accountRemove',
-  'start',
-  'stop',
-  'setConfig',
-  'saveConfig',
-  'refresh',
-  'probe',
+  'pairingResult',
+  'loginStart',
+  'logout',
+  'openLoginUrl',
+  'openBotFather',
+  'openConsole',
+  'openPlatform',
+  'testConnection',
+  'diagnose',
+  'runtimeInstall',
+  'runtimeDelete',
+  'sync',
+  'drainOutbox',
 ]
 
 export function isRendererChannelMethod(method: string): boolean {
-  return RENDERER_CHANNEL_METHODS.includes(str(method))
+  if (typeof method !== 'string') return false
+  return RENDERER_CHANNEL_METHODS.includes(method)
 }
 
 export async function callChannelService(channel: string, method: string, args?: unknown) {

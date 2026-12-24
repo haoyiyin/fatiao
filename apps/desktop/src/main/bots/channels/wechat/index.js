@@ -668,6 +668,8 @@ export function createRuntime(deps) {
       lastInboundAt: st.lastInboundAt,
       denied: rec.lastDenied || null,
       deniedPreview: rec.lastDenied ? maskPeer(rec.lastDenied.id) : '',
+      dmPolicy: cfg.dmPolicy,
+      allowedUserIds: parseAllowlist(cfg.allowedUserIds),
     }
   }
 
@@ -814,6 +816,16 @@ export function createRuntime(deps) {
       const input = a.bot && typeof a.bot === 'object' ? a.bot : a
       const rec = addAccount(dataDir(), { label: input.label, enabled: false })
       store.writeAccountConfig(rec.id, {}) // materialize accounts/<id>/config.json
+      // Binding only allocates the draft record. Starting a QR login here would
+      // spawn an orphan poll whose QR nobody displays and whose result is lost.
+      if (a.skipLogin === true) {
+        return {
+          ok: true,
+          id: rec.id,
+          bot: accountForUi(accountRecord(rec.id) || rec, { hasToken: false }),
+          bots: botRows(),
+        }
+      }
       const acc = accountFor(rec.id)
       const loginRes = await acc.login.loginStart()
       return {
@@ -866,6 +878,9 @@ export function createRuntime(deps) {
         acc.login.stop()
       } catch {
         /* best-effort */
+      }
+      if (a.keepDraft === true) {
+        return { ok: true, removed: false, botId, bots: botRows() }
       }
       if (!store.readAccountConfig(botId).botToken) {
         retireDraft(botId)

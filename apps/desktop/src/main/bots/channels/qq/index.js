@@ -402,7 +402,7 @@ export function createRuntime(deps) {
       const allowedUserIds = parseAllowedIds(shell?.allowedUserIds)
       if (scanner && !allowedUserIds.includes(scanner)) allowedUserIds.push(scanner)
       const creds = {
-        label: 'QQ Bot',
+        label: shell && String(shell.label || '').trim() ? shell.label : 'QQ Bot',
         enabled: true,
         appId: outcome.appId,
         appSecret: outcome.appSecret,
@@ -410,6 +410,7 @@ export function createRuntime(deps) {
         allowedUserIds,
       }
       const bot = shell ? updateBot(dataDir(), shell.id, creds) : addBot(dataDir(), creds)
+      if (!readConfig().enabled) store.writeConfig({ enabled: true })
       syncConnections()
       return bot
     },
@@ -522,8 +523,9 @@ export function createRuntime(deps) {
     },
     botsUpdate: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
-      const patch = a.patch && typeof a.patch === 'object' ? a.patch : {}
+      const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
       const bot = updateBot(dataDir(), botRef(a), patch)
+      if (bot.enabled !== false && botReady(bot) && !readConfig().enabled) store.writeConfig({ enabled: true })
       syncConnections()
       return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
