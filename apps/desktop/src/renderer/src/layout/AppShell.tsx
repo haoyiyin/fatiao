@@ -597,6 +597,7 @@ export default function AppShell(): JSX.Element {
       onQueueSendNow={(id) => promoteQueuedMessage(store.activeSessionId ?? '', id)}
       queueBusy={queueBusy}
       peerBots={peerBots}
+      bots={railBots}
       onOpenFatiaoTopup={openFatiaoTopupInSettings}
       pendingApprovals={pendingApprovals}
       onRespondApproval={onRespondApproval}

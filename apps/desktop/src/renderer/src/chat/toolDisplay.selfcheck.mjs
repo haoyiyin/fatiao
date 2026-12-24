@@ -91,6 +91,44 @@ test('humanizeToolCall: a2a.send', () => {
   assert.strictEqual(result.mapped, true)
 })
 
+test('humanizeToolCall: a2a.send prefers targetBotId and resolves the bot display name', () => {
+  const resolveBotName = (id) => (id === 'bot_researcher' ? 'Researcher' : undefined)
+  const result = humanizeToolCall(
+    'a2a.send',
+    { targetBotId: 'bot_researcher', botId: 'bot_other', message: 'hi' },
+    'zh',
+    makeT('zh'),
+    { resolveBotName },
+  )
+  assert.strictEqual(result.verb, '委派 Bot')
+  assert.strictEqual(result.target, 'Researcher')
+  assert.strictEqual(result.mapped, true)
+})
+
+test('humanizeToolCall: a2a_send strips @ before resolving, falls back to raw id, then @bot', () => {
+  const resolveBotName = (id) => (id === 'Researcher' ? 'Researcher' : undefined)
+  const resolved = humanizeToolCall('a2a_send', { targetBotId: '@Researcher' }, 'zh', makeT('zh'), { resolveBotName })
+  assert.strictEqual(resolved.target, 'Researcher')
+
+  const rawFallback = humanizeToolCall(
+    'a2a.send',
+    { targetBotId: 'bot_unknown' },
+    'zh',
+    makeT('zh'),
+    { resolveBotName },
+  )
+  assert.strictEqual(rawFallback.target, 'bot_unknown')
+
+  const emptyFallback = humanizeToolCall(
+    'a2a.send',
+    { targetBotId: '   ', botId: '', targetBot: '', bot: '' },
+    'zh',
+    makeT('zh'),
+    { resolveBotName },
+  )
+  assert.strictEqual(emptyFallback.target, '@bot')
+})
+
 test('humanizeToolCall: memory', () => {
   const result = humanizeToolCall('memory_query', { query: 'user preferences', key: 'prefs_123' }, 'zh', makeT('zh'))
   assert.strictEqual(result.verb, '查询记忆')
@@ -181,8 +219,9 @@ test('StreamRows imports toolDisplay functions', () => {
   assert.ok(streamRowsContent.includes("import { humanizeToolCall, formatToolDuration, shouldShowLiveToolTimer, extractToolErrorSnippet } from './toolDisplay'"))
 })
 
-test('StreamRows uses humanizeToolCall', () => {
-  assert.ok(streamRowsContent.includes('humanizeToolCall(message.toolName, message.toolArgs ?? {}, locale, (key, vars) => t(locale, key as MessageKey, vars))'))
+test('StreamRows uses humanizeToolCall with optional resolveBotName', () => {
+  assert.ok(streamRowsContent.includes('humanizeToolCall('))
+  assert.ok(streamRowsContent.includes('resolveBotName ? { resolveBotName } : undefined'))
 })
 
 test('StreamRows uses formatToolDuration', () => {

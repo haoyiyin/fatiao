@@ -3,8 +3,19 @@
 /** Built-in & common plugin tools → humanized { verb; target?; rawName; mapped }. */
 export type HumanizedTool = { verb: string; target?: string; rawName: string; mapped: boolean }
 
+/** Optional resolver so A2A rows show a bot's display name instead of its raw id. */
+export type HumanizeToolOptions = {
+  resolveBotName?: (botId: string) => string | undefined
+}
+
 /** Map common tool names to humanized verbs + targets. */
-export function humanizeToolCall(toolName: unknown, toolArgs: unknown, locale: string, tr: (key: string, vars?: Record<string, string | number>) => string): HumanizedTool {
+export function humanizeToolCall(
+  toolName: unknown,
+  toolArgs: unknown,
+  locale: string,
+  tr: (key: string, vars?: Record<string, string | number>) => string,
+  options?: HumanizeToolOptions,
+): HumanizedTool {
   const name = typeof toolName === 'string' ? toolName : ''
   const args = asRecord(toolArgs)
   const rawName = name
@@ -44,9 +55,15 @@ export function humanizeToolCall(toolName: unknown, toolArgs: unknown, locale: s
   }
   // a2a.send / a2a_send / delegate_task
   if (name === 'a2a.send' || name === 'a2a_send' || name === 'delegate_task') {
-    const bot = args.botId ?? args.targetBot ?? args.bot ?? '@bot'
-    const botStr = typeof bot === 'string' ? bot : String(bot)
-    return { verb: tr('toolRow.action.delegateBot', { bot: botStr }), target: typeof botStr === 'string' ? botStr.slice(0, 60) : '', rawName, mapped: true }
+    const raw = firstNonEmptyString(args.targetBotId, args.botId, args.targetBot, args.bot)
+    let botStr = '@bot'
+    if (raw !== undefined) {
+      const stripped = raw.startsWith('@') ? raw.slice(1) : raw
+      const resolved =
+        options?.resolveBotName?.(raw) || options?.resolveBotName?.(stripped)
+      botStr = resolved && resolved.length > 0 ? resolved : raw
+    }
+    return { verb: tr('toolRow.action.delegateBot', { bot: botStr }), target: botStr.slice(0, 60), rawName, mapped: true }
   }
   // fact_store / fact_feedback — structured per-bot facts
   if (name === 'fact_store' || name === 'fact_feedback') {
@@ -67,6 +84,15 @@ export function humanizeToolCall(toolName: unknown, toolArgs: unknown, locale: s
   // Fallback: unmapped / third-party — extract first concise param
   const firstParam = extractFirstStringArg(args)
   return { verb: rawName, target: firstParam ?? '', rawName, mapped: false }
+}
+
+/** First non-empty trimmed string among candidate values; numbers are ignored. */
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  }
+  return undefined
 }
 
 /** Extract basename or short path from path-like arg. */

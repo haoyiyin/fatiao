@@ -733,6 +733,16 @@ export type MessageKey =
   // progress stream a CLI turn emits while it is still running.
   | 'mention.title'
   | 'a2a.trace'
+  | 'a2a.status.running'
+  | 'a2a.status.ok'
+  | 'a2a.status.failed'
+  | 'a2a.status.timeout'
+  | 'a2a.status.cancelled'
+  | 'a2a.status.cycle'
+  | 'a2a.status.maxHops'
+  | 'a2a.status.notFound'
+  | 'a2a.status.deleting'
+  | 'a2a.hops'
   | 'nav.newSession'
   | 'task.defaultTitle'
   | 'composer.placeholder'
@@ -2128,6 +2138,16 @@ const zh: Record<MessageKey, string> = {
   'vault.prompt.validation.secret': "密钥为必填项",
   'mention.title': '提及 Bot',
   'a2a.trace': 'Bot 协作',
+  'a2a.status.running': '进行中',
+  'a2a.status.ok': '完成',
+  'a2a.status.failed': '失败',
+  'a2a.status.timeout': '超时',
+  'a2a.status.cancelled': '已取消',
+  'a2a.status.cycle': '循环拒绝',
+  'a2a.status.maxHops': '超出跳数上限',
+  'a2a.status.notFound': '未找到',
+  'a2a.status.deleting': '删除中',
+  'a2a.hops': '{count} 跳',
   'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（上传附件）',
@@ -3539,6 +3559,16 @@ const en: Record<MessageKey, string> = {
   'vault.prompt.validation.secret': "Secret is required",
   'mention.title': 'Mention a bot',
   'a2a.trace': 'Bot handoff',
+  'a2a.status.running': 'Running',
+  'a2a.status.ok': 'Done',
+  'a2a.status.failed': 'Failed',
+  'a2a.status.timeout': 'Timed out',
+  'a2a.status.cancelled': 'Cancelled',
+  'a2a.status.cycle': 'Cycle blocked',
+  'a2a.status.maxHops': 'Hop limit reached',
+  'a2a.status.notFound': 'Bot not found',
+  'a2a.status.deleting': 'Deleting',
+  'a2a.hops': '{count} hops',
   'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (attach files)',

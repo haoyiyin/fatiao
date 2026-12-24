@@ -300,7 +300,13 @@ export function promptRowHead(input: {
  * `aria-expanded` button. Completed rows are never hidden and never lose their
  * ok/fail state.
  */
-export function ToolCallRow({ message }: { message: Message }): JSX.Element {
+export function ToolCallRow({
+  message,
+  resolveBotName,
+}: {
+  message: Message
+  resolveBotName?: (botId: string) => string | undefined
+}): JSX.Element {
   const { locale } = useSettings().settings
   const [open, setOpen] = useState(false)
   const [elapsedMs, setElapsedMs] = useState<number | null>(null)
@@ -359,7 +365,13 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   })
   // Humanized verb for non-ask/non-prompt rows
   const humanized = !isAsk && cat !== 'prompt'
-    ? humanizeToolCall(message.toolName, message.toolArgs ?? {}, locale, (key, vars) => t(locale, key as MessageKey, vars))
+    ? humanizeToolCall(
+        message.toolName,
+        message.toolArgs ?? {},
+        locale,
+        (key, vars) => t(locale, key as MessageKey, vars),
+        resolveBotName ? { resolveBotName } : undefined,
+      )
     : null
   // Duration display: live timer while running, static on completion
   const showDuration = running && elapsedMs != null ? shouldShowLiveToolTimer(elapsedMs) : (!running && message.durationMs != null)

@@ -1188,7 +1188,7 @@ interface Window {
     // A2A (#253). `invoke` STARTS A RUN (single-chat `@bot` delegation and the
     // `a2a.send` agent tool both ride it).
     a2a: {
-      traces: (opts?: { limit?: number; botId?: string }) => Promise<BotResult<A2aTrace[]>>
+      traces: (opts?: { limit?: number; botId?: string; parentSessionId?: string }) => Promise<BotResult<A2aTrace[]>>
       invoke: (input: {
         callerBotId: string
         targetBotId: string
