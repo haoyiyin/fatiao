@@ -239,7 +239,7 @@ export function buildGiftCardRedeemUrl(code: string, locale?: string): string {
   } catch {
     origin = base.replace(/\/console.*$/, '')
   }
-  return `${origin}/console/?redeem=${encodeURIComponent(String(code ?? ''))}`
+  return `${origin}/?redeem=${encodeURIComponent(String(code ?? ''))}`
 }
 
 export function maskGiftCardCode(code: string): string {
@@ -851,6 +851,7 @@ export function renderGiftCardCanvas(
   const amountText = hideAmount ? '****' : String(card.amountText ?? '$0.00')
   const note = String(card.note ?? '').trim()
   const redeemUrl = buildGiftCardRedeemUrl(code, locale)
+  const qrPayload = code ? redeemUrl : 'https://fatiaoai.com'
 
   ctx.save()
   roundRectPath(ctx, 0, 0, GIFT_CARD_WIDTH, GIFT_CARD_HEIGHT, 28)
@@ -1003,7 +1004,7 @@ export function renderGiftCardCanvas(
   ctx.fillText(t(locale, 'oauth.sharing.giftCardCanvasRedeemUrl'), 56, 548)
   ctx.fillStyle = face.ink
   ctx.font = '600 17px "SFMono-Regular", Consolas, monospace'
-  ctx.fillText('fatiaoai.com/console/', 56, 574)
+  ctx.fillText('fatiaoai.com', 56, 574)
 
   const faceText = t(locale, face.labelKey)
   ctx.font = '600 14px "Segoe UI", system-ui, sans-serif'
@@ -1020,7 +1021,7 @@ export function renderGiftCardCanvas(
   // White-padded QR frame at 906,434 252×252 + localized scan caption.
   fillRoundRect(ctx, 906, 434, 252, 252, 18, '#ffffff')
   strokeRoundRect(ctx, 906, 434, 252, 252, 18, face.border, 2)
-  drawGiftCardQr(ctx, redeemUrl, 924, 452, 216)
+  drawGiftCardQr(ctx, qrPayload, 924, 452, 216)
   ctx.fillStyle = face.muted
   ctx.font = '600 13px "Segoe UI", system-ui, sans-serif'
   ctx.textAlign = 'center'

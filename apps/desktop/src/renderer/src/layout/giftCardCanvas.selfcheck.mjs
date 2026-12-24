@@ -264,12 +264,12 @@ try {
 
   console.log('\n[2] redeem URL, masking, share text')
   const code = 'FTGC-AAAA-BBBB-CCCC-DDDD'
-  check('redeem URL anchors on fatiaoai.com console with redeem query',
-    buildGiftCardRedeemUrl(code, 'en') === `https://fatiaoai.com/console/?redeem=${code}` &&
-      buildGiftCardRedeemUrl(code, 'zh') === `https://fatiaoai.com/console/?redeem=${code}`,
+  check('redeem URL anchors on fatiaoai.com with redeem query',
+    buildGiftCardRedeemUrl(code, 'en') === `https://fatiaoai.com/?redeem=${code}` &&
+      buildGiftCardRedeemUrl(code, 'zh') === `https://fatiaoai.com/?redeem=${code}`,
     buildGiftCardRedeemUrl(code, 'zh'))
   check('redeem URL percent-encodes the code',
-    buildGiftCardRedeemUrl('A B&C', 'en') === 'https://fatiaoai.com/console/?redeem=A%20B%26C',
+    buildGiftCardRedeemUrl('A B&C', 'en') === 'https://fatiaoai.com/?redeem=A%20B%26C',
     buildGiftCardRedeemUrl('A B&C', 'en'))
   check('masked code hides all middle groups',
     maskGiftCardCode(code) === 'FTGC-****-****-****-XXXX',
@@ -469,7 +469,8 @@ try {
         drawnTexts.includes(t('en', 'oauth.sharing.giftCardCanvasScanCaption')) &&
         drawnTexts.includes(code) &&
         drawnTexts.includes('$12.34') &&
-        drawnTexts.includes('fatiaoai.com/console/') &&
+        drawnTexts.includes('fatiaoai.com') &&
+        !drawnTexts.includes('fatiaoai.com/console/') &&
         drawnTexts.includes(faceText) &&
         drawnTexts.includes('Happy holidays from Fatiao'),
       JSON.stringify(drawnTexts.slice(-20)))
