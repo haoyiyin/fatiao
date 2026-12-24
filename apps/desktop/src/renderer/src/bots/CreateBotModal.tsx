@@ -2,7 +2,7 @@
  * #252 — "new bot" quick modal.
  *
  * Only `name` is required (`soul` is optional); the avatar defaults to a random
- * unused built-in clay avatar and can be randomized or chosen from the 100-asset
+ * unused built-in clay avatar and can be manually chosen from the 100-asset
  * grid without blocking creation. `defaultModel` is a plain `providerId::modelId`
  * string; `null` (the empty Select) means "follow the host default", which is
  * exactly what the host stores for an omitted value.
@@ -101,7 +101,6 @@ export function CreateBotModal({
             value={selectedAvatar}
             botName={name.trim()}
             locale={locale}
-            usedAvatars={bots?.map((b) => b.avatar)}
             onChange={setSelectedAvatar}
           />
         </div>

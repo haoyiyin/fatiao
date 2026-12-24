@@ -333,7 +333,7 @@ check('[9] ask + reply dialogue renders dashed ask, solid reply, mentions and ho
     'ask bubble must be dashed in CSS',
   )
   assert.ok(
-    /\.ft-a2a-trace-bubble--reply\s*\{[^}]*border:\s*1px solid var\(--ft-border-color\)/.test(css),
+    /\.ft-a2a-trace-bubble--reply\s*\{[^}]*border:\s*1px solid var\(--ft-border(?:-strong)?-color\)/.test(css),
     'reply bubble must be solid in CSS',
   )
 })

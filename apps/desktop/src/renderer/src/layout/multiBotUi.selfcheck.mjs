@@ -690,10 +690,10 @@ check('12 CreateBotModal/BotConfigView avoid retired names and both wire BotAvat
     assert.ok(src.includes('BotAvatarPicker'), `${file} must wire BotAvatarPicker`)
   }
   const pickerSrc = read('bots', 'BotAvatarPicker.tsx')
-  assert.match(pickerSrc, /bot\.avatar\.randomize/)
+  assert.ok(!pickerSrc.includes('bot.avatar.randomize'), 'BotAvatarPicker must not use randomize')
   assert.match(pickerSrc, /bot\.avatar\.choose/)
   assert.match(pickerSrc, /bot\.avatar\.collapse/)
-  assert.match(pickerSrc, /bot\.avatar\.aiGenerate/)
+  assert.match(pickerSrc, /bot\.avatar\.generate/)
   assert.match(pickerSrc, /onGenerateAvatar/)
 })
 // #285 — lane1: avatar is undefined, no DEFAULT_BOT_AVATAR_PRESET

@@ -140,25 +140,24 @@ check('BotAvatarPicker renders collapsed by default with optional AI generate bu
     value: 'builtin:clay-001',
     botName: 'Alpha',
     botId: 'bot_a',
-    locale: 'en',
-    usedAvatars: [],
+    locale: 'zh',
     onChange: () => {},
   }
   const withoutAi = renderToStaticMarkup(React.createElement(BotAvatarPicker, props))
   assert.ok(withoutAi.includes('ft-avatar-picker-bar'))
   assert.ok(withoutAi.includes('ft-avatar-picker-preview'))
   assert.ok(withoutAi.includes('ft-avatar-picker-actions'))
-  assert.ok(withoutAi.includes('Randomize'))
-  assert.ok(withoutAi.includes('Choose avatar'))
+  assert.ok(withoutAi.includes('选择头像'))
+  assert.ok(!withoutAi.includes('随机'), 'randomize button must be removed')
   assert.ok(withoutAi.includes('clay-001.webp'), 'preview did not render the clay avatar')
   assert.ok(!withoutAi.includes('ft-avatar-picker-grid'), 'grid must be collapsed by default')
   assert.ok(!withoutAi.includes('ft-avatar-picker-item'), 'grid items must not render while collapsed')
-  assert.ok(!withoutAi.includes('AI generate'), 'AI generate must be omitted without onGenerateAvatar')
+  assert.ok(!withoutAi.includes('生成头像'), 'generate must be omitted without onGenerateAvatar')
 
   const withAi = renderToStaticMarkup(
     React.createElement(BotAvatarPicker, { ...props, onGenerateAvatar: () => {} }),
   )
-  assert.ok(withAi.includes('AI generate'), 'AI generate missing when onGenerateAvatar is supplied')
+  assert.ok(withAi.includes('生成头像'), 'generate missing when onGenerateAvatar is supplied')
   assert.ok(!withAi.includes('ft-avatar-picker-grid'), 'grid still collapsed with AI generate')
 })
 
@@ -171,10 +170,10 @@ check('BotAvatarPicker source renders all 100 options in the accessible collapsi
   assert.match(src, /data-avatar-id=\{item\.id\}/)
   assert.match(src, /loading="lazy"/)
   assert.match(src, /decoding="async"/)
-  assert.match(src, /bot\.avatar\.randomize/)
   assert.match(src, /bot\.avatar\.choose/)
   assert.match(src, /bot\.avatar\.collapse/)
-  assert.match(src, /bot\.avatar\.aiGenerate/)
+  assert.match(src, /bot\.avatar\.generate/)
+  assert.ok(!src.includes('bot.avatar.randomize'), 'randomize key must not be used')
 })
 
 console.log(`\nbuiltinAvatars.selfcheck: ${passed} passed, ${failed} failed`)

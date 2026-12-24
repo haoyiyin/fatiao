@@ -1,21 +1,20 @@
 /**
  * Reusable built-in avatar picker for CreateBotModal and BotConfigView.
  *
- * Defaults to collapsed: the current avatar plus Randomize / Choose (and the
- * optional AI generate action) stay visible, while the 100-avatar grid only
- * mounts after the user explicitly opens it.
+ * Defaults to collapsed: the current avatar plus Choose (and the optional
+ * generate action) stay visible, while the 100-avatar grid only mounts after
+ * the user explicitly opens it.
  */
 import { useState } from 'react'
 import { t } from '../i18n/i18n'
 import { BotAvatar } from './BotAvatar'
-import { BUILTIN_AVATARS, pickRandomBuiltinAvatar } from './builtinAvatars'
+import { BUILTIN_AVATARS } from './builtinAvatars'
 
 export interface BotAvatarPickerProps {
   value: string | undefined
   botName?: string
   botId?: string
   locale: string
-  usedAvatars?: readonly (string | undefined)[]
   onChange: (avatarId: string) => void
   onGenerateAvatar?: () => void
 }
@@ -25,7 +24,6 @@ export function BotAvatarPicker({
   botName,
   botId,
   locale,
-  usedAvatars,
   onChange,
   onGenerateAvatar,
 }: BotAvatarPickerProps): JSX.Element {
@@ -41,13 +39,6 @@ export function BotAvatarPicker({
           <button
             type="button"
             className="ft-avatar-picker-btn"
-            onClick={() => onChange(pickRandomBuiltinAvatar(usedAvatars, value))}
-          >
-            {t(locale, 'bot.avatar.randomize')}
-          </button>
-          <button
-            type="button"
-            className="ft-avatar-picker-btn"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
@@ -55,7 +46,7 @@ export function BotAvatarPicker({
           </button>
           {onGenerateAvatar ? (
             <button type="button" className="ft-avatar-picker-btn" onClick={() => onGenerateAvatar()}>
-              {t(locale, 'bot.avatar.aiGenerate')}
+              {t(locale, 'bot.avatar.generate')}
             </button>
           ) : null}
         </div>

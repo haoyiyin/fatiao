@@ -229,7 +229,6 @@ export function BotConfigView({
                 botId={bot?.id ?? botId}
                 botName={name.trim() || bot?.name || botId}
                 locale={locale}
-                usedAvatars={bots.filter((b) => b.id !== botId).map((b) => b.avatar)}
                 onChange={setDraftAvatar}
                 onGenerateAvatar={onGenerateAvatar ? () => onGenerateAvatar(botId) : undefined}
               />

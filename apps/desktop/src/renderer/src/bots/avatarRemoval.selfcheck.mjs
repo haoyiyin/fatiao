@@ -137,8 +137,8 @@ check('#285 CreateBotModal/BotConfigView no retired preset picker, both wire Bot
     assert.ok(!configSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'BotConfigView no DEFAULT_BOT_AVATAR_PRESET')
     assert.ok(createSrc.includes('BotAvatarPicker'), 'CreateBotModal wires BotAvatarPicker')
     assert.ok(configSrc.includes('BotAvatarPicker'), 'BotConfigView wires BotAvatarPicker')
-    assert.ok(pickerSrc.includes("'bot.avatar.aiGenerate'"), 'BotAvatarPicker carries the AI generate action')
-    assert.ok(pickerSrc.includes("'bot.avatar.randomize'"), 'BotAvatarPicker carries randomize')
+    assert.ok(pickerSrc.includes("'bot.avatar.generate'"), 'BotAvatarPicker carries the generate action')
+    assert.ok(!pickerSrc.includes("'bot.avatar.randomize'"), 'BotAvatarPicker must not carry randomize')
     assert.ok(pickerSrc.includes("'bot.avatar.choose'"), 'BotAvatarPicker carries choose')
   } catch (e) {
     console.error('CreateBotModal/BotConfigView check failed:', e.message)
