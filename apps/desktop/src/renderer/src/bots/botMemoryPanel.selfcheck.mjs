@@ -164,5 +164,57 @@ check('toolDisplay maps fact_store / fact_feedback to localized verbs + preview'
   assert.equal(feedback.mapped, true)
 })
 
+
+check('all memory status toasts share a key + compact class (replace in place)', () => {
+  const calls = [...panelSrc.matchAll(/message\.(?:success|error)\(/g)]
+  assert.ok(calls.length >= 2, 'expected the keyed toast helper calls')
+  const keyed = /message\.(?:success|error)\(\s*\{\s*key:\s*MEMORY_TOAST_KEY,\s*content,\s*className:\s*'ft-bot-memory-toast'\s*\}\)/g
+  assert.equal([...panelSrc.matchAll(keyed)].length, calls.length, 'every message.success/error must pass MEMORY_TOAST_KEY + ft-bot-memory-toast')
+  assert.match(panelSrc, /const MEMORY_TOAST_KEY = ['"]bot-memory-status['"]/)
+  assert.match(panelSrc, /notifySuccess\(/)
+  assert.match(panelSrc, /notifyError\(/)
+  const cssNoComments = appCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  const toast = /\.ft-bot-memory-toast\s+\.ant-message-notice-content\s*\{([^}]*)\}/.exec(cssNoComments)
+  assert.ok(toast, 'missing compact .ft-bot-memory-toast rule')
+  assert.match(toast[1], /padding:\s*4px 12px;/)
+  assert.match(toast[1], /font-size:\s*12px;/)
+  assert.match(toast[1], /line-height:\s*1\.35;/)
+})
+
+check('secondary memory metadata is not antd secondary and meets 4.5:1 contrast', () => {
+  const cssNoComments = appCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  const metaClasses = ['ft-bot-memory-lastrun', 'ft-bot-memory-lastsummary', 'ft-bot-memory-log-summary']
+  for (const cls of metaClasses) {
+    const tag = new RegExp(`<Text\\b[^>]*className="${cls}"[^>]*>`).exec(panelSrc)
+    assert.ok(tag, `${cls} must render as a Text element`)
+    assert.doesNotMatch(tag[0], /\btype="secondary"/, `${cls} must not use Ant Design type="secondary"`)
+    const rule = new RegExp(`\\.ft-bot-memory\\s+\\.${cls}[^{]*\\{[^}]*color:\\s*var\\(--ft-text-meta\\)`).exec(cssNoComments)
+    assert.ok(rule, `${cls} must be styled with var(--ft-text-meta)`)
+    assert.ok(cssNoComments.includes(`.ft-bot-memory .${cls}.ant-typography`), `${cls} needs an .ant-typography qualified selector`)
+  }
+  const dark = /:root\s*,\s*\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/.exec(cssNoComments)?.[1] ?? ''
+  const light = /\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/.exec(cssNoComments)?.[1] ?? ''
+  const darkAlpha = /--ft-text-meta:\s*rgba\(\s*255,\s*255,\s*255,\s*([\d.]+)\s*\)/.exec(dark)
+  const lightAlpha = /--ft-text-meta:\s*rgba\(\s*0,\s*0,\s*0,\s*([\d.]+)\s*\)/.exec(light)
+  assert.ok(darkAlpha, 'dark theme must declare --ft-text-meta as white rgba')
+  assert.ok(lightAlpha, 'light theme must declare --ft-text-meta as black rgba')
+  assert.ok(Number(darkAlpha[1]) >= 0.65, `dark --ft-text-meta alpha ${darkAlpha[1]} < 0.65`)
+  assert.ok(Number(lightAlpha[1]) >= 0.65, `light --ft-text-meta alpha ${lightAlpha[1]} < 0.65`)
+})
+
+check('destructive fact action button uses readable danger token in dark and light', () => {
+  const cssNoComments = appCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.match(panelSrc, /<Button danger type="text" size="small" className="ft-bot-memory-fact-forget" icon=\{<DeleteOutlined \/>\}>/)
+  const start = cssNoComments.indexOf('.ft-bot-memory-fact-actions .ant-btn-dangerous')
+  assert.ok(start >= 0, 'missing destructive fact action CSS rule')
+  const block = cssNoComments.slice(start, start + 1400)
+  assert.match(block, /\.ant-btn-text/)
+  assert.match(block, /\.ant-btn-variant-text/)
+  assert.match(block, /color:\s*var\(--ft-danger-text\)/)
+  assert.match(block, /:not\(:disabled\):hover/)
+  assert.match(block, /:not\(:disabled\):focus-visible/)
+  assert.match(block, /background:\s*var\(--ft-danger-bg\)/)
+})
+
 console.log(`\nbots/botMemoryPanel.selfcheck: ${passed} passed, ${failed} failed`)
 if (failed) process.exit(1)

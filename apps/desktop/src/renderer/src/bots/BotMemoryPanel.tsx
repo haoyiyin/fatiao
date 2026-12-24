@@ -34,6 +34,7 @@ import {
 import { localeToLangTag, t } from '../i18n/i18n'
 
 const { Text } = Typography
+const MEMORY_TOAST_KEY = 'bot-memory-status'
 
 const MEMORY_TARGETS: readonly BotMemoryTarget[] = ['user', 'memory', 'failure']
 const FACT_CATEGORIES: readonly BotFactCategory[] = ['user_pref', 'project', 'tool', 'general']
@@ -137,6 +138,12 @@ function formatRunSummary(locale: string, run: BotConsolidationRun): string {
 
 export function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): JSX.Element {
   const { message } = App.useApp()
+  const notifySuccess = (content: string): void => {
+    message.success({ key: MEMORY_TOAST_KEY, content, className: 'ft-bot-memory-toast' })
+  }
+  const notifyError = (content: string): void => {
+    message.error({ key: MEMORY_TOAST_KEY, content, className: 'ft-bot-memory-toast' })
+  }
   const aliveRef = useRef(true)
   const seqRef = useRef(0)
   const factsSeqRef = useRef(0)
@@ -227,7 +234,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
             counts: value?.counts && typeof value.counts === 'object' ? value.counts : {},
           })
         } else {
-          message.error(messageOf(memoryRes) || t(locale, 'bot.memory.loadFailed'))
+          notifyError(messageOf(memoryRes) || t(locale, 'bot.memory.loadFailed'))
           setMemory({ entries: [], counts: {} })
         }
         if ((statusRes as { ok?: boolean })?.ok) {
@@ -238,7 +245,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       })
       .catch((err) => {
         if (!aliveRef.current || seq !== seqRef.current) return
-        message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.loadFailed'))
+        notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.loadFailed'))
         setMemory({ entries: [], counts: {} })
         setStatus(null)
       })
@@ -265,7 +272,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       .then((res) => {
         if (!aliveRef.current || seq !== factsSeqRef.current) return
         if (!(res as { ok?: boolean })?.ok) {
-          message.error(messageOf(res) || t(locale, 'bot.memory.facts.loadFailed'))
+          notifyError(messageOf(res) || t(locale, 'bot.memory.facts.loadFailed'))
           setFacts([])
           return
         }
@@ -274,7 +281,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       })
       .catch((err) => {
         if (!aliveRef.current || seq !== factsSeqRef.current) return
-        message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.loadFailed'))
+        notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.loadFailed'))
         setFacts([])
       })
       .finally(() => {
@@ -319,11 +326,11 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.memoryConsolidationRun(botId)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.organizeFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.organizeFailed'))
         return
       }
       const result = valueOf<BotConsolidationCycleResult>(res)
-      message.success(
+      notifySuccess(
         t(locale, 'bot.memory.organizeDone', {
           extracted: result?.extracted ?? 0,
           merged: result?.merged ?? 0,
@@ -334,7 +341,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       loadFacts()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.organizeFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.organizeFailed'))
     } finally {
       if (aliveRef.current) setOrganizing(false)
     }
@@ -347,17 +354,17 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.memorySuggestionResolve(botId, id, decision)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.resolveFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.resolveFailed'))
         return
       }
-      message.success(
+      notifySuccess(
         t(locale, decision === 'accept' ? 'bot.memory.resolvedAccepted' : 'bot.memory.resolvedDismissed'),
       )
       loadMain()
       loadFacts()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.resolveFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.resolveFailed'))
     } finally {
       if (aliveRef.current) setResolvingId(null)
     }
@@ -371,14 +378,14 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.memoryAdd(botId, content, addTarget)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.addFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.addFailed'))
         return
       }
       setDraft('')
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.addFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.addFailed'))
     } finally {
       if (aliveRef.current) setBusy(false)
     }
@@ -398,15 +405,15 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       )
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.saveFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.saveFailed'))
         return
       }
-      message.success(t(locale, 'bot.memory.updated'))
+      notifySuccess(t(locale, 'bot.memory.updated'))
       setEditingMemory(null)
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.saveFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.saveFailed'))
     } finally {
       if (aliveRef.current) setBusy(false)
     }
@@ -417,7 +424,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.memoryRemove(botId, row.target, row.content)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.removeFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.removeFailed'))
         return
       }
       if (editingMemory && editingMemory.oldContent === row.content && editingMemory.target === row.target) {
@@ -426,7 +433,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.removeFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.removeFailed'))
     }
   }
 
@@ -445,17 +452,17 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.factsAdd(botId, input)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.facts.addFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.facts.addFailed'))
         return
       }
       setFactDraft('')
       setFactDraftEntities('')
-      message.success(t(locale, 'bot.memory.facts.added'))
+      notifySuccess(t(locale, 'bot.memory.facts.added'))
       loadFacts()
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.addFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.addFailed'))
     } finally {
       if (aliveRef.current) setFactBusy(false)
     }
@@ -492,16 +499,16 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       })
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.facts.saveFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.facts.saveFailed'))
         return
       }
-      message.success(t(locale, 'bot.memory.facts.saved'))
+      notifySuccess(t(locale, 'bot.memory.facts.saved'))
       closeFactEdit()
       loadFacts()
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.saveFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.saveFailed'))
     } finally {
       if (aliveRef.current) setFactSaving(false)
     }
@@ -512,15 +519,15 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.factsUpdate(botId, fact.id, { mode: 'end' })
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.facts.endFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.facts.endFailed'))
         return
       }
-      message.success(t(locale, 'bot.memory.facts.ended'))
+      notifySuccess(t(locale, 'bot.memory.facts.ended'))
       loadFacts()
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.endFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.endFailed'))
     }
   }
 
@@ -529,16 +536,16 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       const res = await window.api.bots.factsForget(botId, fact.id)
       if (!aliveRef.current) return
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.facts.forgetFailed'))
+        notifyError(messageOf(res) || t(locale, 'bot.memory.facts.forgetFailed'))
         return
       }
-      message.success(t(locale, 'bot.memory.facts.forgotten'))
+      notifySuccess(t(locale, 'bot.memory.facts.forgotten'))
       if (historyFact?.id === fact.id) setHistoryOpen(false)
       loadFacts()
       loadMain()
     } catch (err) {
       if (!aliveRef.current) return
-      message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.forgetFailed'))
+      notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.forgetFailed'))
     }
   }
 
@@ -554,7 +561,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       .then((res) => {
         if (!aliveRef.current || seq !== historySeqRef.current) return
         if (!(res as { ok?: boolean })?.ok) {
-          message.error(messageOf(res) || t(locale, 'bot.memory.facts.historyFailed'))
+          notifyError(messageOf(res) || t(locale, 'bot.memory.facts.historyFailed'))
           return
         }
         const value = valueOf<BotFactVersion[]>(res)
@@ -562,7 +569,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
       })
       .catch((err) => {
         if (!aliveRef.current || seq !== historySeqRef.current) return
-        message.error(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.historyFailed'))
+        notifyError(err instanceof Error ? err.message : t(locale, 'bot.memory.facts.historyFailed'))
       })
       .finally(() => {
         if (!aliveRef.current || seq !== historySeqRef.current) return
@@ -614,13 +621,13 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
             <ClockCircleOutlined />{' '}
             {t(locale, 'bot.memory.scheduleAt', { time: status?.schedule?.dailyAt ?? '03:00' })}
           </Tag>
-          <Text type="secondary" className="ft-bot-memory-lastrun">
+          <Text className="ft-bot-memory-lastrun">
             {status?.lastRun
               ? `${t(locale, 'bot.memory.lastRun')} ${formatWhen(locale, status.lastRun.finishedAt || status.lastRun.startedAt)}`
               : t(locale, 'bot.memory.neverRun')}
           </Text>
           {status?.lastRun && formatRunSummary(locale, status.lastRun) ? (
-            <Text type="secondary" className="ft-bot-memory-lastsummary">
+            <Text className="ft-bot-memory-lastsummary">
               {formatRunSummary(locale, status.lastRun)}
             </Text>
           ) : null}
@@ -952,7 +959,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
                       okButtonProps={{ danger: true }}
                       onConfirm={() => void forgetFact(fact)}
                     >
-                      <Button danger type="text" size="small" icon={<DeleteOutlined />}>
+                      <Button danger type="text" size="small" className="ft-bot-memory-fact-forget" icon={<DeleteOutlined />}>
                         {t(locale, 'bot.memory.facts.forget')}
                       </Button>
                     </Popconfirm>
@@ -983,7 +990,7 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
                       </Tag>
                     </div>
                     {summary ? (
-                      <Text type="secondary" className="ft-bot-memory-log-summary">
+                      <Text className="ft-bot-memory-log-summary">
                         {summary}
                       </Text>
                     ) : null}

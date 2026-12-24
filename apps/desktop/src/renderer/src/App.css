@@ -34,6 +34,7 @@
   --ft-user-bubble-fg: rgba(255, 255, 255, 0.92);
   --ft-text: rgba(255, 255, 255, 0.92);
   --ft-text-secondary: rgba(255, 255, 255, 0.55);
+  --ft-text-meta: rgba(255, 255, 255, 0.72);
   --ft-text-muted: rgba(255, 255, 255, 0.35);
   --ft-text-title: #ffffff;
   --ft-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -93,6 +94,7 @@
   --ft-user-bubble-fg: rgba(0, 0, 0, 0.88);
   --ft-text: rgba(0, 0, 0, 0.88);
   --ft-text-secondary: rgba(0, 0, 0, 0.55);
+  --ft-text-meta: rgba(0, 0, 0, 0.68);
   --ft-text-muted: rgba(0, 0, 0, 0.35);
   --ft-text-title: #0a0a0a;
   --ft-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -6029,6 +6031,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   gap: 12px;
 }
+.ft-bot-memory-toast .ant-message-notice-content {
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 1.35;
+}
 .ft-bot-memory-head {
   display: flex;
   align-items: flex-start;
@@ -6060,6 +6067,14 @@ html[data-platform="darwin"] .ft-bot-rail {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ft-bot-memory .ft-bot-memory-lastrun,
+.ft-bot-memory .ft-bot-memory-lastrun.ant-typography,
+.ft-bot-memory .ft-bot-memory-lastsummary,
+.ft-bot-memory .ft-bot-memory-lastsummary.ant-typography,
+.ft-bot-memory .ft-bot-memory-log-summary,
+.ft-bot-memory .ft-bot-memory-log-summary.ant-typography {
+  color: var(--ft-text-meta);
 }
 .ft-bot-memory-pending {
   border: var(--ft-border);
@@ -6124,6 +6139,20 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+.ft-bot-memory-fact-actions .ant-btn-dangerous,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-text,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-variant-text {
+  color: var(--ft-danger-text);
+}
+.ft-bot-memory-fact-actions .ant-btn-dangerous:not(:disabled):hover,
+.ft-bot-memory-fact-actions .ant-btn-dangerous:not(:disabled):focus-visible,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-text:not(:disabled):hover,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-text:not(:disabled):focus-visible,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-variant-text:not(:disabled):hover,
+.ft-bot-memory-fact-actions .ant-btn-dangerous.ant-btn-variant-text:not(:disabled):focus-visible {
+  color: var(--ft-danger-text);
+  background: var(--ft-danger-bg);
 }
 .ft-bot-memory-seg {
   align-self: flex-start;
