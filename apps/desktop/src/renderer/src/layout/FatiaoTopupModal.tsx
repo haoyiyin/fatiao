@@ -17,6 +17,7 @@ import { t } from '../i18n/i18n'
 import { formatUsdAmount, buildFatiaoWebUrl, type FatiaoBalanceView } from './quotaRingModel'
 import {
   hasPackFeeMarkup,
+  hasPackPromoBonus,
   normalizePacksCatalog,
   parseSteamTopupErrorCode,
   steamLanguageFromLocale,
@@ -315,7 +316,7 @@ export function FatiaoTopupModal({
               code: null,
               message: result.message || null,
             },
-            pack.creditUsd,
+            hasPackPromoBonus(pack) ? pack.totalCreditUsd : pack.creditUsd,
           )
           if (!result.status && result.orderId) setPhaseTracked('awaiting_overlay')
         } catch (error) {
@@ -383,7 +384,15 @@ export function FatiaoTopupModal({
         return
       }
       if (result.status === 'succeeded' || result.creditedUsd) {
-        markSucceeded(result.orderId ?? activeOrderId, result.creditedUsd, activePack?.creditUsd ?? null)
+        markSucceeded(
+          result.orderId ?? activeOrderId,
+          result.creditedUsd,
+          activePack
+            ? hasPackPromoBonus(activePack)
+              ? activePack.totalCreditUsd
+              : activePack.creditUsd
+            : null,
+        )
         return
       }
       if (result.status === 'cancelled') {
@@ -401,7 +410,7 @@ export function FatiaoTopupModal({
       if (!openRef.current || attempt !== attemptSeqRef.current) return
       failNonTerminal(error instanceof Error ? error.message : String(error))
     }
-  }, [activeOrderId, activePack?.creditUsd, errorTextFor, locale, markSucceeded, setActiveOrderIdTracked, setPhaseTracked])
+  }, [activeOrderId, activePack, errorTextFor, locale, markSucceeded, setActiveOrderIdTracked, setPhaseTracked])
 
   const handleClose = useCallback(() => {
     const orderId = activeOrderIdRef.current
@@ -464,35 +473,47 @@ export function FatiaoTopupModal({
             {catalog.packs.map((pack) => {
               // 1:1 face-value packs (`chargeCents === creditCents`) show one price;
               // only a grossed-up pack shows the pay price, credited amount and fee note.
+              // Promo packs take the 3-segment layout (charge, base + bonus, total credit).
+              const promoBonus = hasPackPromoBonus(pack)
               const feeMarkup = hasPackFeeMarkup(pack)
               return (
                 <button
                   key={pack.packId}
                   type="button"
-                  className={`ft-topup-pack${feeMarkup ? ' ft-topup-pack--markup' : ''}${activePackId === pack.packId ? ' ft-topup-pack--active' : ''}`}
+                  className={`ft-topup-pack${promoBonus ? ' ft-topup-pack--promo' : feeMarkup ? ' ft-topup-pack--markup' : ''}${activePackId === pack.packId ? ' ft-topup-pack--active' : ''}`}
                   data-ft-topup-pack={pack.packId}
+                  data-ft-topup-pack-promo={promoBonus ? '1' : undefined}
                   disabled={!packsEnabled || busy}
                   onClick={() => { void handleSelectPack(pack) }}
                 >
-                  {feeMarkup && (
+                  {promoBonus && (
+                    <span className="ft-topup-pack-charge" data-ft-topup-pack-charge={pack.packId}>{t(locale, 'oauth.fatiao.topup.promoPayAmount', { amount: pack.chargeUsd })}</span>
+                  )}
+                  {promoBonus && (
+                    <span className="ft-topup-pack-breakdown" data-ft-topup-pack-breakdown={pack.packId}>{t(locale, 'oauth.fatiao.topup.promoBreakdown', { credit: pack.creditUsd, bonus: pack.bonusUsd })}</span>
+                  )}
+                  {promoBonus && (
+                    <span className="ft-topup-pack-total" data-ft-topup-pack-total={pack.packId} data-ft-topup-pack-credit={pack.packId}>{t(locale, 'oauth.fatiao.topup.promoTotalCredit', { total: pack.totalCreditUsd })}</span>
+                  )}
+                  {!promoBonus && feeMarkup && (
                     <span className="ft-topup-pack-charge" data-ft-topup-pack-charge={pack.packId}>
                       {t(locale, 'oauth.fatiao.topup.payAmount', { amount: pack.chargeUsd })}
                     </span>
                   )}
-                  {feeMarkup && (
+                  {!promoBonus && feeMarkup && (
                     <span className="ft-topup-pack-credit" data-ft-topup-pack-credit={pack.packId}>
                       {t(locale, 'oauth.fatiao.topup.creditAmount', { amount: pack.creditUsd })}
                     </span>
                   )}
-                  {feeMarkup && (
+                  {!promoBonus && feeMarkup && (
                     <span className="ft-topup-pack-fee" data-ft-topup-pack-fee={pack.packId}>
                       {t(locale, 'oauth.fatiao.topup.feeNote')}
                     </span>
                   )}
-                  {!feeMarkup && (
+                  {!promoBonus && !feeMarkup && (
                     <span className="ft-topup-pack-credit" data-ft-topup-pack-credit={pack.packId}>{pack.creditUsd}</span>
                   )}
-                  {!feeMarkup && pack.description && <span className="ft-topup-pack-desc">{pack.description}</span>}
+                  {!promoBonus && !feeMarkup && pack.description && <span className="ft-topup-pack-desc">{pack.description}</span>}
                 </button>
               )
             })}
@@ -549,7 +570,15 @@ export function FatiaoTopupModal({
         {phase === 'succeeded' && (
           <div className="ft-topup-status ft-topup-status--ok" data-ft-topup-status="succeeded" aria-live="polite">
             <span className="ft-topup-status-text" data-ft-topup-credited="1">
-              {t(locale, 'oauth.fatiao.topup.succeeded', { amount: creditedUsd ?? activePack?.creditUsd ?? '$0.00' })}
+              {t(locale, 'oauth.fatiao.topup.succeeded', {
+                amount:
+                  creditedUsd ??
+                  (activePack
+                    ? hasPackPromoBonus(activePack)
+                      ? activePack.totalCreditUsd
+                      : activePack.creditUsd
+                    : '$0.00'),
+              })}
             </span>
             <div className="ft-topup-status-actions">
               <button type="button" className="ft-oauth-btn" data-ft-topup-close="1" onClick={handleClose}>

@@ -219,6 +219,9 @@ export type MessageKey =
   | 'oauth.fatiao.topup.feeNote'
   | 'oauth.fatiao.topup.payAmount'
   | 'oauth.fatiao.topup.creditAmount'
+  | 'oauth.fatiao.topup.promoPayAmount'
+  | 'oauth.fatiao.topup.promoBreakdown'
+  | 'oauth.fatiao.topup.promoTotalCredit'
   | 'oauth.fatiao.topup.loading'
   | 'oauth.fatiao.topup.loadError'
   | 'oauth.fatiao.topup.initiating'
@@ -1637,6 +1640,9 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.topup.feeNote': '含 Steam 平台费',
   'oauth.fatiao.topup.payAmount': '支付 {amount}',
   'oauth.fatiao.topup.creditAmount': '到账 {amount}',
+  'oauth.fatiao.topup.promoPayAmount': '实付 {amount}',
+  'oauth.fatiao.topup.promoBreakdown': '本金到账 {credit} + 加赠 {bonus}',
+  'oauth.fatiao.topup.promoTotalCredit': '共到账 {total}',
   'oauth.fatiao.topup.loading': '正在加载充值档位…',
   'oauth.fatiao.topup.loadError': '无法加载充值档位，请稍后再试。',
   'oauth.fatiao.topup.initiating': '正在创建 Steam 订单…',
@@ -3065,6 +3071,9 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.topup.feeNote': 'Includes Steam platform fee',
   'oauth.fatiao.topup.payAmount': 'Pay {amount}',
   'oauth.fatiao.topup.creditAmount': 'Credit {amount}',
+  'oauth.fatiao.topup.promoPayAmount': 'Pay {amount}',
+  'oauth.fatiao.topup.promoBreakdown': 'Base {credit} + Bonus {bonus}',
+  'oauth.fatiao.topup.promoTotalCredit': 'Total credit {total}',
   'oauth.fatiao.topup.loading': 'Loading top-up packs…',
   'oauth.fatiao.topup.loadError': 'Could not load top-up packs. Try again later.',
   'oauth.fatiao.topup.initiating': 'Creating Steam order...',

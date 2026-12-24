@@ -57,6 +57,10 @@ export interface SteamTopupPack {
   creditCents: number
   chargeCents: number
   chargeUsd: string
+  bonusCents: number
+  totalCreditCents: number
+  promoActive: boolean
+  promoEndsAt: string | null
   description: string
 }
 
@@ -217,6 +221,7 @@ interface StoredOrder {
   orderId: string
   sandbox: boolean
   creditUsd: string
+  totalCreditedUsd: string
   replayed: boolean
   /** Presence of this is what `web` mode needs; `client` mode ignores it. */
   steamUrl: string | null
@@ -312,13 +317,21 @@ function parsePacksResponse(payload: unknown): SteamMicrotxnPacksResponse {
     const pack = asRecord(raw)
     const packId = pack.packId
     if (!isPackId(packId)) continue
+    const creditCents = toNumber(pack.creditCents)
+    const bonusCents = Math.max(0, toNumber(pack.bonusCents))
+    const rawTotal = toNumber(pack.totalCreditCents)
+    const totalCreditCents = rawTotal > 0 ? rawTotal : creditCents + bonusCents
     packs.push({
       packId,
       itemId: toNumber(pack.itemId),
       creditUsd: asString(pack.creditUsd) ?? '0',
-      creditCents: toNumber(pack.creditCents),
+      creditCents,
       chargeCents: toNumber(pack.chargeCents),
       chargeUsd: asString(pack.chargeUsd) ?? '0.00',
+      bonusCents,
+      totalCreditCents,
+      promoActive: pack.promoActive === true,
+      promoEndsAt: asString(pack.promoEndsAt) ?? null,
       description: asString(pack.description) ?? '',
     })
   }
@@ -339,6 +352,11 @@ function parseOrder(payload: unknown): StoredOrder {
     orderId: asString(order.orderId) ?? asString(root.orderId) ?? '',
     sandbox: order.sandbox === true,
     creditUsd: asString(order.creditUsd) ?? '0',
+    totalCreditedUsd:
+      asString(root.totalCreditedUsd) ??
+      asString(order.totalCreditUsd) ??
+      asString(order.creditUsd) ??
+      '0',
     replayed: root.replayed === true,
     steamUrl:
       asString(order.steamUrl) ??
@@ -678,7 +696,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
       return {
         status: 'succeeded',
         orderId: order.orderId || orderId,
-        creditedUsd: order.creditUsd,
+        creditedUsd: order.totalCreditedUsd || order.creditUsd,
         replayed: order.replayed,
         sandbox: order.sandbox,
       }
@@ -729,6 +747,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
           orderId: result.orderId,
           sandbox: result.sandbox,
           creditUsd: result.creditedUsd,
+          totalCreditedUsd: result.creditedUsd,
           replayed: result.replayed,
           steamUrl: null,
         })
@@ -831,6 +850,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
         orderId: result.orderId,
         sandbox: result.sandbox,
         creditUsd: result.creditedUsd,
+        totalCreditedUsd: result.creditedUsd,
         replayed: result.replayed,
         steamUrl: null,
       })
@@ -1024,6 +1044,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
           orderId: result.orderId,
           sandbox: result.sandbox,
           creditUsd: result.creditedUsd,
+          totalCreditedUsd: result.creditedUsd,
           replayed: result.replayed,
           steamUrl: null,
         })

@@ -317,7 +317,45 @@ async function main() {
       )
       assert.equal(result.packs[0].chargeCents, 715)
       assert.equal(result.packs[0].creditCents, 500)
+      assert.equal(result.packs[0].bonusCents, 0)
+      assert.equal(result.packs[0].totalCreditCents, 500)
+      assert.equal(result.packs[0].promoActive, false)
+      assert.equal(result.packs[0].promoEndsAt, null)
       assert.equal(api.packsRequests, 1)
+    })
+
+    await test('fetchSteamTopupPacks propagates promo bonus fields and falls back totalCreditCents', async () => {
+      const previous = api.packs
+      api.packs = {
+        ...previous,
+        packs: [
+          {
+            ...previous.packs[0],
+            bonusCents: 250,
+            totalCreditCents: 750,
+            promoActive: true,
+            promoEndsAt: '2026-03-01T00:00:00.000Z',
+          },
+          {
+            ...previous.packs[1],
+            bonusCents: 500,
+            promoActive: true,
+          },
+        ],
+      }
+      try {
+        const { controller } = makeController(api)
+        const result = await controller.fetchPacks()
+        assert.equal(result.packs[0].bonusCents, 250)
+        assert.equal(result.packs[0].totalCreditCents, 750)
+        assert.equal(result.packs[0].promoActive, true)
+        assert.equal(result.packs[0].promoEndsAt, '2026-03-01T00:00:00.000Z')
+        assert.equal(result.packs[1].bonusCents, 500)
+        assert.equal(result.packs[1].totalCreditCents, 1500, 'missing totalCreditCents derives credit + bonus')
+        assert.equal(result.packs[1].promoEndsAt, null)
+      } finally {
+        api.packs = previous
+      }
     })
 
     await test('fetchSteamTopupPacks rejects a 302 redirect (redirect: error)', async () => {
@@ -493,6 +531,30 @@ async function main() {
       assert.equal(second.replayed, true)
       assert.equal(api.finalizeRequests.length, 2)
       assert.equal(calls.balances, 2)
+    })
+
+    await test('finalize reports totalCreditedUsd (bonus included) when the console returns it', async () => {
+      api.finalizeRequests.length = 0
+      let sawPlayer = null
+      api.finalizeOverride = async (_req, res, body) => {
+        sendJson(res, 200, {
+          order: { orderId: body.order_id, creditUsd: '5.00000000', status: 'succeeded', sandbox: false },
+          totalCreditedUsd: '$7.50',
+          replayed: false,
+          credited: true,
+        })
+        return true
+      }
+      try {
+        const { controller } = makeController(api)
+        const result = await controller.finalize('1234567890')
+        assert.equal(result.status, 'succeeded')
+        assert.equal(result.creditedUsd, '$7.50')
+        sawPlayer = result.creditedUsd
+      } finally {
+        api.finalizeOverride = null
+      }
+      assert.equal(sawPlayer, '$7.50')
     })
 
     // ── 9. transient 500 on /finalize ──
