@@ -136,6 +136,16 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
   for (const root of readRoots) {
     lines.push(`(allow file-read* ${subpathClause(root)})`)
   }
+  if (dataRoot) {
+    // #141: read-all must not expose the sealed credential stores. The worker is
+    // bare Node with no safeStorage and receives its run credential in the start
+    // frame; it never opens credentials.enc. Emit AFTER the read allows because
+    // Seatbelt is last-match-wins, and keep atomic/backup siblings denied too.
+    const agentCredentialsSource = `^${toCaseInsensitiveSbplRegex(`${dataRoot}/agent/credentials.enc`)}([.].*)?$`
+    lines.push(`(deny file-read* (regex #"${agentCredentialsSource}"))`)
+    const botCredentialsSource = `^${toCaseInsensitiveSbplRegex(`${dataRoot}/bots`)}/[^/]+/${toCaseInsensitiveSbplRegex('credentials.enc')}([.].*)?$`
+    lines.push(`(deny file-read* (regex #"${botCredentialsSource}"))`)
+  }
   lines.push('')
   lines.push(';; ── writes: DENIED by default, only the injected roots (realpath-resolved) ─')
   if (writableRoots.length > 0) {
