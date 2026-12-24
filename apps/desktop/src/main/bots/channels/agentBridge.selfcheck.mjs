@@ -286,6 +286,37 @@ const ports = {
       assert.equal(calls[6].hook, 'agentSettled')
     })
 
+    await check('A3b artifact.import tool_start args reach toolResult with unwrapped content', async () => {
+      order.length = 0
+      calls.length = 0
+      const obs = bridge.createChannelRunObserver({ sessionId: SID, botId: BOT_ID, cwd: root })
+      const content = [{ type: 'text', text: 'Imported /tmp/report.pdf' }]
+      obs.onEvent({
+        sessionId: SID,
+        runId: 'r-art',
+        kind: 'tool_start',
+        ts: 21,
+        call: { toolCallId: 'tc-art', name: 'artifact.import', args: { path: '/tmp/report.pdf' } },
+      })
+      obs.onEvent({
+        sessionId: SID,
+        runId: 'r-art',
+        kind: 'tool_end',
+        ts: 22,
+        // The real loop may omit `call.args` on tool_end; the observer must
+        // remember the args captured at tool_start.
+        call: { toolCallId: 'tc-art', name: 'artifact.import' },
+        ok: true,
+        result: { content },
+      })
+      await obs.onSettled()
+      const resultCall = calls.find((c) => c.hook === 'toolResult')
+      assert.ok(resultCall, 'toolResult hook was not invoked')
+      assert.equal(resultCall.ctx.event.toolName, 'artifact.import')
+      assert.equal(resultCall.ctx.event.input?.path, '/tmp/report.pdf')
+      assert.deepEqual(resultCall.ctx.event.content, content)
+    })
+
     await check('A4 onSettled is idempotent (second call delivers nothing again)', async () => {
       assert.ok(firstObserver)
       const beforeOrder = order.slice()

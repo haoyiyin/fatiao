@@ -196,6 +196,9 @@ export function createChannelRunObserver(opts: {
     const channelAppendix = channelPromptAppendixForSession(opts.sessionId, opts.botId)
     let turnText = ''
     let settled: Promise<void> | null = null
+    // Original tool args keyed by toolCallId. `tool_end` may omit `call.args`,
+    // and `artifact.import` auto-send needs the exact args the model passed.
+    const toolArgsById = new Map<string, unknown>()
 
     const onBeforeStart = (): Promise<void> =>
       enqueue(() => hooks.beforeAgentStart?.(makeHookCtx()))
@@ -217,7 +220,9 @@ export function createChannelRunObserver(opts: {
           | undefined
         const name = typeof call?.name === 'string' ? call.name : ''
         const args = call?.args ?? {}
-        const id = typeof call?.toolCallId === 'string' && call.toolCallId ? call.toolCallId : 'tc'
+        const callId = typeof call?.toolCallId === 'string' && call.toolCallId ? call.toolCallId : ''
+        if (callId && call?.args !== undefined) toolArgsById.set(callId, call.args)
+        const id = callId || 'tc'
         const pending = turnText
         if (pending.trim()) {
           turnText = ''
@@ -241,23 +246,33 @@ export function createChannelRunObserver(opts: {
         const isError = !event.ok
         const rawResult = (event as { result?: unknown }).result
         const messageText = typeof event.message === 'string' ? event.message : ''
+        const callId = typeof call?.toolCallId === 'string' && call.toolCallId ? call.toolCallId : ''
+        const callInput =
+          callId && toolArgsById.has(callId) ? toolArgsById.get(callId) : call?.args
+        if (callId) toolArgsById.delete(callId)
         const resultForEnd =
           rawResult !== undefined && rawResult !== null
             ? rawResult
             : messageText
               ? [{ type: 'text', text: messageText }]
               : ''
+        const unwrappedContent =
+          rawResult && typeof rawResult === 'object' && Array.isArray((rawResult as { content?: unknown }).content)
+            ? (rawResult as { content: unknown[] }).content
+            : null
         const content = !isError
           ? typeof rawResult === 'string'
             ? rawResult
-            : [{ type: 'text', text: JSON.stringify(rawResult ?? '') }]
+            : unwrappedContent !== null
+              ? unwrappedContent
+              : [{ type: 'text', text: JSON.stringify(rawResult ?? '') }]
           : [{ type: 'text', text: messageText }]
         enqueue(() =>
           hooks.toolEnd?.(makeHookCtx({ toolName: name, isError, result: resultForEnd })),
         )
         enqueue(() =>
           hooks.toolResult?.(
-            makeHookCtx({ toolName: name, isError, content, details: rawResult }),
+            makeHookCtx({ toolName: name, input: callInput, isError, content, details: rawResult }),
           ),
         )
       }

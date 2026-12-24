@@ -642,6 +642,80 @@ export type MessageKey =
   | 'bot.channels.bindFailed'
   | 'bot.channels.unbind'
   | 'bot.channels.unbound'
+  | 'bot.channels.status.connected'
+  | 'bot.channels.status.waiting_qr'
+  | 'bot.channels.status.downloading'
+  | 'bot.channels.status.connecting'
+  | 'bot.channels.status.error'
+  | 'bot.channels.status.paused'
+  | 'bot.channels.status.setup_required'
+  | 'bot.channels.refresh'
+  | 'bot.channels.reconnect'
+  | 'bot.channels.enable'
+  | 'bot.channels.unbindFirstHint'
+  | 'bot.channels.otherChannels'
+  | 'bot.channels.configureHint'
+  | 'bot.channels.saved'
+  | 'bot.channels.saveFailed'
+  | 'bot.channels.actionFailed'
+  | 'bot.channels.deniedTitle'
+  | 'bot.channels.deniedDesc'
+  | 'bot.channels.allowSender'
+  | 'bot.channels.setup.feishu'
+  | 'bot.channels.setup.qq'
+  | 'bot.channels.setup.wechat'
+  | 'bot.channels.setup.telegram'
+  | 'bot.channels.setup.signal'
+  | 'bot.channels.brand'
+  | 'bot.channels.brand.feishu'
+  | 'bot.channels.brand.lark'
+  | 'bot.channels.appId'
+  | 'bot.channels.appSecret'
+  | 'bot.channels.botToken'
+  | 'bot.channels.botTokenPlaceholder'
+  | 'bot.channels.dmPolicy'
+  | 'bot.channels.dmPolicy.allowlist'
+  | 'bot.channels.dmPolicy.open'
+  | 'bot.channels.allowedUserIds'
+  | 'bot.channels.allowedUserIdsPlaceholder'
+  | 'bot.channels.savePolicy'
+  | 'bot.channels.saveAndConnect'
+  | 'bot.channels.testConnection'
+  | 'bot.channels.testSuccess'
+  | 'bot.channels.diagnose'
+  | 'bot.channels.diagnoseResult'
+  | 'bot.channels.diagnoseOk'
+  | 'bot.channels.manualCredentials'
+  | 'bot.channels.scanToBind'
+  | 'bot.channels.scanToCreate'
+  | 'bot.channels.scanToSignIn'
+  | 'bot.channels.scanToLink'
+  | 'bot.channels.qrHint'
+  | 'bot.channels.qrExpiresIn'
+  | 'bot.channels.qrExpired'
+  | 'bot.channels.qrSuccess'
+  | 'bot.channels.userCode'
+  | 'bot.channels.phase.wait'
+  | 'bot.channels.phase.scaned'
+  | 'bot.channels.phase.confirmed'
+  | 'bot.channels.phase.expired'
+  | 'bot.channels.phase.error'
+  | 'bot.channels.phase.cancelled'
+  | 'bot.channels.phase.denied'
+  | 'bot.channels.openConsole'
+  | 'bot.channels.eventGuide'
+  | 'bot.channels.openPlatform'
+  | 'bot.channels.openBotFather'
+  | 'bot.channels.openLoginLink'
+  | 'bot.channels.signOut'
+  | 'bot.channels.verifyToken'
+  | 'bot.channels.verifiedAs'
+  | 'bot.channels.unsupportedRuntime'
+  | 'bot.channels.runtimeMissing'
+  | 'bot.channels.installRuntime'
+  | 'bot.channels.runtimeProgress'
+  | 'bot.channels.runtimeReady'
+  | 'bot.channels.adopted'
   | 'bot.tab.credentials'
   | 'bot.delete.impact.credentials'
   | 'bot.credentials.section.logins'
@@ -2050,6 +2124,80 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.bindFailed': '绑定失败',
   'bot.channels.unbind': '解绑',
   'bot.channels.unbound': '已解绑',
+  'bot.channels.status.connected': '已连接',
+  'bot.channels.status.waiting_qr': '等待扫码',
+  'bot.channels.status.downloading': '正在下载运行环境',
+  'bot.channels.status.connecting': '连接中',
+  'bot.channels.status.error': '出错',
+  'bot.channels.status.paused': '已暂停',
+  'bot.channels.status.setup_required': '待配置',
+  'bot.channels.refresh': '刷新',
+  'bot.channels.reconnect': '重连',
+  'bot.channels.enable': '启用',
+  'bot.channels.unbindFirstHint': '请先解绑当前渠道',
+  'bot.channels.otherChannels': '其他渠道',
+  'bot.channels.configureHint': '完成下面的配置后即可开始收发消息',
+  'bot.channels.saved': '已保存',
+  'bot.channels.saveFailed': '保存失败',
+  'bot.channels.actionFailed': '操作失败',
+  'bot.channels.deniedTitle': '已拦截未授权发送者',
+  'bot.channels.deniedDesc': '发送者 {id} 不在允许列表中',
+  'bot.channels.allowSender': '允许此发送者',
+  'bot.channels.setup.feishu': '扫码创建或填写 App ID / App Secret',
+  'bot.channels.setup.qq': '扫码绑定或填写 App ID / App Secret',
+  'bot.channels.setup.wechat': '微信扫码登录',
+  'bot.channels.setup.telegram': '在 @BotFather 获取 Bot Token',
+  'bot.channels.setup.signal': '安装运行环境并扫码关联设备',
+  'bot.channels.brand': '服务品牌',
+  'bot.channels.brand.feishu': '飞书',
+  'bot.channels.brand.lark': 'Lark',
+  'bot.channels.appId': 'App ID',
+  'bot.channels.appSecret': 'App Secret',
+  'bot.channels.botToken': 'Bot Token',
+  'bot.channels.botTokenPlaceholder': '123456789:AA...',
+  'bot.channels.dmPolicy': '私聊策略',
+  'bot.channels.dmPolicy.allowlist': '仅允许列表',
+  'bot.channels.dmPolicy.open': '所有人',
+  'bot.channels.allowedUserIds': '允许的用户 ID（每行一个）',
+  'bot.channels.allowedUserIdsPlaceholder': '每行一个用户 ID',
+  'bot.channels.savePolicy': '保存策略',
+  'bot.channels.saveAndConnect': '保存并连接',
+  'bot.channels.testConnection': '测试连接',
+  'bot.channels.testSuccess': '连接测试成功',
+  'bot.channels.diagnose': '诊断',
+  'bot.channels.diagnoseResult': '诊断结果',
+  'bot.channels.diagnoseOk': '检查通过',
+  'bot.channels.manualCredentials': '手动填写凭据',
+  'bot.channels.scanToBind': '扫码绑定',
+  'bot.channels.scanToCreate': '扫码创建',
+  'bot.channels.scanToSignIn': '扫码登录',
+  'bot.channels.scanToLink': '扫码关联设备',
+  'bot.channels.qrHint': '用手机扫描二维码完成操作',
+  'bot.channels.qrExpiresIn': '{seconds} 秒后过期',
+  'bot.channels.qrExpired': '二维码已过期，请重新生成',
+  'bot.channels.qrSuccess': '已完成',
+  'bot.channels.userCode': '用户码',
+  'bot.channels.phase.wait': '等待扫码',
+  'bot.channels.phase.scaned': '已扫码，请在手机上确认',
+  'bot.channels.phase.confirmed': '已确认',
+  'bot.channels.phase.expired': '已过期',
+  'bot.channels.phase.error': '出错',
+  'bot.channels.phase.cancelled': '已取消',
+  'bot.channels.phase.denied': '已拒绝',
+  'bot.channels.openConsole': '打开开放平台',
+  'bot.channels.eventGuide': '事件订阅指南',
+  'bot.channels.openPlatform': '打开 QQ 开放平台',
+  'bot.channels.openBotFather': '打开 @BotFather',
+  'bot.channels.openLoginLink': '打开登录链接',
+  'bot.channels.signOut': '退出登录',
+  'bot.channels.verifyToken': '验证令牌',
+  'bot.channels.verifiedAs': '已验证：{username}',
+  'bot.channels.unsupportedRuntime': '当前平台不支持 Signal 运行环境',
+  'bot.channels.runtimeMissing': '需要安装 Signal 运行环境（{size} MB）',
+  'bot.channels.installRuntime': '安装 Signal 运行环境',
+  'bot.channels.runtimeProgress': '正在下载：{percent}%',
+  'bot.channels.runtimeReady': '运行环境已就绪',
+  'bot.channels.adopted': '已自动接管现有账号',
   'bot.tab.credentials': "凭据",
   'bot.delete.impact.credentials': "密钥凭据",
   'bot.credentials.section.logins': "网站登录",
@@ -3472,6 +3620,80 @@ const en: Record<MessageKey, string> = {
   'bot.channels.bindFailed': 'Could not bind',
   'bot.channels.unbind': 'Unbind',
   'bot.channels.unbound': 'Unbound',
+  'bot.channels.status.connected': 'Connected',
+  'bot.channels.status.waiting_qr': 'Waiting for scan',
+  'bot.channels.status.downloading': 'Downloading runtime',
+  'bot.channels.status.connecting': 'Connecting',
+  'bot.channels.status.error': 'Error',
+  'bot.channels.status.paused': 'Paused',
+  'bot.channels.status.setup_required': 'Setup required',
+  'bot.channels.refresh': 'Refresh',
+  'bot.channels.reconnect': 'Reconnect',
+  'bot.channels.enable': 'Enable',
+  'bot.channels.unbindFirstHint': 'Unbind the current channel first',
+  'bot.channels.otherChannels': 'Other channels',
+  'bot.channels.configureHint': 'Finish the setup below to start sending and receiving messages',
+  'bot.channels.saved': 'Saved',
+  'bot.channels.saveFailed': 'Could not save',
+  'bot.channels.actionFailed': 'Action failed',
+  'bot.channels.deniedTitle': 'Blocked an unauthorized sender',
+  'bot.channels.deniedDesc': 'Sender {id} is not in the allowlist',
+  'bot.channels.allowSender': 'Allow sender',
+  'bot.channels.setup.feishu': 'Scan to create or enter App ID / App Secret',
+  'bot.channels.setup.qq': 'Scan to bind or enter App ID / App Secret',
+  'bot.channels.setup.wechat': 'Sign in with WeChat QR',
+  'bot.channels.setup.telegram': 'Get a Bot Token from @BotFather',
+  'bot.channels.setup.signal': 'Install the runtime and link a device by QR',
+  'bot.channels.brand': 'Brand',
+  'bot.channels.brand.feishu': 'Feishu',
+  'bot.channels.brand.lark': 'Lark',
+  'bot.channels.appId': 'App ID',
+  'bot.channels.appSecret': 'App Secret',
+  'bot.channels.botToken': 'Bot Token',
+  'bot.channels.botTokenPlaceholder': '123456789:AA...',
+  'bot.channels.dmPolicy': 'DM policy',
+  'bot.channels.dmPolicy.allowlist': 'Allowlist only',
+  'bot.channels.dmPolicy.open': 'Everyone',
+  'bot.channels.allowedUserIds': 'Allowed user IDs (one per line)',
+  'bot.channels.allowedUserIdsPlaceholder': 'One user ID per line',
+  'bot.channels.savePolicy': 'Save policy',
+  'bot.channels.saveAndConnect': 'Save & connect',
+  'bot.channels.testConnection': 'Test connection',
+  'bot.channels.testSuccess': 'Connection test succeeded',
+  'bot.channels.diagnose': 'Diagnose',
+  'bot.channels.diagnoseResult': 'Diagnostic result',
+  'bot.channels.diagnoseOk': 'All checks passed',
+  'bot.channels.manualCredentials': 'Manual credentials',
+  'bot.channels.scanToBind': 'Scan QR to bind',
+  'bot.channels.scanToCreate': 'Scan QR to create',
+  'bot.channels.scanToSignIn': 'Scan QR to sign in',
+  'bot.channels.scanToLink': 'Scan QR to link device',
+  'bot.channels.qrHint': 'Scan the QR code with your phone',
+  'bot.channels.qrExpiresIn': 'Expires in {seconds}s',
+  'bot.channels.qrExpired': 'QR code expired, please try again',
+  'bot.channels.qrSuccess': 'Completed',
+  'bot.channels.userCode': 'User code',
+  'bot.channels.phase.wait': 'Waiting for scan',
+  'bot.channels.phase.scaned': 'Scanned, confirm on your phone',
+  'bot.channels.phase.confirmed': 'Confirmed',
+  'bot.channels.phase.expired': 'Expired',
+  'bot.channels.phase.error': 'Error',
+  'bot.channels.phase.cancelled': 'Cancelled',
+  'bot.channels.phase.denied': 'Denied',
+  'bot.channels.openConsole': 'Open console',
+  'bot.channels.eventGuide': 'Event subscription guide',
+  'bot.channels.openPlatform': 'Open QQ Open Platform',
+  'bot.channels.openBotFather': 'Open @BotFather',
+  'bot.channels.openLoginLink': 'Open login link',
+  'bot.channels.signOut': 'Sign out',
+  'bot.channels.verifyToken': 'Verify token',
+  'bot.channels.verifiedAs': 'Verified: {username}',
+  'bot.channels.unsupportedRuntime': 'Signal runtime is not supported on this platform',
+  'bot.channels.runtimeMissing': 'Signal runtime is required ({size} MB)',
+  'bot.channels.installRuntime': 'Install Signal runtime',
+  'bot.channels.runtimeProgress': 'Downloading: {percent}%',
+  'bot.channels.runtimeReady': 'Runtime is ready',
+  'bot.channels.adopted': 'Existing account adopted automatically',
   'bot.tab.credentials': "Credentials",
   'bot.delete.impact.credentials': "Vault credentials",
   'bot.credentials.section.logins': "Website Logins",
