@@ -30,7 +30,7 @@
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, ipcMain, type BrowserWindow } from 'electron'
+import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../../ipcSender'
 import { runAgentGoal } from '../../agent/runAgentGoal'
@@ -169,6 +169,32 @@ function noDataRoot(): Err {
   return failure('渠道需要数据根目录，当前不可用', 'E_NO_DATA_ROOT')
 }
 
+const MUTATING_CHANNEL_METHODS = new Set([
+  'botsAdd',
+  'botsUpdate',
+  'botsRemove',
+  'botsSetEnabled',
+  'botsReconnect',
+  'botsAllowPeer',
+  'pairStart',
+  'pairCancel',
+  'loginStart',
+  'logout',
+  'configSet',
+  'globalSet',
+  'runtimeInstall',
+  'runtimeDelete',
+])
+
+function notifyChannelsChanged(event: { kind: string; botId?: string; channel?: string }): void {
+  const win = getMainWindowFn?.() ?? null
+  if (!win || win.isDestroyed()) return
+  const payload: { kind: string; botId?: string; channel?: string } = { kind: event.kind }
+  if (event.botId) payload.botId = event.botId
+  if (event.channel) payload.channel = event.channel
+  win.webContents.send('channels:changed', payload)
+}
+
 // ── Host ports ──
 
 /**
@@ -196,6 +222,9 @@ function hostPorts(): ChannelHostPorts {
         ...(Array.isArray(args.attachments) && args.attachments.length > 0
           ? { attachments: args.attachments }
           : {}),
+        ...(args.channelContext && typeof args.channelContext === 'object'
+          ? { channelContext: args.channelContext }
+          : {}),
       })
       return result
     },
@@ -203,6 +232,11 @@ function hostPorts(): ChannelHostPorts {
     ensureSession: (args) =>
       ensureSessionDir(args.sessionId, args.firstMessage, undefined, args.botId || undefined),
     setSessionTitle: (args) => setSessionTitleService(args),
+    onStateChanged: (event) => notifyChannelsChanged(event),
+    hostRequire: async (id) => {
+      if (id === 'electron') return { shell }
+      throw new Error(`channels: hostRequire('${id}') is not allowed`)
+    },
   }
 }
 
@@ -353,6 +387,9 @@ export function registerChannelsIpc(
               state: 'untracked',
               brand: '',
               agentId: '',
+              lastError: '',
+              lastErrorAt: 0,
+              lastInboundAt: 0,
               paired: false,
             })
           }
@@ -378,6 +415,7 @@ export function registerChannelsIpc(
         brand: parsed.data.brand,
         accountId: parsed.data.accountId,
       })
+      notifyChannelsChanged({ kind: 'bind', botId: bound.botId, channel: bound.channel })
       return success({ botId: bound.botId, channel: bound.channel, accountId: bound.accountId })
     } catch (error) {
       return channelFailure(error)
@@ -393,6 +431,7 @@ export function registerChannelsIpc(
       if (!root) return noDataRoot()
       await bootChannels(root)
       const cleared = await unbindBotChannel(parsed.data.botId)
+      notifyChannelsChanged({ kind: 'unbind', botId: cleared.botId, channel: cleared.channel })
       return success({ botId: cleared.botId, channel: cleared.channel, accountId: cleared.accountId })
     } catch (error) {
       return channelFailure(error)
@@ -407,7 +446,9 @@ export function registerChannelsIpc(
       const root = currentDataRoot()
       if (!root) return noDataRoot()
       await bootChannels(root)
-      return success({ enabled: await setGatewayEnabled(parsed.data.enabled) })
+      const enabled = await setGatewayEnabled(parsed.data.enabled)
+      notifyChannelsChanged({ kind: 'setEnabled' })
+      return success({ enabled })
     } catch (error) {
       return channelFailure(error)
     }
@@ -422,7 +463,20 @@ export function registerChannelsIpc(
       if (!root) return noDataRoot()
       await bootChannels(root)
       // `callChannelService` allowlists the method AND sanitizes the reply.
-      return success(await callChannelService(parsed.data.channel, parsed.data.method, parsed.data.args))
+      const result = await callChannelService(parsed.data.channel, parsed.data.method, parsed.data.args)
+      if (MUTATING_CHANNEL_METHODS.has(parsed.data.method)) {
+        const rawArgs = parsed.data.args && typeof parsed.data.args === 'object'
+          ? (parsed.data.args as Record<string, unknown>)
+          : {}
+        const rawResult = result && typeof result === 'object' ? (result as Record<string, unknown>) : {}
+        const pick = (value: unknown): string => (typeof value === 'string' ? value : '')
+        notifyChannelsChanged({
+          kind: parsed.data.method,
+          channel: parsed.data.channel,
+          botId: pick(rawArgs.botId) || pick(rawArgs.id) || pick(rawResult.botId) || pick(rawResult.id),
+        })
+      }
+      return success(result)
     } catch (error) {
       return channelFailure(error)
     }

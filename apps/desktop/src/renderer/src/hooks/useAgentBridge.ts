@@ -654,6 +654,15 @@ function resolveUserMessageAction(
       }
     }
   }
+  // A genuine steering interjection lands on turn #2+ or a run that already has
+  // a user message. An initial turn (channel inbound, programmatic agentRun, or
+  // turn #1) must NOT carry `steering` — otherwise its bubble is mis-styled as a
+  // mid-run interjection and anchors at the wrong horizontal edge.
+  const isSteeringTurn = Boolean(
+    (typeof event.turnSeq === 'number' && event.turnSeq > 1) ||
+      (event.turnId && /#([2-9]|[1-9]\d+)$/.test(event.turnId)) ||
+      (event.runId && userMessages?.some((m) => m.runId === event.runId)),
+  )
   if (event.turnId) {
     // Scan ALL user rows, not just the reverse-most — a duplicate user_message
     // arriving AFTER assistant/tool rows (live+replay race) must still be ignored.
@@ -679,7 +688,7 @@ function resolveUserMessageAction(
         createdAt: event.ts || Date.now(),
         runId: event.runId,
         turnId: event.turnId,
-        steering: true,
+        ...(isSteeringTurn ? { steering: true } : {}),
       },
     }
   }
@@ -693,7 +702,7 @@ function resolveUserMessageAction(
       content: event.text!,
       createdAt: event.ts || Date.now(),
       runId: event.runId,
-      steering: true,
+      ...(isSteeringTurn ? { steering: true } : {}),
     },
   }
 }

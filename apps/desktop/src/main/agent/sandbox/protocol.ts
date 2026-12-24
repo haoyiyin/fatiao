@@ -80,6 +80,8 @@ export type HostToWorker =
       skillPaths?: string[]
       /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
       botId?: string
+      /** External IM channel adapter's prompt appendix (omitted for desktop runs). */
+      channelAppendix?: string
       /** Resolved per-bot subagent config for the host-owned subagent tools (#117). */
       subagentConfig?: {
         maxConcurrent: number

@@ -23,6 +23,7 @@ import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import { BotCredentialsTab } from './BotCredentialsTab'
 import { BotMemoryPanel } from './BotMemoryPanel'
+import { BotChannelsPanel } from './BotChannelsPanel'
 import {
   BOT_CONFIG_TABS,
   BOT_CONFIG_TAB_KEYS,
@@ -457,105 +458,6 @@ function BotCronPanel({ botId, locale }: { botId: string; locale: string }): JSX
           )}
         </ul>
       )}
-    </div>
-  )
-}
-
-/* ── Channels tab: a bot and its IM binding are ONE entity (#251) ───────────── */
-
-interface ChannelRow {
-  channel: string
-  enabled: boolean
-  connected: number
-  accountCount: number
-  label?: { zh?: string; en?: string }
-}
-
-function BotChannelsPanel({ botId, locale }: { botId: string; locale: string }): JSX.Element {
-  const { message } = App.useApp()
-  const [rows, setRows] = useState<ChannelRow[]>([])
-  const [bound, setBound] = useState<string>('')
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-
-  const load = useCallback(() => {
-    setLoading(true)
-    void Promise.all([
-      window.api.channels.catalog(),
-      window.api.channels.statusForBot(botId),
-    ])
-      .then(([catalogRaw, statusRaw]) => {
-        const catalog = valueOf<ChannelRow[]>(catalogRaw) ?? []
-        const status = valueOf<{ channel?: string; bound?: boolean }>(statusRaw)
-        setRows(catalog)
-        setBound(status?.bound && typeof status.channel === 'string' ? status.channel : '')
-      })
-      .catch(() => setRows([]))
-      .finally(() => setLoading(false))
-  }, [botId])
-  useEffect(load, [load])
-
-  const bind = async (channel: string): Promise<void> => {
-    setBusy(true)
-    try {
-      const res = await window.api.channels.bind({ botId, channel })
-      if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.channels.bindFailed'))
-        return
-      }
-      load()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const unbind = async (): Promise<void> => {
-    setBusy(true)
-    try {
-      await window.api.channels.unbind(botId)
-      load()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  // Channel rows ship zh/en labels only (`ChannelRow.label`); Traditional Chinese is
-  // the one other locale that reads the Chinese label rather than the English one.
-  const label = (row: ChannelRow): string =>
-    ((locale === 'zh' || locale === 'zh-hant') ? row.label?.zh : row.label?.en) || row.label?.en || row.channel
-
-  return (
-    <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-channels" aria-labelledby="ft-bot-tab-channels">
-      {loading ? <Spin size="small" /> : null}
-      {!loading && rows.length === 0 ? <div className="ft-empty-line">{t(locale, 'bot.channels.empty')}</div> : null}
-      <ul className="ft-bot-channel-list">
-        {rows.map((row) => {
-          const isBound = bound === row.channel
-          return (
-            <li key={row.channel} className="ft-bot-channel-row">
-              <span className="ft-bot-channel-name">{label(row)}</span>
-              <Text type="secondary" className="ft-bot-channel-state">
-                {isBound ? t(locale, 'bot.channels.bound') : t(locale, 'bot.channels.unbound')}
-              </Text>
-              {isBound ? (
-                <Button type="text" size="small" loading={busy} onClick={() => void unbind()}>
-                  {t(locale, 'bot.channels.unbind')}
-                </Button>
-              ) : (
-                <Button
-                  type="text"
-                  size="small"
-                  loading={busy}
-                  disabled={bound.length > 0}
-                  onClick={() => void bind(row.channel)}
-                >
-                  {t(locale, 'bot.channels.bind')}
-                </Button>
-              )}
-            </li>
-          )
-        })}
-      </ul>
     </div>
   )
 }

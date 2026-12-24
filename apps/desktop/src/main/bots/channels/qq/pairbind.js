@@ -24,7 +24,16 @@ import { qrMatrixText } from '../qr.js'
  * @param {() => void} [opts.onExpired]  the QR/device code expired (platform
  *   status EXPIRED or the local TTL); the channel rings `pair-expired` from it.
  */
-export function createPairer({ pollMs, ttlMs = 300_000, onBound, onExpired, log = () => {}, warn = () => {} } = {}) {
+export function createPairer({
+  pollMs,
+  ttlMs = 300_000,
+  onBound,
+  onExpired,
+  onStateChange,
+  onStatus,
+  log = () => {},
+  warn = () => {},
+} = {}) {
   const cadence = typeof pollMs === 'function' ? pollMs : () => 2000
   let gen = 0
   let state = null
@@ -59,12 +68,39 @@ export function createPairer({ pollMs, ttlMs = 300_000, onBound, onExpired, log 
     }
   }
 
+  function notifyState(task) {
+    if (typeof onStateChange !== 'function') return
+    try {
+      onStateChange({ status: state?.status, botId: state?.botId || task?.targetBotId })
+    } catch {
+      /* diagnostics only */
+    }
+  }
+
   async function flow(ownGen, task, signal) {
     try {
-      const outcome = await waitForBind({ taskId: task.taskId, key: task.key, signal, pollMs: cadence() })
+      const outcome = await waitForBind({
+        taskId: task.taskId,
+        key: task.key,
+        signal,
+        pollMs: cadence(),
+        // Protocol statuses are NONE/PENDING/COMPLETED/EXPIRED. Keep the
+        // public state at 'pending' while waiting — only a confirmed bind
+        // produces 'scanned' credentials.
+        onStatus: (status) => {
+          if (typeof onStatus === 'function') {
+            try {
+              onStatus(status, { botId: task.targetBotId })
+            } catch {
+              /* diagnostics only */
+            }
+          }
+        },
+      })
       if (ownGen !== gen) return
       if (outcome.outcome === 'expired') {
         set({ status: 'expired' })
+        notifyState(task)
         if (typeof onExpired === 'function') {
           try {
             onExpired({ botId: task.targetBotId })
@@ -77,12 +113,14 @@ export function createPairer({ pollMs, ttlMs = 300_000, onBound, onExpired, log 
       const bot = await onBound(outcome, { botId: task.targetBotId })
       if (ownGen !== gen) return
       set({ status: 'completed', botId: String(bot?.id || ''), qr: null })
+      notifyState(task)
       log(`scan binding completed: ${bot?.id || ''}`)
     } catch (e) {
       if (ownGen !== gen) return
       if (e?.name === 'AbortError') return
       const message = e instanceof Error ? e.message : String(e)
       set({ status: 'error', error: message, qr: null })
+      notifyState(task)
       warn(`scan binding failed: ${message}`)
     }
   }

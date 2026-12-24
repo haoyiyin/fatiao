@@ -22,7 +22,7 @@
 // the pi seat and sends through the same stateless outbound.js. This runtime only
 // writes the room mapping the hooks read.
 
-import { DedupeWindow, DOWNLOAD_MAX_MB, E_RATE_LIMITED, TELEGRAM_BASE_URL, TYPING_TICK_MS, isAbortLike } from './protocol.js'
+import { DedupeWindow, DOWNLOAD_MAX_MB, E_RATE_LIMITED, TELEGRAM_BASE_URL, TYPING_TICK_MS, isAbortLike, maskToken } from './protocol.js'
 import { deleteWebhook, getMe, getUpdates, sendChatAction, sendText } from './outbound.js'
 import { DeliveredStore, createInboundPipeline } from './inbound.js'
 import { createCommands } from './commands.js'
@@ -552,6 +552,10 @@ export function createRuntime(deps) {
       failures: Number(runner?.failures) || 0,
       denied: bot.lastDenied || null,
       deniedPreview: bot.lastDenied ? maskPeer(bot.lastDenied.id) : '',
+      hasToken: Boolean(bot.secret.token),
+      tokenHint: maskToken(bot.secret.token),
+      dmPolicy: bot.dmPolicy,
+      allowedUserIds: [...bot.allowedUserIds],
     }
   }
 
@@ -606,7 +610,9 @@ export function createRuntime(deps) {
     },
     botsUpdate: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
-      updateBot(dataDir(), a.botId, a.patch || {})
+      const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
+      const bot = updateBot(dataDir(), a.botId, patch)
+      if (bot.enabled === true && bot.secret.token && !readConfig().enabled) store.writeConfig({ enabled: true })
       await restartBot(str(a.botId))
       return botsForUi(listBots())
     },

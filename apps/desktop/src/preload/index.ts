@@ -945,6 +945,13 @@ const api = {
       ipcRenderer.invoke('channels:onboardingStart', { botId: id, locale }),
     onboardingAnswer: (id: string, answer: unknown): Promise<unknown> =>
       ipcRenderer.invoke('channels:onboardingAnswer', { botId: id, ...(answer as object) }),
+    onChanged: (cb: (payload: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, payload: unknown): void => cb(payload)
+      ipcRenderer.on('channels:changed', handler)
+      return () => {
+        ipcRenderer.removeListener('channels:changed', handler)
+      }
+    },
   },
 }
 

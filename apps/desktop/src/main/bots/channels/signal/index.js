@@ -48,7 +48,7 @@ import {
   totalDownloadBytes,
 } from './runtime.js'
 import { isDeniedSendPath, sendMediaFile } from './outbound.js'
-import { CONFIG_KEYS, DEFAULTS, createStore, truncateReason } from './store.js'
+import { ACCOUNT_CONFIG_KEYS, CONFIG_KEYS, DEFAULTS, createStore, truncateReason } from './store.js'
 import { readOutbox } from './outbox.js'
 import {
   MAX_BOTS,
@@ -295,10 +295,12 @@ export function createRuntime(deps) {
           onProgress: (p) => store.writeState({ progress: p }),
         })
         store.writeState({ progress: null, lastError: '', lastErrorAt: 0 })
+        deps.notifyChange?.({ channel, kind: 'runtime' })
         return res
       } catch (e) {
         store.writeState({ progress: null })
         recordError(e)
+        deps.notifyChange?.({ channel, kind: 'runtime' })
         throw e
       } finally {
         runtimeInstall = null
@@ -350,6 +352,8 @@ export function createRuntime(deps) {
         retireDraftBot(botId)
         pairResolution = { draftId: botId, botId: existing.id, adopted: true, at: Date.now() }
         log(`已关联账号 ${maskAccount(account)}（并入既有记录 ${existing.id}）`)
+        if (!store.readConfig().enabled) store.writeConfig({ enabled: true })
+        deps.notifyChange?.({ channel, kind: 'paired', botId: existing.id })
         await startDaemon()
         return
       }
@@ -359,6 +363,8 @@ export function createRuntime(deps) {
       killPairProcess(botId)
       pairSessions.delete(botId)
       activePairBotId = null
+      if (!store.readConfig().enabled) store.writeConfig({ enabled: true })
+      deps.notifyChange?.({ channel, kind: 'paired', botId })
       await startDaemon()
     } catch (e) {
       if (gen !== pairGen) return
@@ -443,7 +449,7 @@ export function createRuntime(deps) {
       // store dir + session contexts. A LINKED account keeps its record and
       // credential: cancelling a re-link is not a delete.
       const bot = botById(botId)
-      if (bot && bot.hasAccount !== true) {
+      if (a.keepDraft !== true && bot && bot.hasAccount !== true) {
         retireDraftBot(botId)
         log(`已取消配对并清除草稿 ${botId}`)
       }
@@ -647,6 +653,7 @@ export function createRuntime(deps) {
 
   function botStatus(bot, index) {
     const st = store.readAccountState(bot.id)
+    const accCfg = store.readAccountConfig(bot.id)
     const agent = deps.resolveAgentForBot(channel, bot.id)
     return {
       id: bot.id,
@@ -670,6 +677,8 @@ export function createRuntime(deps) {
       pausedUntil: st.pausedUntil,
       denied: st.lastDenied || null,
       deniedPreview: st.lastDenied ? maskPeer(st.lastDenied.id) : '',
+      dmPolicy: accCfg.dmPolicy,
+      allowedUserIds: parseAllowlist(accCfg.allowedUserIds),
     }
   }
 
@@ -849,15 +858,44 @@ export function createRuntime(deps) {
 
   const services = {
     status: () => status(),
-    globalGet: () => ({ ...readConfig() }),
+    globalGet: (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const base = { ...readConfig() }
+      const explicit = String(a.botId || a.id || '').trim()
+      const bots = listBots()
+      let botId = explicit
+      if (!botId && bots.length === 1) botId = bots[0].id
+      if (botId && botById(botId)) {
+        const accCfg = store.readAccountConfig(botId)
+        return { ...base, botId, dmPolicy: accCfg.dmPolicy, allowedUserIds: accCfg.allowedUserIds }
+      }
+      return base
+    },
     config: () => ({ ...readConfig() }),
     globalSet: async (args) => {
-      const patch = args && typeof args === 'object' ? args.patch || args : {}
+      const a = args && typeof args === 'object' ? args : {}
+      const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
       const clean = {}
       for (const key of CONFIG_KEYS) {
         if (key in patch) clean[key] = patch[key]
       }
       if (Object.keys(clean).length > 0) store.writeConfig(clean)
+      const accountPatch = {}
+      for (const key of ACCOUNT_CONFIG_KEYS) {
+        if (!(key in patch)) continue
+        if (key === 'allowedUserIds') {
+          const raw = patch.allowedUserIds
+          accountPatch.allowedUserIds = Array.isArray(raw) ? raw.join('\n') : String(raw ?? '')
+        } else {
+          accountPatch[key] = patch[key] === 'open' ? 'open' : 'allowlist'
+        }
+      }
+      if (Object.keys(accountPatch).length > 0) {
+        const bots = listBots()
+        let botId = String(a.botId || a.id || patch.botId || patch.id || '').trim()
+        if (!botId && bots.length === 1) botId = bots[0].id
+        if (botId && botById(botId)) store.writeAccountConfig(botId, accountPatch)
+      }
       await sync()
       return status()
     },
@@ -866,6 +904,9 @@ export function createRuntime(deps) {
       const a = args && typeof args === 'object' ? args : {}
       const input = a.bot && typeof a.bot === 'object' ? { ...a.bot, ...a } : a
       const bot = addBot(store.dataDir, { label: input.label, account: input.account, enabled: false })
+      // Binding only allocates the record: never download/start the runtime or
+      // spawn a pairing process whose QR would be discarded.
+      if (a.skipPair === true) return { ...status(), botId: bot.id }
       // Signal's botsAdd starts ONE link for the new draft and returns its QR.
       try {
         await pairStart({ botId: bot.id })

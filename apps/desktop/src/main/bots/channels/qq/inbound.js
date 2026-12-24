@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 
 import { clockTitle, dedupeKey, normalizeEvent } from './protocol.js'
+import { isMainChatId } from '../registry.js'
 
 /** Content-type → extension for inbound attachments without a filename. */
 const EXT_BY_CONTENT_TYPE = {
@@ -222,11 +223,34 @@ export function createInboundPipeline(deps) {
 
     // ── channel commands ──
     const roomKey = deps.roomKeyFor(agent.id, deps.channel, bot.id, ev.peer)
+    const sessionId = deps.sessionIdFor(roomKey, deps.channel)
+    const rawCmd = String(ev.text).trim().toLowerCase().split(/\s+/)[0]
+    if ((rawCmd === '/new' || rawCmd === '/reset') && isMainChatId(sessionId)) {
+      // Main chat is shared with the desktop surface: /new must not pretend it
+      // opened an independent conversation (or rotate anything).
+      try {
+        const cfg = deps.readConfig()
+        if (cfg.enabled && typeof deps.sendText === 'function') {
+          const creds = typeof deps.botCreds === 'function' ? deps.botCreds(bot, cfg.baseUrl) : undefined
+          await deps.sendText({
+            ...(creds ? { creds } : {}),
+            scope: ev.scope,
+            peer: String(ev.peer || '').replace(/^[ug]:/, ''),
+            text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+            chunkChars: bot.chunkChars,
+            chunkDelayMs: bot.chunkDelayMs,
+            log: () => {},
+          })
+        }
+      } catch (e) {
+        log(`command reply failed: ${truncateReason(e)}`)
+      }
+      return { action: 'command' }
+    }
     if (String(ev.text).trim().startsWith('/') && (await deps.handleCommand(bot, ev, agent, roomKey))) {
       return { action: 'command' }
     }
 
-    const sessionId = deps.sessionIdFor(roomKey, deps.channel)
     // `isNew` = this room has never had a context record, i.e. the title is still
     // free to be written (the index title is write-once).
     const isNewSession = !deps.sessionContext(sessionId)
@@ -273,29 +297,6 @@ export function createInboundPipeline(deps) {
       }
     }
 
-    // The channel record holds the QQ facts the outbound side needs (passive
-    // msg_id, scope); the pack context record is what routes the extension.
-    deps.writeSession(runSessionId, {
-      sessionId: runSessionId,
-      botId: bot.id,
-      peerId: ev.peer,
-      scope: ev.scope,
-      groupOpenid: ev.groupOpenid,
-      authorId: ev.authorId,
-      lastMsgId: ev.msgId,
-      lastMsgIdx: ev.msgIdx,
-      lastInboundAt: Date.now(),
-    })
-    deps.rememberSession({
-      sessionId: runSessionId,
-      roomKey,
-      agentId: agent.id,
-      channel: deps.channel,
-      botId: bot.id,
-      peerKey: ev.peer,
-      chatType: ev.scope === 'c2c' ? 'private' : 'group',
-      lastInboundAt: Date.now(),
-    })
     deps.patchBotRuntime?.(bot.id, { lastInboundAt: Date.now() })
     deps.onInbound?.({
       channel: deps.channel,
@@ -316,8 +317,33 @@ export function createInboundPipeline(deps) {
     }
     if (failedLabels.length > 0) goal += `\n（附件下载失败：${failedLabels.join('、')}）`
 
-    const res = await deps.runSerialized(runSessionId, () =>
-      deps.runAgent({
+    const res = await deps.runSerialized(runSessionId, async () => {
+      // The channel record holds the QQ facts the outbound side needs (passive
+      // msg_id, scope); the pack context record is what routes the extension.
+      // Written inside the serialized section right before the run so peers
+      // sharing the Bot main session never clobber each other mid-run.
+      deps.writeSession(runSessionId, {
+        sessionId: runSessionId,
+        botId: bot.id,
+        peerId: ev.peer,
+        scope: ev.scope,
+        groupOpenid: ev.groupOpenid,
+        authorId: ev.authorId,
+        lastMsgId: ev.msgId,
+        lastMsgIdx: ev.msgIdx,
+        lastInboundAt: Date.now(),
+      })
+      deps.rememberSession({
+        sessionId: runSessionId,
+        roomKey,
+        agentId: agent.id,
+        channel: deps.channel,
+        botId: bot.id,
+        peerKey: ev.peer,
+        chatType: ev.scope === 'c2c' ? 'private' : 'group',
+        lastInboundAt: Date.now(),
+      })
+      return deps.runAgent({
         sessionId: runSessionId,
         goal,
         attachments,
@@ -331,8 +357,8 @@ export function createInboundPipeline(deps) {
           chatType: ev.scope === 'c2c' ? 'private' : 'group',
           lastInboundAt: Date.now(),
         },
-      }),
-    )
+      })
+    })
     if (res && res.ok === false) {
       log(`agentRun failed: ${truncateReason(res.message)}`)
       deps.onInbound?.({

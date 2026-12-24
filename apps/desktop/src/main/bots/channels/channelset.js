@@ -181,12 +181,23 @@ export async function removeAccount({ channelsRoot, info, runtime, accountId, wa
   }
   if (runtime) {
     let removed = false
+    // Stop any in-flight pairing timer/process first: an orphaned QR poll or
+    // signal-cli link process would otherwise keep writing into the account dir
+    // while we tear it down.
     try {
-      // telegram reads `botId`, qq/feishu read `id`.
-      await runtime.service('botsRemove', { botId: accountId, id: accountId })
-      removed = true
-    } catch (e) {
-      warn?.(`channel '${info.channel}' account cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+      const cancelRes = await runtime.service('pairCancel', { botId: accountId, id: accountId })
+      if (cancelRes && cancelRes.removed === true) removed = true
+    } catch {
+      /* channel has no pairing flow (or nothing to cancel) — best-effort */
+    }
+    if (!removed) {
+      try {
+        // telegram reads `botId`, qq/feishu read `id`.
+        await runtime.service('botsRemove', { botId: accountId, id: accountId })
+        removed = true
+      } catch (e) {
+        warn?.(`channel '${info.channel}' account cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
     if (!removed) {
       // Belt & braces for an older/drifted channel build: the frozen per-account
@@ -272,7 +283,10 @@ export async function ensureChannelAccount({ channelsRoot, info, runtime, accoun
   if (runtime) {
     try {
       // `bot` for telegram/qq, flat fields for feishu; ignored by the others.
-      await runtime.service('botsAdd', { bot: shell, ...shell })
+      // Binding allocates the account record only — it must never block on a
+      // runtime download (signal) or launch a QR login whose result is discarded
+      // (wechat). The pairing page calls pairStart/loginStart explicitly.
+      await runtime.service('botsAdd', { bot: shell, ...shell, skipPair: true, skipLogin: true })
       const after = readBotIds(channelsRoot, info.channel)
       if (after.includes(accountId)) return accountId
       const fresh = after.filter((id) => !existing.includes(id))

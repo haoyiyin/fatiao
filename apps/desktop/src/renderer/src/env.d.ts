@@ -429,6 +429,23 @@ interface ChannelAccountView {
   state: string
   brand: string
   agentId: string
+  lastError: string
+  lastErrorAt: number
+  lastInboundAt: number
+  hasToken?: boolean
+  hasSecret?: boolean
+  hasAccount?: boolean
+  username?: string
+  phone?: string
+  maskedAccount?: string
+  appIdHint?: string
+  tokenHint?: string
+  dmPolicy?: string
+  allowedUserIds?: string[]
+  denied?: Record<string, unknown> | null
+  deniedPreview?: string
+  setupCheck?: Record<string, unknown> | null
+  hint?: string
   paired?: boolean
 }
 
@@ -467,6 +484,12 @@ interface ChannelBotStatus {
   connected: boolean
   label: ChannelLabel
   accounts: ChannelAccountView[]
+}
+
+interface ChannelChangedEvent {
+  kind: string
+  botId?: string
+  channel?: string
 }
 
 interface ChannelOnboardingView {
@@ -1219,6 +1242,7 @@ interface Window {
         id: string,
         answer: { name?: string; persona?: string },
       ) => Promise<BotResult<{ bot: BotRecord; onboardingDone: boolean; onboardingStep: string; view: ChannelOnboardingView }>>
+      onChanged: (cb: (payload: ChannelChangedEvent) => void) => () => void
     }
   }
 }

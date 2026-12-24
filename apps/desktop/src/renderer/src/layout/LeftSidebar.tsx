@@ -33,6 +33,9 @@ import {
   EditOutlined,
   MoreOutlined,
   WechatOutlined,
+  QqOutlined,
+  SendOutlined,
+  MessageOutlined,
   CloudUploadOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -271,24 +274,78 @@ export default function LeftSidebar({
   const botId = store.activeBotId ?? DEFAULT_BOT_ID
 
   // ── Channel badge (this bot's external binding, #251) ──
-  const [channelLabel, setChannelLabel] = useState<string>('')
+  const [channelBadge, setChannelBadge] = useState<{
+    channel: string
+    label: string
+    connected: boolean
+  } | null>(null)
   useEffect(() => {
     let alive = true
-    setChannelLabel('')
-    void window.api.channels
-      .statusForBot(botId)
-      .then((raw) => {
-        if (!alive) return
-        const ok = raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true
-        const value = (raw as { value?: { bound?: boolean; channel?: string; label?: { zh?: string; en?: string } } })?.value
-        if (!ok || !value?.bound) return
-        const name =
-          ((locale === 'zh' || locale === 'zh-hant') ? value.label?.zh : value.label?.en) ?? value.label?.en ?? value.channel ?? ''
-        setChannelLabel(name)
-      })
-      .catch(() => undefined)
+    let seq = 0
+    const loadBadge = (): void => {
+      const mine = ++seq
+      void window.api.channels
+        .statusForBot(botId)
+        .then((raw) => {
+          if (!alive || mine !== seq) return
+          const ok = raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true
+          const value = (raw as {
+            value?: {
+              bound?: boolean
+              channel?: string
+              connected?: boolean
+              label?: { zh?: string; en?: string }
+              accounts?: Array<Record<string, unknown>>
+            }
+          })?.value
+          if (!ok || !value?.bound) {
+            setChannelBadge(null)
+            return
+          }
+          // A bound shell with no credentials/account yet (user just clicked
+          // "Bind") must not paint the sidebar as a configured channel.
+          if (
+            value.connected !== true &&
+            Array.isArray(value.accounts) &&
+            value.accounts.length > 0
+          ) {
+            const configured = value.accounts.some((rawAccount) => {
+              if (!rawAccount || typeof rawAccount !== 'object') return false
+              const acc = rawAccount as Record<string, unknown>
+              if (acc.connected === true) return true
+              if (acc.hasToken === true || acc.hasSecret === true || acc.hasAccount === true) return true
+              for (const field of ['appIdHint', 'tokenHint', 'username', 'maskedAccount', 'phone']) {
+                const v = acc[field]
+                if (typeof v === 'string' && v.trim() !== '') return true
+              }
+              const appId = typeof acc.appId === 'string' ? acc.appId.trim() : ''
+              return appId !== '' && !/^[*•·]+$/.test(appId)
+            })
+            if (!configured) {
+              setChannelBadge(null)
+              return
+            }
+          }
+          const channel = typeof value.channel === 'string' ? value.channel : ''
+          const name =
+            ((locale === 'zh' || locale === 'zh-hant') ? value.label?.zh : value.label?.en) ??
+            value.label?.en ??
+            channel
+          setChannelBadge({ channel, label: name, connected: value.connected === true })
+        })
+        .catch(() => {
+          if (alive && mine === seq) setChannelBadge(null)
+        })
+    }
+    setChannelBadge(null)
+    loadBadge()
+    const unsub = window.api.channels.onChanged?.(() => {
+      loadBadge()
+    })
     return () => {
       alive = false
+      seq++
+      if (typeof unsub === 'function') unsub()
     }
   }, [botId, locale])
 
@@ -842,9 +899,22 @@ export default function LeftSidebar({
             {bot?.name ?? t(locale, 'nav.mainChat')}
           </Text>
           <Text type="secondary" ellipsis className="ft-sidebar-bot-badge">
-            {channelLabel ? (
+            {channelBadge ? (
               <>
-                <WechatOutlined /> {channelLabel}
+                {channelBadge.channel === 'wechat' ? (
+                  <WechatOutlined />
+                ) : channelBadge.channel === 'qq' ? (
+                  <QqOutlined />
+                ) : channelBadge.channel === 'telegram' ? (
+                  <SendOutlined />
+                ) : (
+                  <MessageOutlined />
+                )}{' '}
+                {channelBadge.label}
+                <span
+                  aria-hidden="true"
+                  className={`ft-sidebar-channel-dot${channelBadge.connected ? ' is-connected' : ''}`}
+                />
               </>
             ) : (
               t(locale, 'nav.botNoChannel')

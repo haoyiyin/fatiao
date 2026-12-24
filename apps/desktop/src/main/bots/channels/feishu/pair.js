@@ -165,6 +165,7 @@ export function createPairing(request = {}) {
   const log = typeof request.log === 'function' ? request.log : () => {}
   const onSuccess = typeof request.onSuccess === 'function' ? request.onSuccess : null
   const onExpired = typeof request.onExpired === 'function' ? request.onExpired : null
+  const onTerminal = typeof request.onTerminal === 'function' ? request.onTerminal : null
 
   const state = {
     status: 'idle',
@@ -207,6 +208,13 @@ export function createPairing(request = {}) {
     terminal = true
     state.status = status
     if (message) state.message = message
+    if (onTerminal) {
+      try {
+        onTerminal(status, str(message), state)
+      } catch {
+        /* diagnostics only — never break the pairing flow */
+      }
+    }
   }
 
   /** Terminal expiry: reports the reason so the status page can show it. */

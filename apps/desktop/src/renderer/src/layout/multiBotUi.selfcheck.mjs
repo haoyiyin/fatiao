@@ -173,7 +173,7 @@ check('2 the window Settings page is still reachable, from the rail', () => {
 check('3 Bot Config has the seven product tabs, in order', () => {
   // #265 — `plugins` sits beside `skills`: bot A toggling a pack must not move A's
   // neighbour B, so each tab paints the shared catalog through its own bot's switches.
-  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'channels', 'credentials'])
+  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'credentials', 'channels'])
   const labels = cfg.botConfigTabs().map((t) => t.labelKey)
   assert.deepEqual(labels, [
     'bot.tab.general',
@@ -181,8 +181,8 @@ check('3 Bot Config has the seven product tabs, in order', () => {
     'bot.tab.skills',
     'bot.tab.plugins',
     'bot.tab.cron',
-    'bot.tab.channels',
     'bot.tab.credentials',
+    'bot.tab.channels',
   ])
 })
 

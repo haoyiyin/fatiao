@@ -192,7 +192,9 @@ export function createRuntime(deps) {
         void onGatewayEvent(bot.id, type, data)
       },
       onState: (state) => {
+        const prev = connStates.get(bot.id)
         connStates.set(bot.id, state)
+        if (prev?.status !== state?.status) deps.notifyChange?.({ channel, kind: 'connection', botId: bot.id })
         if (state.status === 'online') clearStaleError(bot.id)
         if (state.lastError) recordBotError(bot.id, state.lastError)
       },
@@ -212,7 +214,10 @@ export function createRuntime(deps) {
     } catch (e) {
       if (!silent) warnOnce(`stop:${botId}`, `gateway stop failed: ${e instanceof Error ? e.message : String(e)}`)
     }
-    connStates.set(botId, entry.gateway.state())
+    const prev = connStates.get(botId)
+    const next = entry.gateway.state()
+    connStates.set(botId, next)
+    if (prev?.status !== next?.status) deps.notifyChange?.({ channel, kind: 'connection', botId })
   }
 
   /** Starts/stops/restarts connections so they match config + bots.json. */
@@ -379,6 +384,7 @@ export function createRuntime(deps) {
   // scanning user's user_openid joins the new bot's allowlist (fail-closed).
   const pairer = createPairer({
     pollMs: pairPollMs,
+    onStateChange: (ev) => deps.notifyChange?.({ channel, kind: `pairing:${ev.status}`, botId: ev.botId }),
     onExpired: () => {
       // The QR stopped working: the status page must say so (short code +
       // reason), not leave the user with a dead code and no explanation.
@@ -402,7 +408,7 @@ export function createRuntime(deps) {
       const allowedUserIds = parseAllowedIds(shell?.allowedUserIds)
       if (scanner && !allowedUserIds.includes(scanner)) allowedUserIds.push(scanner)
       const creds = {
-        label: 'QQ Bot',
+        label: shell && String(shell.label || '').trim() ? shell.label : 'QQ Bot',
         enabled: true,
         appId: outcome.appId,
         appSecret: outcome.appSecret,
@@ -410,7 +416,9 @@ export function createRuntime(deps) {
         allowedUserIds,
       }
       const bot = shell ? updateBot(dataDir(), shell.id, creds) : addBot(dataDir(), creds)
+      if (!readConfig().enabled) store.writeConfig({ enabled: true })
       syncConnections()
+      deps.notifyChange?.({ channel, kind: 'paired', botId: bot.id })
       return bot
     },
     log: (m) => deps.log(`[qq] ${m}`),
@@ -522,8 +530,9 @@ export function createRuntime(deps) {
     },
     botsUpdate: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
-      const patch = a.patch && typeof a.patch === 'object' ? a.patch : {}
+      const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
       const bot = updateBot(dataDir(), botRef(a), patch)
+      if (bot.enabled !== false && botReady(bot) && !readConfig().enabled) store.writeConfig({ enabled: true })
       syncConnections()
       return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },

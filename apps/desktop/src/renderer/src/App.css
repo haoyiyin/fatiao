@@ -4401,7 +4401,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 
 /* Steering (interjection) user bubble: highlighted, full-width marker row */
 .ft-bubble-wrap-steering {
-  align-self: stretch;
+  align-self: flex-end;
   max-width: 86%;
 }
 .ft-bubble-wrap-steering .ft-bubble-user {
@@ -6634,6 +6634,90 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex: 0 0 auto;
   font-size: 11px;
   color: var(--ft-text-muted);
+}
+.ft-bot-channel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-bot-channel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ft-bot-channel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ft-bot-channel-meta {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-bot-channel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+  min-width: 0;
+}
+.ft-bot-channel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-bot-channel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+}
+.ft-bot-channel-advanced {
+  margin: 4px 0;
+  padding: 6px 0;
+}
+.ft-bot-channel-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ft-text-secondary);
+  padding: 4px 0;
+}
+.ft-bot-channel-advanced > summary:hover {
+  color: var(--ft-text-title);
+}
+.ft-bot-channel-qr {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-elevated);
+}
+.ft-bot-channel-qr svg {
+  display: block;
+  width: 180px;
+  height: 180px;
+}
+.ft-sidebar-channel-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-warn);
+}
+.ft-sidebar-channel-dot.is-connected {
+  background: var(--ft-ok);
 }/* Inline `@participant` runs. Text only — the renderer never builds markup. */
 
 .ft-fatiao-section {

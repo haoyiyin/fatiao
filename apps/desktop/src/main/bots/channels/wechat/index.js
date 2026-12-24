@@ -186,6 +186,8 @@ export function createRuntime(deps) {
     } catch (e) {
       warnOnce(`paired:${botId}`, `could not enable account ${botId}: ${describeError(e)}`)
     }
+    pairResolution = { draftId: botId, botId, adopted: false, at: Date.now() }
+    deps.notifyChange?.({ channel, kind: 'paired', botId })
   }
 
   /** Last resolved pairing (draft id → the account record that actually owns it). */
@@ -239,6 +241,7 @@ export function createRuntime(deps) {
       if (channelEnabled && store.readConfig().enabled !== true) store.writeConfig({ enabled: true })
       onPaired(ownerId, acc)
       pairResolution = { draftId, botId: ownerId, adopted: true, at: Date.now() }
+      deps.notifyChange?.({ channel, kind: 'paired', botId: ownerId })
       // 2. Only then retire the draft (its record + private store dir): one
       //    identity must never be owned by two records.
       retireDraft(draftId)
@@ -386,6 +389,7 @@ export function createRuntime(deps) {
       botId,
       startPolling: () => start(),
       onPaired,
+      onPhaseChange: (id, phase) => deps.notifyChange?.({ channel, kind: `pairing:${phase}`, botId: id }),
       // Identity dedupe: does this scanning WeChat ACCOUNT already own a record?
       // The STABLE key is userId (`ilink_user_id`, constant across re-logins);
       // accountId (`ilink_bot_id`) is minted fresh on every login and is only a
@@ -668,6 +672,8 @@ export function createRuntime(deps) {
       lastInboundAt: st.lastInboundAt,
       denied: rec.lastDenied || null,
       deniedPreview: rec.lastDenied ? maskPeer(rec.lastDenied.id) : '',
+      dmPolicy: cfg.dmPolicy,
+      allowedUserIds: parseAllowlist(cfg.allowedUserIds),
     }
   }
 
@@ -814,6 +820,16 @@ export function createRuntime(deps) {
       const input = a.bot && typeof a.bot === 'object' ? a.bot : a
       const rec = addAccount(dataDir(), { label: input.label, enabled: false })
       store.writeAccountConfig(rec.id, {}) // materialize accounts/<id>/config.json
+      // Binding only allocates the draft record. Starting a QR login here would
+      // spawn an orphan poll whose QR nobody displays and whose result is lost.
+      if (a.skipLogin === true) {
+        return {
+          ok: true,
+          id: rec.id,
+          bot: accountForUi(accountRecord(rec.id) || rec, { hasToken: false }),
+          bots: botRows(),
+        }
+      }
       const acc = accountFor(rec.id)
       const loginRes = await acc.login.loginStart()
       return {
@@ -866,6 +882,9 @@ export function createRuntime(deps) {
         acc.login.stop()
       } catch {
         /* best-effort */
+      }
+      if (a.keepDraft === true) {
+        return { ok: true, removed: false, botId, bots: botRows() }
       }
       if (!store.readAccountConfig(botId).botToken) {
         retireDraft(botId)

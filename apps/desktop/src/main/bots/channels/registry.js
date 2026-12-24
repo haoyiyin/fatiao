@@ -44,6 +44,26 @@ const SAFE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export const DECLARED_CONFIG_KEYS = ['enabled']
 const EVENT_RING_MAX = 100
 
+// ── Per-bot main chat ids (mirror of session/paths.ts) ────────────────────
+//
+// Every bot owns ONE persistent main chat shared with the desktop UI:
+// `default` → `main`, custom bots → `main_<botId>`. Channel rooms resolve to
+// that main chat via the leading `<botId>|…` segment of their roomKey.
+const SAFE_BOT_ID = /^[A-Za-z0-9_-]{1,64}$/
+const MAIN_CHAT_SUFFIX = /^main_[A-Za-z0-9_-]+$/
+
+export function mainChatIdForBot(botId) {
+  const id = typeof botId === 'string' ? botId : ''
+  if (!id || id === 'default') return 'main'
+  if (!SAFE_BOT_ID.test(id)) throw new Error(`invalid botId: ${JSON.stringify(botId)}`)
+  return `main_${id}`
+}
+
+export function isMainChatId(id) {
+  if (typeof id !== 'string') return false
+  return id === 'main' || MAIN_CHAT_SUFFIX.test(id)
+}
+
 function str(v) {
   return typeof v === 'string' ? v : ''
 }
@@ -265,6 +285,21 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     }
   }
 
+  // Per-session queue for channel runs. Errors in one run must not poison the
+  // chain for the next message sharing that Bot's main session.
+  const channelRunChains = new Map()
+  function runSerializedChannelRun(sessionId, fn) {
+    const key = str(sessionId)
+    const prev = channelRunChains.get(key) || Promise.resolve()
+    const run = prev.then(fn, fn)
+    const guard = run.catch(() => {})
+    channelRunChains.set(key, guard)
+    void guard.then(() => {
+      if (channelRunChains.get(key) === guard) channelRunChains.delete(key)
+    })
+    return run
+  }
+
   return {
     dataRoot: root,
     channelsRoot: channels,
@@ -314,7 +349,21 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     },
 
     roomKeyFor: (botId, channel, accountId, peerKey) => roomKeyFor(botId, channel, accountId, peerKey),
-    sessionIdFor: (roomKey, channel) => stickyFor(channel).sessionId(roomKey),
+    sessionIdFor: (roomKey, channel) => {
+      // Every adapter builds `<botId>|<channel>|<accountId>|<peerKey>`. Route
+      // that room into the owning Bot's main chat so IM chats share the same
+      // session/memory as the desktop chat. Opaque test roomKeys (no prefix)
+      // keep the legacy sticky-id fallback.
+      const key = str(roomKey)
+      const sep = key.indexOf('|')
+      if (sep > 0) {
+        const prefix = key.slice(0, sep)
+        if (prefix === 'default' || SAFE_BOT_ID.test(prefix)) {
+          return mainChatIdForBot(prefix)
+        }
+      }
+      return stickyFor(channel).sessionId(roomKey)
+    },
     rememberSessionId: (roomKey, sessionId, channel) => stickyFor(channel).remember(roomKey, sessionId),
     rotateRoom: (roomKey, channel) => stickyFor(channel).rotate(roomKey),
 
@@ -326,13 +375,21 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     ensureSession: async (sessionId, firstMessage, target) => {
       // `target.botId` is the CHANNEL ACCOUNT id; the host bot id is `target.agent.id`.
       const botId = str(target?.agent?.id)
+      const mainChat = isMainChatId(sessionId)
       const res =
         typeof h.ensureSession === 'function'
-          ? await h.ensureSession({ sessionId, firstMessage, ...(botId ? { botId } : {}) })
+          ? await h.ensureSession({
+              sessionId,
+              // The bot's main chat title is owned by the desktop surface
+              // (`Fatiao` / Bot name). Never seed it from an inbound message.
+              firstMessage: mainChat ? undefined : firstMessage,
+              ...(botId ? { botId } : {}),
+            })
           : { sessionId }
       // The session materialised — best-effort re-assert its title. The titler
-      // call is fire-and-forget and MUST NOT delay or change `res`.
-      if (target) void titler.apply({ ...target, sessionId: res?.sessionId || sessionId })
+      // call is fire-and-forget and MUST NOT delay or change `res`. Skip it for
+      // the shared main chat: a channel must never overwrite the Bot's title.
+      if (!mainChat && target) void titler.apply({ ...target, sessionId: res?.sessionId || sessionId })
       return res
     },
 
@@ -354,13 +411,20 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     runAgent: async ({ sessionId, goal, attachments, agent, room } = {}) => {
       const botId = str(agent?.id)
       if (!botId) throw new Error('channels: runAgent called without a resolved bot')
-      if (room && typeof room === 'object') {
-        rememberSessionContext(channels, { ...room, sessionId, agentId: botId })
-      }
       if (typeof h.runAgent !== 'function') throw new Error('channels: runAgent port unavailable')
-      const args = { sessionId, goal, botId, permissionMode: { approvals: 'auto' } }
-      if (Array.isArray(attachments) && attachments.length > 0) args.attachments = attachments
-      return h.runAgent(args)
+      const channelContext =
+        room && typeof room === 'object'
+          ? { ...room, sessionId, agentId: botId }
+          : undefined
+      // Serialize channel runs per session so two peers sharing the Bot's main
+      // chat never interleave their reply context / metadata mid-run.
+      return runSerializedChannelRun(sessionId, async () => {
+        if (channelContext) rememberSessionContext(channels, channelContext)
+        const args = { sessionId, goal, botId, permissionMode: { approvals: 'auto' } }
+        if (Array.isArray(attachments) && attachments.length > 0) args.attachments = attachments
+        if (channelContext) args.channelContext = channelContext
+        return h.runAgent(args)
+      })
     },
 
     cancelAgent: async (sessionId) =>
@@ -370,5 +434,13 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
 
     /** Diagnostics ring the status page reads (never load-bearing). */
     onInbound: (event) => appendEvent(channels, event),
+    /** Real-time state-change push to the host (renderer refreshes on it). */
+    notifyChange: (event) => {
+      try {
+        if (typeof h.onStateChanged === 'function' && event && typeof event === 'object') h.onStateChanged(event)
+      } catch {
+        /* diagnostics only — a listener failure must never break a channel */
+      }
+    },
   }
 }
