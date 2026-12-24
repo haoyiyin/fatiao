@@ -450,7 +450,7 @@ check('9 no hard-coded colours (dark/light parity is the token layer’s job)', 
   assert.deepEqual(hex, [], `hex colours in multi-bot CSS: ${hex.join(' ')}`)
   const colours = [...multiBotCss.matchAll(/(?<![-\w])(?:color|background):\s*([^;]+);/g)]
     .map((m) => m[1].trim())
-    .filter((v) => v !== '' && !/^var\(--ft-[a-z-]+\)$/.test(v) && !['transparent', 'none', 'inherit'].includes(v))
+    .filter((v) => v !== '' && !/^var\(--ft-[a-z0-9-]+\)$/.test(v) && !['transparent', 'none', 'inherit'].includes(v))
   assert.deepEqual(colours, [], `raw colours: ${colours.join(' ')}`)
 })
 
@@ -682,12 +682,19 @@ check('12 image / emoji / logo behaviour is correct', () => {
   assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: 'preset:nope' } })), /FATIAO_LOGO_SRC|logo\.png/, 'unknown preset falls back to logo')
 })
 
-check('12 CreateBotModal/BotConfigView do NOT reference BotAvatarPresetPicker or DEFAULT_BOT_AVATAR_PRESET', () => {
+check('12 CreateBotModal/BotConfigView avoid retired names and both wire BotAvatarPicker', () => {
   for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
     const src = read('bots', file)
-    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import BotAvatarPresetPicker`)
+    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import retired BotAvatarPresetPicker`)
     assert.ok(!src.includes('DEFAULT_BOT_AVATAR_PRESET'), `${file} must NOT import DEFAULT_BOT_AVATAR_PRESET`)
+    assert.ok(src.includes('BotAvatarPicker'), `${file} must wire BotAvatarPicker`)
   }
+  const pickerSrc = read('bots', 'BotAvatarPicker.tsx')
+  assert.ok(!pickerSrc.includes('bot.avatar.randomize'), 'BotAvatarPicker must not use randomize')
+  assert.match(pickerSrc, /bot\.avatar\.choose/)
+  assert.match(pickerSrc, /bot\.avatar\.collapse/)
+  assert.match(pickerSrc, /bot\.avatar\.generate/)
+  assert.match(pickerSrc, /onGenerateAvatar/)
 })
 // #285 — lane1: avatar is undefined, no DEFAULT_BOT_AVATAR_PRESET
 
@@ -703,7 +710,7 @@ check('12 the config header avatar live-previews the DRAFT (avatar, name fallbac
   const mutated = MUT === 'head-preview' ? head.replace(/bot=\{\{[^}]*\}\}/, 'bot={bot}') : head
   assert.match(mutated, /bot=\{\{\s*id: bot\?\.id \?\? botId,/, 'the draft bot id feeds the avatar')
   assert.match(mutated, /name: name\.trim\(\) \|\| bot\?\.name \|\| botId/, 'draft name drives the initials fallback')
-  assert.match(mutated, /avatar \}\}/, 'draft `avatar` is passed through')
+  assert.match(mutated, /avatar: draftAvatar \}\}/, 'draft `avatar` is passed through')
   assert.match(mutated, /size=\{32\}/)
   assert.doesNotMatch(mutated, /bot=\{bot\}/, 'the header must not read the saved bot')
   // unchanged: the title stays the SAVED name
@@ -816,20 +823,20 @@ check('13 a rail bot click lands on THAT bot’s main chat', () => {
 // restores exactly the old behaviour and must turn this gate red.
 const botStore = await import('../../../main/bots/store.ts')
 
-check('14 the `default` bot has DEFAULT_BOT_AVATAR === undefined and fresh install seeds preset:code', async () => {
-  // Mutation: DEFAULT_BOT_AVATAR drifts off undefined — a fresh install then paints "F".
-  const seeded = MUT === 'default-avatar' ? undefined : botStore.DEFAULT_BOT_AVATAR
+check('14 the `default` bot keeps avatar undefined and falls back to the logo', () => {
+  // Mutation: DEFAULT_BOT_AVATAR drifts off undefined — the default bot loses its logo fallback.
+  const seeded = MUT === 'default-avatar' ? 'preset:code' : botStore.DEFAULT_BOT_AVATAR
   assert.equal(seeded, undefined, 'DEFAULT_BOT_AVATAR must be undefined')
-  // Fresh install seeds preset:code via listBots bootstrap.
+  // Fresh install leaves the declared default bot without an avatar (never auto-mutated).
   const root = mkdtempSync(join(tmpdir(), 'fatiao-264-bots-'))
   try {
     const fresh = botStore.listBots(root)
     assert.equal(fresh.length, 1)
     assert.equal(fresh[0].id, 'default')
-    assert.equal(fresh[0].avatar, 'preset:code', 'fresh install seeds preset:code')
+    assert.equal(fresh[0].avatar, undefined, 'fresh default bot avatar stays undefined')
     const onDisk = JSON.parse(readFileSync(join(root, 'bots', 'bots.json'), 'utf8'))
-    assert.equal(onDisk.bots.find((b) => b.id === 'default').avatar, 'preset:code', 'seeded to disk')
-    // Legacy record (`avatar` absent) falls back to logo.png, NOT preset.
+    assert.equal(onDisk.bots.find((b) => b.id === 'default').avatar, undefined, 'no seeded avatar written to disk')
+    // A legacy record (`avatar` absent) also falls back to logo.png, NOT a glyph.
     writeFileSync(
       join(root, 'bots', 'bots.json'),
       JSON.stringify({ version: 1, bots: [{ id: 'default', name: 'Fatiao', defaultModel: null, createdAt: 1, updatedAt: 1 }] }),
@@ -855,15 +862,19 @@ check('14 sidebar renders .ft-sidebar-avatar-btn with BotAvatar and onGenerateAv
   assert.ok(readdirSync(join(rendererRoot, 'assets')).includes('logo.png'), 'renderer/src/assets/logo.png exists')
 })
 
-check('14 CreateBotModal/BotConfigView have NO BotAvatarPresetPicker or Input with avatar prop', () => {
-  // Mutation: picker returns as free-text Input — leaks preset:* tokens and URLs.
+check('14 CreateBotModal/BotConfigView wire BotAvatarPicker and keep AI generation', () => {
   for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
     const src = read('bots', file)
-    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import BotAvatarPresetPicker`)
+    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import retired BotAvatarPresetPicker`)
     assert.doesNotMatch(src, /<Input[^>]*avatar[^>]*>/i, `${file} must NOT render Input with avatar prop`)
     assert.ok(!src.includes('DEFAULT_BOT_AVATAR_PRESET'), `${file} must NOT import DEFAULT_BOT_AVATAR_PRESET`)
+    assert.ok(src.includes('BotAvatarPicker'), `${file} must wire BotAvatarPicker`)
   }
-  // Avatar editing happens via clicking avatar -> chat prompt, not inline picker.
+  const configSrc = read('bots', 'BotConfigView.tsx')
+  assert.ok(configSrc.includes('bot.avatar.clickToGenerate'), 'config header keeps click-to-generate title')
+  assert.match(configSrc, /onGenerateAvatar=\{onGenerateAvatar \?/, 'config picker keeps AI generate action')
+  const botAvatarSrc = read('bots', 'BotAvatar.tsx')
+  assert.ok(botAvatarSrc.includes('FATIAO_LOGO_SRC'), 'logo fallback constant remains exported')
 })
 
 check('14 the danger zone stacks title over warning with a real gap', () => {

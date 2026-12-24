@@ -116,6 +116,7 @@ export default defineConfig(() => ({
     build: {
       outDir: resolve(outDir, 'renderer'),
       emptyOutDir: true,
+      assetsInlineLimit: (filePath) => (/assets[\/\\]avatars[\/\\]clay-\d+\.webp$/i.test(filePath) ? false : undefined),
       rollupOptions: {
         input: {
           index: resolve('src/renderer/index.html'),

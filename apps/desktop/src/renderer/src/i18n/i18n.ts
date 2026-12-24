@@ -508,6 +508,9 @@ export type MessageKey =
   | 'bot.create.failed'
   | 'bot.avatar.clickToGenerate'
   | 'bot.avatar.generateTemplate'
+  | 'bot.avatar.choose'
+  | 'bot.avatar.collapse'
+  | 'bot.avatar.generate'
   | 'bot.delete.zone'
   | 'bot.delete.warn'
   | 'bot.delete.confirm'
@@ -744,6 +747,9 @@ export type MessageKey =
   | 'a2a.status.notFound'
   | 'a2a.status.deleting'
   | 'a2a.hops'
+  | 'a2a.askTo'
+  | 'a2a.replied'
+  | 'a2a.working'
   | 'nav.newSession'
   | 'task.defaultTitle'
   | 'composer.placeholder'
@@ -1917,6 +1923,9 @@ const zh: Record<MessageKey, string> = {
   'bot.create.failed': '创建失败',
   'bot.avatar.clickToGenerate': '点击生成 Bot 头像',
   'bot.avatar.generateTemplate': '帮我给「{name}」换个新头像，风格：',
+  'bot.avatar.choose': '选择头像',
+  'bot.avatar.collapse': '收起头像',
+  'bot.avatar.generate': '生成头像',
   'bot.delete.zone': '危险操作',
   'bot.delete.warn': '删除后不可恢复：该 Bot 的会话、记忆、技能、定时任务与渠道绑定会一并移除。',
   'bot.delete.confirm': '删除 Bot',
@@ -2150,6 +2159,9 @@ const zh: Record<MessageKey, string> = {
   'a2a.status.notFound': '未找到',
   'a2a.status.deleting': '删除中',
   'a2a.hops': '{count} 跳',
+  'a2a.askTo': '向 {target} 发起协作',
+  'a2a.replied': '回复',
+  'a2a.working': '正在处理协作请求…',
   'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（上传附件）',
@@ -3339,6 +3351,9 @@ const en: Record<MessageKey, string> = {
   'bot.create.failed': 'Could not create',
   'bot.avatar.clickToGenerate': 'Click to generate bot avatar',
   'bot.avatar.generateTemplate': 'Give "{name}" a new avatar. Style: ',
+  'bot.avatar.choose': 'Choose avatar',
+  'bot.avatar.collapse': 'Hide avatars',
+  'bot.avatar.generate': 'Generate avatar',
   'bot.delete.zone': 'Danger zone',
   'bot.delete.warn': 'This cannot be undone: the bot’s chats, memory, skills, scheduled jobs and channel bindings go with it.',
   'bot.delete.confirm': 'Delete bot',
@@ -3572,6 +3587,9 @@ const en: Record<MessageKey, string> = {
   'a2a.status.notFound': 'Bot not found',
   'a2a.status.deleting': 'Deleting',
   'a2a.hops': '{count} hops',
+  'a2a.askTo': 'asked {target}',
+  'a2a.replied': 'replied',
+  'a2a.working': 'Working on handoff…',
   'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (attach files)',

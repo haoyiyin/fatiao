@@ -400,6 +400,7 @@ interface A2aTraceRef {
 interface A2aTrace extends A2aTraceRef {
   parentSessionId?: string
   summary: string
+  requestSummary?: string
   durationMs: number
   createdAt: number
 }

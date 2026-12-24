@@ -48,6 +48,7 @@ import { deleteSessionAssets } from '../artifact/store'
 import { isMainChatId } from '../session/paths'
 import { isSafeSlug, listSkills, removeSkill, setSkillEnabled, skillsRoot } from '../skillsStore'
 import { summarizeSoul } from './a2a'
+import { isBuiltinAvatarId } from './builtinAvatars'
 import { sanitize } from './channels/manager'
 import {
   E_BOT_DEFAULT_IMMUTABLE,
@@ -576,6 +577,7 @@ function noteBotCreated(runId: string | undefined): void {
  * Normalize bot avatar from tool args.
  *
  * Accepts:
+ *   - builtin:<id> (bundled clay avatar)
  *   - data:image/... URL
  *   - https:// URL
  *   - preset:<id>
@@ -595,6 +597,8 @@ export function normalizeBotToolAvatar(raw: string): string {
   // Unwrap markdown fence
   const fenceMatch = s.match(MARKDOWN_FENCE)
   if (fenceMatch) s = fenceMatch[1].trim()
+
+  if (isBuiltinAvatarId(s as unknown)) return s
 
   // Inline SVG
   let svg = s.replace(XML_DECLARATION, '').trim()

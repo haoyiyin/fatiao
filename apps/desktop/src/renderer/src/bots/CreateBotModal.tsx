@@ -1,27 +1,31 @@
 /**
  * #252 — "new bot" quick modal.
  *
- * Only the two fields that make a bot a bot are required (`name`, `soul` is
- * optional). `avatar` is NOT editable here: new bots get no avatar field,
- * falling back to Fatiao product logo. `defaultModel` is a plain
- * `providerId::modelId` string; `null` (the empty Select) means "follow the
- * host default", which is exactly what the host stores for an omitted value.
+ * Only `name` is required (`soul` is optional); the avatar defaults to a random
+ * unused built-in clay avatar and can be manually chosen from the 100-asset
+ * grid without blocking creation. `defaultModel` is a plain `providerId::modelId`
+ * string; `null` (the empty Select) means "follow the host default", which is
+ * exactly what the host stores for an omitted value.
  */
 import { useEffect, useState } from 'react'
 import { App, Input, Modal, Select } from 'antd'
 import { t } from '../i18n/i18n'
 import { parseModelValue } from '../hooks/useChatModelOptions'
+import { BotAvatarPicker } from './BotAvatarPicker'
+import { pickRandomBuiltinAvatar } from './builtinAvatars'
 
 export function CreateBotModal({
   open,
   locale,
   modelOptions,
+  bots,
   onCancel,
   onCreated,
 }: {
   open: boolean
   locale: string
   modelOptions: readonly { label: string; value: string }[]
+  bots?: readonly BotRecord[]
   onCancel: () => void
   onCreated: (bot: BotRecord) => void
 }): JSX.Element {
@@ -29,6 +33,7 @@ export function CreateBotModal({
   const [name, setName] = useState('')
   const [soul, setSoul] = useState('')
   const [model, setModel] = useState<string | undefined>(undefined)
+  const [selectedAvatar, setSelectedAvatar] = useState<string>(() => pickRandomBuiltinAvatar())
   const [busy, setBusy] = useState(false)
 
   // Re-opening the modal must start clean: a stale name would create the wrong bot.
@@ -38,6 +43,9 @@ export function CreateBotModal({
     setSoul('')
     setModel(undefined)
     setBusy(false)
+    setSelectedAvatar(pickRandomBuiltinAvatar(bots?.map((b) => b.avatar)))
+    // Only re-seed when the modal opens; a live bots refresh must not wipe typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const submit = async (): Promise<void> => {
@@ -47,6 +55,7 @@ export function CreateBotModal({
     try {
       const res = (await window.api.bots.create({
         name: trimmed,
+        avatar: selectedAvatar,
         ...(soul.trim() ? { soul } : {}),
         defaultModel: parseModelValue(model ?? '') ?? null,
       })) as { ok?: boolean; value?: BotRecord; message?: string }
@@ -85,6 +94,16 @@ export function CreateBotModal({
             autoFocus
           />
         </label>
+
+        <div className="ft-bot-field">
+          <span className="ft-bot-field-label">{t(locale, 'bot.create.avatar')}</span>
+          <BotAvatarPicker
+            value={selectedAvatar}
+            botName={name.trim()}
+            locale={locale}
+            onChange={setSelectedAvatar}
+          />
+        </div>
 
         <label className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>

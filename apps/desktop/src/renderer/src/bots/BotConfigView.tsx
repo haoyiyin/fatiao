@@ -12,12 +12,13 @@
  * (`default` immutable, custom bot needs confirmation, land on `default`'s main
  * chat afterwards) are the same module, so the view cannot drift from its gate.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { BotAvatar } from './BotAvatar'
+import { BotAvatarPicker } from './BotAvatarPicker'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import { BotCredentialsTab } from './BotCredentialsTab'
@@ -93,17 +94,28 @@ export function BotConfigView({
   const [name, setName] = useState(bot?.name ?? '')
   const [soul, setSoul] = useState(bot?.soul ?? '')
   const [model, setModel] = useState<string | undefined>(modelValueFromOverride(bot?.defaultModel ?? null))
+  const [draftAvatar, setDraftAvatar] = useState<string | undefined>(bot?.avatar)
   const [saving, setSaving] = useState(false)
+  const syncedAvatarRef = useRef<string | undefined>(bot?.avatar)
   useEffect(() => {
     const fresh = bots.find((b) => b.id === botId) ?? null
     setName(fresh?.name ?? '')
     setSoul(fresh?.soul ?? '')
     setModel(modelValueFromOverride(fresh?.defaultModel ?? null))
+    setDraftAvatar(fresh?.avatar)
+    syncedAvatarRef.current = fresh?.avatar
     setTab('general')
     // Seed on BOT CHANGE only: `bots` also refreshes on every `bots:changed` push
     // (#255), and re-seeding there would wipe whatever the user is typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId])
+  // Pick up an externally updated avatar (e.g. AI generation finishes) without
+  // clobbering unsaved name/soul/model drafts or an in-progress local pick.
+  useEffect(() => {
+    if (syncedAvatarRef.current === bot?.avatar) return
+    syncedAvatarRef.current = bot?.avatar
+    setDraftAvatar(bot?.avatar)
+  }, [bot?.avatar])
 
   const saveGeneral = useCallback(async () => {
     const trimmed = name.trim()
@@ -114,6 +126,7 @@ export function BotConfigView({
         name: trimmed,
         soul: soul || null,
         defaultModel: parseModelValue(model ?? '') ?? null,
+        ...(draftAvatar !== bot?.avatar ? { avatar: draftAvatar ?? null } : {}),
       })
       if (!(res as { ok?: boolean })?.ok) {
         message.error(messageOf(res) || t(locale, 'bot.general.saveFailed'))
@@ -126,7 +139,7 @@ export function BotConfigView({
     } finally {
       setSaving(false)
     }
-  }, [botId, locale, message, onChanged, name, soul, model])
+  }, [botId, locale, message, onChanged, name, soul, model, draftAvatar, bot?.avatar])
 
   const requestDelete = useCallback(() => {
     if (!canDeleteBot(botId)) return
@@ -172,7 +185,7 @@ export function BotConfigView({
           aria-label={t(locale, 'bot.avatar.clickToGenerate')}
           onClick={() => onGenerateAvatar?.(botId)}
         >
-          <BotAvatar bot={{ id: bot?.id ?? botId, name: name.trim() || bot?.name || botId, avatar: bot?.avatar }} size={32} />
+          <BotAvatar bot={{ id: bot?.id ?? botId, name: name.trim() || bot?.name || botId, avatar: draftAvatar }} size={32} />
         </button>
         <div className="ft-botconfig-titles">
           <Text strong className="ft-botconfig-name">
@@ -207,6 +220,19 @@ export function BotConfigView({
               <span className="ft-bot-field-label">{t(locale, 'bot.general.name')}</span>
               <Input value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
             </label>
+
+            <div className="ft-bot-field">
+              <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
+              <BotAvatarPicker
+                key={botId}
+                value={draftAvatar}
+                botId={bot?.id ?? botId}
+                botName={name.trim() || bot?.name || botId}
+                locale={locale}
+                onChange={setDraftAvatar}
+                onGenerateAvatar={onGenerateAvatar ? () => onGenerateAvatar(botId) : undefined}
+              />
+            </div>
 
             <label className="ft-bot-field">
               <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>

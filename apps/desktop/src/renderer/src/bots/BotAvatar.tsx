@@ -177,6 +177,9 @@ export function normalizeRenderableAvatarImage(raw: string | undefined): string 
   const s = (raw ?? '').trim()
   if (!s) return null
 
+  const builtinSrc = resolveBuiltinAvatarSrc(s)
+  if (builtinSrc) return builtinSrc
+
   // Image URL (data:image/... or http(s):)
   if (URL_LIKE.test(s)) return s
 
@@ -259,6 +262,7 @@ function renderPreset(preset: BotAvatarPreset, size: number): JSX.Element {
 export const FATIAO_LOGO_SRC = new URL('../assets/logo.png', import.meta.url).href
 
 import { t } from '../i18n/i18n'
+import { BUILTIN_AVATAR_PREFIX, resolveBuiltinAvatarSrc } from './builtinAvatars'
 
 /**
  * Build the avatar generation prompt for a bot. Localizes the template and substitutes
@@ -316,8 +320,8 @@ export function BotAvatar({
     )
   }
 
-  if (!stored || isPresetAvatar(stored)) {
-    // Empty avatar OR unknown preset:* token -> Fatiao product logo
+  if (!stored || isPresetAvatar(stored) || stored.startsWith(BUILTIN_AVATAR_PREFIX)) {
+    // Empty avatar OR unknown preset:*/builtin:* token -> Fatiao product logo
     return (
       <img
         className={`ft-bot-avatar ft-bot-avatar--logo ${className}`.trim()}
