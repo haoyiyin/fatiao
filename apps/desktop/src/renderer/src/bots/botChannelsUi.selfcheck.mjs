@@ -144,6 +144,32 @@ check('classifyChannelStatus: unconfigured bound shell → setup_required, never
   assert.equal(status, 'setup_required')
   assert.notEqual(status, 'connected')
 })
+check('classifyChannelStatus: unconfigured QQ shell with masked appId placeholder → setup_required, not paused', () => {
+  const status = classifyChannelStatus(
+    { bound: true, enabled: false, connected: false },
+    {
+      id: 'bot-qq',
+      connected: false,
+      enabled: false,
+      state: 'disabled',
+      appId: '••••',
+      appIdHint: '',
+      hasSecret: false,
+    },
+    null,
+  )
+  assert.equal(status, 'setup_required')
+  assert.notEqual(status, 'paused')
+  // Masked placeholders with other glyphs must also never count as credentials.
+  assert.equal(
+    classifyChannelStatus(
+      { bound: true },
+      { connected: false, enabled: false, state: 'disabled', appId: '****', appIdHint: '', hasSecret: false },
+      null,
+    ),
+    'setup_required',
+  )
+})
 
 // ── pure QR builder: inline SVG path + 4-module quiet zone ───────────────────
 check('buildQrSvgPath: valid matrix produces offset path and 4-module quiet-zone viewBox', () => {

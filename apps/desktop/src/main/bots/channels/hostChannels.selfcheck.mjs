@@ -1074,6 +1074,22 @@ await check('C13 telegram status exposes token metadata and per-account policy w
   }
 })
 
+await check('C14 unbinding an unpaired WeChat draft logs zero cleanup warnings', async () => {
+  const root = mkDataRoot()
+  const warnings = []
+  await boot(root, { warn: (line) => warnings.push(line) })
+  const bot = botStore.createBot(root, { name: 'WeChatDraftUnbind' })
+  const bound = await manager.bindBotChannel({ botId: bot.id, channel: 'wechat' })
+  assert.ok(bound.accountId, 'wechat draft account id missing')
+  warnings.length = 0
+  const cleared = await manager.unbindBotChannel(bot.id)
+  assert.equal(cleared.channel, 'wechat')
+  assert.deepEqual(warnings, [], `unexpected warnings: ${warnings.join(' | ')}`)
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'binding must be gone')
+  assert.equal(manager.channelAccountIds('wechat').includes(bound.accountId), false, 'draft row survived')
+  await manager.shutdownChannelManager()
+})
+
 // ════════════════════════════════════════════════════════════════════════════
 // D. legacy `agents` pack adoption
 // ════════════════════════════════════════════════════════════════════════════

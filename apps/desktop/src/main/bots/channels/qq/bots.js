@@ -224,8 +224,8 @@ export function maskBot(bot) {
   const appId = str(bot?.appId)
   return {
     ...bot,
-    appId: MASK,
-    appSecret: MASK,
+    appId: appId ? MASK : '',
+    appSecret: bot?.appSecret ? MASK : '',
     appIdHint: appId ? `${appId.slice(0, 4)}…${appId.slice(-2)}` : '',
     hasSecret: Boolean(bot?.appSecret),
   }

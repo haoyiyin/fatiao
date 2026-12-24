@@ -185,16 +185,19 @@ export async function removeAccount({ channelsRoot, info, runtime, accountId, wa
     // signal-cli link process would otherwise keep writing into the account dir
     // while we tear it down.
     try {
-      await runtime.service('pairCancel', { botId: accountId, id: accountId })
+      const cancelRes = await runtime.service('pairCancel', { botId: accountId, id: accountId })
+      if (cancelRes && cancelRes.removed === true) removed = true
     } catch {
       /* channel has no pairing flow (or nothing to cancel) — best-effort */
     }
-    try {
-      // telegram reads `botId`, qq/feishu read `id`.
-      await runtime.service('botsRemove', { botId: accountId, id: accountId })
-      removed = true
-    } catch (e) {
-      warn?.(`channel '${info.channel}' account cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+    if (!removed) {
+      try {
+        // telegram reads `botId`, qq/feishu read `id`.
+        await runtime.service('botsRemove', { botId: accountId, id: accountId })
+        removed = true
+      } catch (e) {
+        warn?.(`channel '${info.channel}' account cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
     if (!removed) {
       // Belt & braces for an older/drifted channel build: the frozen per-account

@@ -113,6 +113,11 @@ function nonEmpty(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+function nonMasked(value: unknown): boolean {
+  const s = typeof value === 'string' ? value.trim() : ''
+  return s !== '' && !/^[*•·]+$/.test(s)
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -145,7 +150,7 @@ function accountConfigured(account: AccountLike | null | undefined): boolean {
       nonEmpty(account.username) ||
       nonEmpty(account.maskedAccount) ||
       nonEmpty(account.phone) ||
-      nonEmpty(account.appId),
+      nonMasked(account.appId),
   )
 }
 
