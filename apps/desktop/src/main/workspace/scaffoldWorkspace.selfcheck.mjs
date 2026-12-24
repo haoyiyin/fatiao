@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const SCAFFOLD = join(here, '..', '..', '..', 'resources', 'skills', 'fatiao-slides', 'scripts', 'scaffold-workspace.mjs')
@@ -33,7 +33,7 @@ const {
   buildProbeSpawnOptions,
   resolveWritableNpmCacheEnv,
   isWritableCacheDir,
-} = await import(SCAFFOLD)
+} = await import(pathToFileURL(SCAFFOLD).href)
 
 let checks = 0
 let failed = 0
@@ -149,6 +149,17 @@ try {
     check(`CLI --detect-only --json [${simulate}]: exit ${expected}`, r.status === expected)
     check(`CLI --detect-only --json [${simulate}]: JSON exitCode ${expected}`, parsed && parsed.exitCode === expected)
     check(`CLI --detect-only --json [${simulate}]: ok matches gate`, parsed && parsed.ok === (expected === 0))
+  }
+
+  // Plain-text `--detect-only` on ok prints a clean single line without error guidance.
+  {
+    const r = spawnSync(process.execPath, [SCAFFOLD, '--detect-only', '--detect-simulate', 'ok'], {
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    check('CLI --detect-only plain [ok]: exit 0', r.status === 0)
+    check('CLI --detect-only plain [ok]: no duplicate npm=npm=', !r.stdout.includes('npm=npm='))
+    check('CLI --detect-only plain [ok]: no missing-node warning on ok', !r.stdout.includes('No usable Node.js found'))
   }
 
   // Full scaffold path still gates before npx on missing node.

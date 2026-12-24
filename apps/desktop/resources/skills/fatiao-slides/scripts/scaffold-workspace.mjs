@@ -520,8 +520,10 @@ export function main(argv = process.argv.slice(2)) {
     if (opts.json) process.stdout.write(JSON.stringify(detect, null, 2) + '\n');
     else {
       const { node, npm, git } = probedLine(detect);
-      process.stdout.write(`node=${node} npm=${npm} git=${git} exitCode=${detect.exitCode}\n`);
-      for (const line of guidanceFor(detect)) process.stdout.write(line + '\n');
+      process.stdout.write(`node=${node} ${npm} git=${git} exitCode=${detect.exitCode}\n`);
+      if (detectGate(detect) !== null) {
+        for (const line of guidanceFor(detect)) process.stdout.write(line + '\n');
+      }
     }
     return typeof detect.exitCode === 'number' ? detect.exitCode : EXIT.NO_NODE;
   }
