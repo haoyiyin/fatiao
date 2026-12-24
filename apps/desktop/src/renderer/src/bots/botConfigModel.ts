@@ -15,7 +15,7 @@
  */
 import { DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
 
-export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'plugins', 'cron', 'channels', 'credentials'] as const
+export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'plugins', 'cron', 'credentials', 'channels'] as const
 export type BotConfigTab = (typeof BOT_CONFIG_TABS)[number]
 
 /** i18n keys, one per tab, in tab order. */
@@ -25,8 +25,8 @@ export const BOT_CONFIG_TAB_KEYS: Record<BotConfigTab, string> = {
   skills: 'bot.tab.skills',
   plugins: 'bot.tab.plugins',
   cron: 'bot.tab.cron',
-  channels: 'bot.tab.channels',
   credentials: 'bot.tab.credentials',
+  channels: 'bot.tab.channels',
 }
 
 export interface BotConfigTabSpec {

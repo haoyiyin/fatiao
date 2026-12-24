@@ -4401,7 +4401,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 
 /* Steering (interjection) user bubble: highlighted, full-width marker row */
 .ft-bubble-wrap-steering {
-  align-self: stretch;
+  align-self: flex-end;
   max-width: 86%;
 }
 .ft-bubble-wrap-steering .ft-bubble-user {
@@ -6679,6 +6679,20 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   gap: 4px;
   max-width: 420px;
+}
+.ft-bot-channel-advanced {
+  margin: 4px 0;
+  padding: 6px 0;
+}
+.ft-bot-channel-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ft-text-secondary);
+  padding: 4px 0;
+}
+.ft-bot-channel-advanced > summary:hover {
+  color: var(--ft-text-title);
 }
 .ft-bot-channel-qr {
   display: inline-flex;

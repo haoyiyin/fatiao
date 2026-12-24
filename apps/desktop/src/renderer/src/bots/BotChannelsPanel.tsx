@@ -466,6 +466,8 @@ interface ConfigProps {
   detail: ChannelDetailLike | null
   locale: string
   onChanged: () => void
+  onPairedComplete?: () => void
+  changeSeq?: number
   registerStop: (fn: () => void) => void
 }
 
@@ -517,6 +519,8 @@ function FeishuConfig({
   accountId,
   locale,
   onChanged,
+  onPairedComplete,
+  changeSeq,
   registerStop,
 }: ConfigProps): JSX.Element {
   const { message } = App.useApp()
@@ -573,12 +577,22 @@ function FeishuConfig({
       }))
       if (terminal) {
         flow.stopAll()
-        if (status === 'completed' || status === 'success') onChanged()
+        if (status === 'completed' || status === 'success') {
+          if (onPairedComplete) onPairedComplete()
+          else onChanged()
+        }
       }
     } finally {
       flow.pollBusyRef.current = false
     }
   }
+
+  useEffect(() => {
+    if (changeSeq && changeSeq > 0 && pair.active) {
+      void pollPair(flow.flowRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changeSeq])
 
   const startPairing = async (): Promise<void> => {
     const flowId = flow.begin()
@@ -605,7 +619,7 @@ function FeishuConfig({
         expiresAt: Date.now() + (Number(value?.expiresInMs) || 0),
         message: '',
       })
-      flow.every(() => void pollPair(flowId), 2000)
+      flow.every(() => void pollPair(flowId), 800)
       flow.every(() => setNow(Date.now()), 1000)
     } finally {
       setBusy('')
@@ -692,7 +706,8 @@ function FeishuConfig({
       setAppId('')
       setAppSecret('')
       message.success(t(locale, 'bot.channels.saved'))
-      onChanged()
+      if (onPairedComplete) onPairedComplete()
+      else onChanged()
     } finally {
       setBusy('')
     }
@@ -719,12 +734,8 @@ function FeishuConfig({
     }
   }
 
-  const openConsole = async (what?: string): Promise<void> => {
-    const res = await runService(
-      'feishu',
-      'openConsole',
-      what === 'subscribe' ? { what: 'subscribe', brand } : { brand },
-    )
+  const openConsole = async (): Promise<void> => {
+    const res = await runService('feishu', 'openConsole', { brand })
     if (!flow.aliveRef.current) return
     if (!res.ok) message.error(res.message || t(locale, 'bot.channels.actionFailed'))
   }
@@ -757,9 +768,6 @@ function FeishuConfig({
           <Button size="small" onClick={() => void openConsole()}>
             {t(locale, 'bot.channels.openConsole')}
           </Button>
-          <Button size="small" onClick={() => void openConsole('subscribe')}>
-            {t(locale, 'bot.channels.eventGuide')}
-          </Button>
         </div>
         {pair.active || pair.qr || pair.status !== 'idle' ? (
           <div className="ft-bot-channel-section">
@@ -784,8 +792,9 @@ function FeishuConfig({
         ) : null}
       </div>
 
-      <div className="ft-bot-channel-section">
-        <Text strong>{t(locale, 'bot.channels.manualCredentials')}</Text>
+      <details className="ft-bot-channel-advanced">
+        <summary>{t(locale, 'bot.channels.manualCredentials')}</summary>
+        <div className="ft-bot-channel-section">
         <label className="ft-bot-channel-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.channels.appId')}</span>
           <Input
@@ -837,7 +846,8 @@ function FeishuConfig({
             }
           />
         ) : null}
-      </div>
+        </div>
+      </details>
 
       <PolicyEditor
         locale={locale}
@@ -872,6 +882,8 @@ function QqConfig({
   accountId,
   locale,
   onChanged,
+  onPairedComplete,
+  changeSeq,
   registerStop,
 }: ConfigProps): JSX.Element {
   const { message } = App.useApp()
@@ -920,12 +932,22 @@ function QqConfig({
       }))
       if (terminal) {
         flow.stopAll()
-        if (status === 'completed') onChanged()
+        if (status === 'completed') {
+          if (onPairedComplete) onPairedComplete()
+          else onChanged()
+        }
       }
     } finally {
       flow.pollBusyRef.current = false
     }
   }
+
+  useEffect(() => {
+    if (changeSeq && changeSeq > 0 && pair.active) {
+      void pollPair(flow.flowRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changeSeq])
 
   const startPairing = async (): Promise<void> => {
     const flowId = flow.begin()
@@ -947,7 +969,7 @@ function QqConfig({
         expiresAt: Date.now() + (Number(res.value?.expiresInMs) || 0),
         error: '',
       })
-      flow.every(() => void pollPair(flowId), 2000)
+      flow.every(() => void pollPair(flowId), 800)
       flow.every(() => setNow(Date.now()), 1000)
     } finally {
       setBusy('')
@@ -987,7 +1009,8 @@ function QqConfig({
       setAppId('')
       setAppSecret('')
       message.success(t(locale, 'bot.channels.saved'))
-      onChanged()
+      if (onPairedComplete) onPairedComplete()
+      else onChanged()
     } finally {
       setBusy('')
     }
@@ -1048,8 +1071,9 @@ function QqConfig({
         ) : null}
       </div>
 
-      <div className="ft-bot-channel-section">
-        <Text strong>{t(locale, 'bot.channels.manualCredentials')}</Text>
+      <details className="ft-bot-channel-advanced">
+        <summary>{t(locale, 'bot.channels.manualCredentials')}</summary>
+        <div className="ft-bot-channel-section">
         <label className="ft-bot-channel-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.channels.appId')}</span>
           <Input
@@ -1073,7 +1097,8 @@ function QqConfig({
             {t(locale, 'bot.channels.saveAndConnect')}
           </Button>
         </div>
-      </div>
+        </div>
+      </details>
 
       <PolicyEditor
         locale={locale}
@@ -1102,7 +1127,7 @@ interface WechatLoginStart {
 
 interface WechatStatusValue {
   qr?: { status?: string; qr?: QrMatrixLike | null } | null
-  bots?: Array<{ id?: string; state?: string; connected?: boolean }>
+  bots?: Array<{ id?: string; state?: string; connected?: boolean; hasToken?: boolean }>
 }
 
 interface WechatPairingResult {
@@ -1127,6 +1152,8 @@ function WechatConfig({
   accountId,
   locale,
   onChanged,
+  onPairedComplete,
+  changeSeq,
   registerStop,
 }: ConfigProps): JSX.Element {
   const { message } = App.useApp()
@@ -1183,7 +1210,9 @@ function WechatConfig({
       const qrSnap = statusValue?.qr && typeof statusValue.qr === 'object' ? statusValue.qr : null
       const qr = qrSnap?.qr && isQrMatrix(qrSnap.qr) ? qrSnap.qr : null
       const confirmed =
-        lower(pairValue?.status) === 'confirmed' || (row?.connected === true && !qrSnap)
+        lower(pairValue?.status) === 'confirmed' || (row?.connected === true && !qrSnap) ||
+        lower(qrSnap?.status) === 'confirmed' ||
+        (!qrSnap && row?.hasToken === true)
       const phase = confirmed
         ? 'confirmed'
         : qrSnap?.status
@@ -1212,7 +1241,8 @@ function WechatConfig({
             flow.stopAll()
             setPair((prev) => ({ ...prev, active: false, phase: 'confirmed', qr: null }))
             setHasToken(true)
-            onChanged()
+            if (onPairedComplete) onPairedComplete()
+            else onChanged()
             return
           } catch (error) {
             if (!flow.aliveRef.current) return
@@ -1224,7 +1254,8 @@ function WechatConfig({
         flow.stopAll()
         setPair((prev) => ({ ...prev, active: false, phase: 'confirmed', qr: null, expiresAt: 0 }))
         setHasToken(true)
-        onChanged()
+        if (onPairedComplete) onPairedComplete()
+        else onChanged()
         return
       }
 
@@ -1237,6 +1268,13 @@ function WechatConfig({
       flow.pollBusyRef.current = false
     }
   }
+
+  useEffect(() => {
+    if (changeSeq && changeSeq > 0 && pair.active) {
+      void pollPairing(flow.flowRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changeSeq])
 
   const startLogin = async (): Promise<void> => {
     const flowId = flow.begin()
@@ -1260,7 +1298,7 @@ function WechatConfig({
           (Number(res.value?.expiresInMs) ? Date.now() + Number(res.value?.expiresInMs) : 0),
         error: '',
       })
-      flow.every(() => void pollPairing(flowId), 2000)
+      flow.every(() => void pollPairing(flowId), 800)
       flow.every(() => setNow(Date.now()), 1000)
     } finally {
       setBusy('')
@@ -1385,6 +1423,7 @@ function TelegramConfig({
   accountId,
   locale,
   onChanged,
+  onPairedComplete,
   registerStop,
 }: ConfigProps): JSX.Element {
   const { message } = App.useApp()
@@ -1454,7 +1493,8 @@ function TelegramConfig({
       }
       setToken('')
       message.success(t(locale, 'bot.channels.saved'))
-      onChanged()
+      if (onPairedComplete) onPairedComplete()
+      else onChanged()
     } finally {
       setBusy('')
     }
@@ -1560,6 +1600,8 @@ function SignalConfig({
   detail,
   locale,
   onChanged,
+  onPairedComplete,
+  changeSeq,
   registerStop,
 }: ConfigProps): JSX.Element {
   const { message } = App.useApp()
@@ -1619,7 +1661,7 @@ function SignalConfig({
   const startRuntimePoll = (flowId: number): void => {
     if (runtimePollRef.current) return
     runtimePollRef.current = true
-    flow.every(() => void pollRuntime(flowId), 1500)
+    flow.every(() => void pollRuntime(flowId), 800)
   }
 
   useEffect(() => {
@@ -1717,7 +1759,8 @@ function SignalConfig({
             flow.stopAll()
             setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
             message.success(t(locale, 'bot.channels.adopted'))
-            onChanged()
+            if (onPairedComplete) onPairedComplete()
+            else onChanged()
             return
           } catch (error) {
             if (!flow.aliveRef.current) return
@@ -1728,7 +1771,8 @@ function SignalConfig({
         }
         flow.stopAll()
         setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
-        onChanged()
+        if (onPairedComplete) onPairedComplete()
+        else onChanged()
         return
       }
 
@@ -1737,13 +1781,21 @@ function SignalConfig({
         if (row?.hasAccount || row?.connected) {
           flow.stopAll()
           setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
-          onChanged()
+          if (onPairedComplete) onPairedComplete()
+          else onChanged()
         }
       }
     } finally {
       flow.pollBusyRef.current = false
     }
   }
+
+  useEffect(() => {
+    if (changeSeq && changeSeq > 0 && pair.active) {
+      void pollPairing(flow.flowRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changeSeq])
 
   const startPairing = async (): Promise<void> => {
     const flowId = flow.begin()
@@ -1762,7 +1814,7 @@ function SignalConfig({
       if (qr || res.value?.pairing) sawPairingRef.current = true
       if (res.value?.runtime) setRuntime(res.value.runtime)
       setPair({ active: true, qr, phase: 'wait', error: '' })
-      flow.every(() => void pollPairing(flowId), 2000)
+      flow.every(() => void pollPairing(flowId), 800)
     } finally {
       setBusy('')
     }
@@ -1903,6 +1955,10 @@ export function BotChannelsPanel({
   const [detail, setDetail] = useState<ChannelDetailLike | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
+  const [configExpanded, setConfigExpanded] = useState(false)
+  const [changeSeq, setChangeSeq] = useState(0)
+  const prevConfiguredRef = useRef<{ key: string; configured: boolean } | null>(null)
+  const pairedNotifiedRef = useRef(false)
   const aliveRef = useRef(true)
   const seqRef = useRef(0)
   const stopPollingRef = useRef<() => void>(() => {})
@@ -1949,6 +2005,7 @@ export function BotChannelsPanel({
     void load()
     const unsub = window.api.channels.onChanged?.(() => {
       void load(true)
+      setChangeSeq((n) => n + 1)
     })
     return () => {
       aliveRef.current = false
@@ -2042,6 +2099,34 @@ export function BotChannelsPanel({
     (account?.denied && typeof (account.denied as { id?: unknown }).id === 'string'
       ? String((account.denied as { id?: string }).id)
       : '')
+  const configKey = `${botId}:${boundChannel}:${accountId}`
+
+  useEffect(() => {
+    if (!bound) {
+      prevConfiguredRef.current = null
+      pairedNotifiedRef.current = false
+      setConfigExpanded(false)
+      return
+    }
+    const prev = prevConfiguredRef.current
+    if (!prev || prev.key !== configKey) {
+      prevConfiguredRef.current = { key: configKey, configured }
+      pairedNotifiedRef.current = configured
+      setConfigExpanded(false)
+      return
+    }
+    prevConfiguredRef.current = { key: configKey, configured }
+    if (!prev.configured && configured) {
+      // Bound + configured: collapse the setup panel and notify once.
+      setConfigExpanded(false)
+      if (!pairedNotifiedRef.current) {
+        pairedNotifiedRef.current = true
+        message.success(t(locale, 'bot.channels.paired'))
+      }
+    } else if (prev.configured && !configured) {
+      pairedNotifiedRef.current = false
+    }
+  }, [bound, configKey, configured, locale, message])
 
   const toggleEnabled = async (enabled: boolean): Promise<void> => {
     if (!boundChannel) return
@@ -2133,28 +2218,49 @@ export function BotChannelsPanel({
             <Tag color={STATUS_COLOR[uiStatus]}>{t(locale, CHANNEL_STATUS_KEYS[uiStatus])}</Tag>
           </div>
           <div className="ft-bot-channel-actions">
-            <Text className="ft-bot-channel-meta">{identity}</Text>
-            <Switch
-              size="small"
-              checked={account?.enabled === true}
-              disabled={!configured || busy === 'toggle'}
-              aria-label={t(locale, 'bot.channels.enable')}
-              onChange={(checked) => void toggleEnabled(checked)}
-            />
-            <Button
-              size="small"
-              loading={busy === 'reconnect'}
-              disabled={!configured}
-              onClick={() => void reconnect()}
-            >
-              {t(locale, 'bot.channels.reconnect')}
-            </Button>
-            <Button size="small" onClick={() => void load(true)}>
-              {t(locale, 'bot.channels.refresh')}
-            </Button>
-            <Button size="small" danger loading={busy === 'unbind'} onClick={() => void unbind()}>
-              {t(locale, 'bot.channels.unbind')}
-            </Button>
+
+            {configured ? (
+              <>
+                <Text className="ft-bot-channel-meta">{identity}</Text>
+                <Switch
+                  size="small"
+                  checked={account?.enabled === true}
+                  disabled={busy === 'toggle'}
+                  aria-label={t(locale, 'bot.channels.enable')}
+                  onChange={(checked) => void toggleEnabled(checked)}
+                />
+                <Button
+                  size="small"
+                  loading={busy === 'reconnect'}
+                  onClick={() => void reconnect()}
+                >
+                  {t(locale, 'bot.channels.reconnect')}
+                </Button>
+                <Button size="small" onClick={() => void load(true)}>
+                  {t(locale, 'bot.channels.refresh')}
+                </Button>
+                <Button size="small" onClick={() => setConfigExpanded((v) => !v)}>
+                  {t(
+                    locale,
+                    configExpanded
+                      ? 'bot.channels.collapseConfig'
+                      : 'bot.channels.expandConfig',
+                  )}
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  loading={busy === 'unbind'}
+                  onClick={() => void unbind()}
+                >
+                  {t(locale, 'bot.channels.unbind')}
+                </Button>
+              </>
+            ) : (
+              <Button size="small" loading={busy === 'unbind'} onClick={() => void unbind()}>
+                {t(locale, 'common.cancel')}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -2180,20 +2286,28 @@ export function BotChannelsPanel({
           <Alert type="info" showIcon message={t(locale, 'bot.channels.configureHint')} />
         ) : null}
 
-        <BoundChannelConfig
-          key={`${botId}:${boundChannel}:${accountId}`}
-          botId={botId}
-          channel={boundChannel}
-          accountId={accountId}
-          account={account}
-          detail={detail}
-          locale={locale}
-          onChanged={() => void load(true)}
-          registerStop={registerStop}
-        />
+        {!configured || configExpanded ? (
+          <BoundChannelConfig
+            key={`${botId}:${boundChannel}:${accountId}`}
+            botId={botId}
+            channel={boundChannel}
+            accountId={accountId}
+            account={account}
+            detail={detail}
+            locale={locale}
+            onChanged={() => void load(true)}
+            onPairedComplete={() => {
+              setConfigExpanded(false)
+              void load(true)
+            }}
+            changeSeq={changeSeq}
+            registerStop={registerStop}
+          />
+        ) : null}
       </div>
 
-      <div className="ft-bot-channel-section">
+      {configured ? (
+        <div className="ft-bot-channel-section">
         <Text strong>{t(locale, 'bot.channels.otherChannels')}</Text>
         <ul className="ft-bot-channel-list">
           {catalog
@@ -2213,7 +2327,8 @@ export function BotChannelsPanel({
               </li>
             ))}
         </ul>
-      </div>
+        </div>
+      ) : null}
     </>
   )
 

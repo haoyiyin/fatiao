@@ -669,6 +669,9 @@ export type MessageKey =
   | 'bot.channels.setup.wechat'
   | 'bot.channels.setup.telegram'
   | 'bot.channels.setup.signal'
+  | 'bot.channels.expandConfig'
+  | 'bot.channels.collapseConfig'
+  | 'bot.channels.paired'
   | 'bot.channels.brand'
   | 'bot.channels.brand.feishu'
   | 'bot.channels.brand.lark'
@@ -2152,7 +2155,10 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.deniedTitle': '已拦截未授权发送者',
   'bot.channels.deniedDesc': '发送者 {id} 不在允许列表中',
   'bot.channels.allowSender': '允许此发送者',
-  'bot.channels.setup.feishu': '扫码创建或填写 App ID / App Secret',
+  'bot.channels.setup.feishu': '扫码一键创建并绑定飞书 / Lark 机器人',
+  'bot.channels.expandConfig': '展开配置',
+  'bot.channels.collapseConfig': '收起配置',
+  'bot.channels.paired': '绑定成功',
   'bot.channels.setup.qq': '扫码绑定或填写 App ID / App Secret',
   'bot.channels.setup.wechat': '微信扫码登录',
   'bot.channels.setup.telegram': '在 @BotFather 获取 Bot Token',
@@ -3654,7 +3660,10 @@ const en: Record<MessageKey, string> = {
   'bot.channels.deniedTitle': 'Blocked an unauthorized sender',
   'bot.channels.deniedDesc': 'Sender {id} is not in the allowlist',
   'bot.channels.allowSender': 'Allow sender',
-  'bot.channels.setup.feishu': 'Scan to create or enter App ID / App Secret',
+  'bot.channels.setup.feishu': 'Scan QR to create and bind a Feishu / Lark bot',
+  'bot.channels.expandConfig': 'Configure',
+  'bot.channels.collapseConfig': 'Collapse',
+  'bot.channels.paired': 'Connected',
   'bot.channels.setup.qq': 'Scan to bind or enter App ID / App Secret',
   'bot.channels.setup.wechat': 'Sign in with WeChat QR',
   'bot.channels.setup.telegram': 'Get a Bot Token from @BotFather',

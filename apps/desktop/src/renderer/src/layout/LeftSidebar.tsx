@@ -295,11 +295,36 @@ export default function LeftSidebar({
               channel?: string
               connected?: boolean
               label?: { zh?: string; en?: string }
+              accounts?: Array<Record<string, unknown>>
             }
           })?.value
           if (!ok || !value?.bound) {
             setChannelBadge(null)
             return
+          }
+          // A bound shell with no credentials/account yet (user just clicked
+          // "Bind") must not paint the sidebar as a configured channel.
+          if (
+            value.connected !== true &&
+            Array.isArray(value.accounts) &&
+            value.accounts.length > 0
+          ) {
+            const configured = value.accounts.some((rawAccount) => {
+              if (!rawAccount || typeof rawAccount !== 'object') return false
+              const acc = rawAccount as Record<string, unknown>
+              if (acc.connected === true) return true
+              if (acc.hasToken === true || acc.hasSecret === true || acc.hasAccount === true) return true
+              for (const field of ['appIdHint', 'tokenHint', 'username', 'maskedAccount', 'phone']) {
+                const v = acc[field]
+                if (typeof v === 'string' && v.trim() !== '') return true
+              }
+              const appId = typeof acc.appId === 'string' ? acc.appId.trim() : ''
+              return appId !== '' && !/^[*•·]+$/.test(appId)
+            })
+            if (!configured) {
+              setChannelBadge(null)
+              return
+            }
           }
           const channel = typeof value.channel === 'string' ? value.channel : ''
           const name =

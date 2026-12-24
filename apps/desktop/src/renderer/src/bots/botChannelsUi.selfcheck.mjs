@@ -296,6 +296,69 @@ check('WechatConfig reads absolute expiresAt from loginStart and detects non-ado
   assert.match(panelSrc, /lower\(pairValue\?\.status\) === 'confirmed' \|\| \(row\?\.connected === true && !qrSnap\)/)
 })
 
+check('Feishu event subscription guide button and subscribe console call are removed', () => {
+  assert.equal(panelSrc.includes('bot.channels.eventGuide'), false, 'eventGuide copy must not be rendered')
+  assert.equal(panelSrc.includes("openConsole('subscribe')"), false, 'subscribe console entry must be gone')
+})
+
+check('unconfigured setup shows neutral Cancel; Unbind only exists when configured', () => {
+  const renderBoundAt = panelSrc.indexOf('const renderBound =')
+  const renderBoundEnd = panelSrc.indexOf('\n  return (\n', renderBoundAt)
+  assert.ok(renderBoundAt >= 0 && renderBoundEnd > renderBoundAt, 'renderBound block must be locatable')
+  const boundBlock = panelSrc.slice(renderBoundAt, renderBoundEnd)
+  const configuredAt = boundBlock.indexOf('{configured ? (')
+  const unbindAt = boundBlock.indexOf("t(locale, 'bot.channels.unbind')")
+  const cancelAt = boundBlock.indexOf("t(locale, 'common.cancel')")
+  assert.ok(configuredAt >= 0, 'header actions must branch on configured')
+  assert.ok(unbindAt > configuredAt, 'danger Unbind must render only in the configured branch')
+  assert.ok(cancelAt > configuredAt, 'neutral Cancel must render in the unconfigured branch')
+})
+
+check('config panel auto-collapses after bound + configured with an explicit toggle', () => {
+  assert.ok(panelSrc.includes('configExpanded'), 'configExpanded state missing')
+  assert.ok(panelSrc.includes('setConfigExpanded(false)'), 'auto-collapse must set configExpanded false')
+  assert.ok(panelSrc.includes("'bot.channels.expandConfig'"), 'expand label key missing')
+  assert.ok(panelSrc.includes("'bot.channels.collapseConfig'"), 'collapse label key missing')
+  assert.ok(panelSrc.includes('onPairedComplete'), 'pairing completion callback missing')
+  assert.ok(panelSrc.includes('changeSeq'), 'channels:changed changeSeq plumbing missing')
+})
+
+check('QR polls at 800ms and reacts immediately to channels:changed push updates', () => {
+  const poll800 = panelSrc.match(/flow\.every\([^\n]*,\s*800\)/g) || []
+  assert.ok(poll800.length >= 4, `expected 4 active QR/runtime 800ms polls, found ${poll800.length}`)
+  assert.equal(
+    /flow\.every\([^\n]*poll(?:Pair|Pairing)\([^\n]*,\s*(?:1500|2000)\)/.test(panelSrc),
+    false,
+    'legacy slow QR poll interval must be gone',
+  )
+  const changeReactions = panelSrc.match(/if \(changeSeq && changeSeq > 0 && pair\.active\)/g) || []
+  assert.ok(changeReactions.length >= 4, `expected 4 changeSeq push reactions, found ${changeReactions.length}`)
+  assert.match(panelSrc, /setChangeSeq\(\(n\) => n \+ 1\)/, 'onChanged subscription must bump changeSeq')
+})
+
+check('LeftSidebar suppresses badge for unconfigured bound shells', () => {
+  assert.ok(
+    sidebarSrc.includes('Array.isArray(value.accounts)'),
+    'sidebar badge must inspect statusForBot accounts before painting',
+  )
+  assert.ok(
+    sidebarSrc.includes('if (!configured)'),
+    'sidebar badge must clear when no account is configured yet',
+  )
+})
+
+check('new channel config keys exist in all 9 locales without lowercase brand', () => {
+  for (const key of ['bot.channels.expandConfig', 'bot.channels.collapseConfig', 'bot.channels.paired']) {
+    assert.ok(i18nSrc.includes(`| '${key}'`), `union missing ${key}`)
+    assert.ok(i18nSrc.split(`'${key}'`).length - 1 >= 3, `${key}: expected union + zh + en`)
+    for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+      const dict = JSON.parse(read('i18n', 'locales', `${code}.json`))
+      assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${code} missing ${key}`)
+      assert.ok(!dict[key].includes('fatiao'), `${code} ${key} uses lowercase fatiao`)
+    }
+  }
+})
+
 check('LeftSidebar subscribes to channels.onChanged and maps icons per channel', () => {
   assert.match(sidebarSrc, /window\.api\.channels\.onChanged\?\.\(/)
   assert.ok(sidebarSrc.includes('WechatOutlined'), 'WechatOutlined missing')
