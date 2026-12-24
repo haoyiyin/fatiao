@@ -49,23 +49,25 @@ function check(name, cond) {
   }
 }
 
-// ── 1. CreateBotModal no longer has avatar state or picker ────────────────────
+// ── 1. CreateBotModal wires BotAvatarPicker (never the retired preset picker) ──
 const createSrc = read('CreateBotModal.tsx')
-check('#285 CreateBotModal does NOT import BotAvatarPresetPicker', !createSrc.includes('BotAvatarPresetPicker'))
+check('#285 CreateBotModal does NOT use retired BotAvatarPresetPicker', !createSrc.includes('BotAvatarPresetPicker'))
 check('#285 CreateBotModal does NOT import DEFAULT_BOT_AVATAR_PRESET', !createSrc.includes('DEFAULT_BOT_AVATAR_PRESET'))
-check('#285 CreateBotModal does NOT have avatar useState', !createSrc.match(/const \[avatar,/))
-check('#285 CreateBotModal does NOT set avatar in useEffect', !createSrc.match(/setAvatar\(/))
-check('#285 CreateBotModal does NOT pass avatar to bots.create', !createSrc.match(/avatar:\s*[^,]*,\s*defaultModel/))
-check('#285 CreateBotModal does NOT render BotAvatarPresetPicker', !createSrc.includes('BotAvatarPresetPicker'))
+check('#100 CreateBotModal imports BotAvatarPicker and random built-in picker', createSrc.includes('BotAvatarPicker') && createSrc.includes('pickRandomBuiltinAvatar'))
+check('#100 CreateBotModal seeds selectedAvatar with a random built-in avatar', /useState<string>\(\(\) => pickRandomBuiltinAvatar\(\)\)/.test(createSrc))
+check('#100 CreateBotModal picks an unused avatar when opened', /setSelectedAvatar\(pickRandomBuiltinAvatar\(bots\?\.map\(\(b\) => b\.avatar\)\)\)/.test(createSrc))
+check('#100 CreateBotModal renders BotAvatarPicker under bot.create.avatar', createSrc.includes("t(locale, 'bot.create.avatar')") && createSrc.includes('<BotAvatarPicker'))
+check('#100 CreateBotModal passes avatar to bots.create', /avatar:\s*selectedAvatar/.test(createSrc))
 
-// ── 2. BotConfigView no longer has avatar state or picker ─────────────────────
+// ── 2. BotConfigView wires BotAvatarPicker with a draft avatar ───────────────
 const configSrc = read('BotConfigView.tsx')
-check('#285 BotConfigView imports BotAvatar but NOT BotAvatarPresetPicker', configSrc.includes('BotAvatar') && !configSrc.includes('BotAvatarPresetPicker'))
+check('#285 BotConfigView imports BotAvatar but NOT retired BotAvatarPresetPicker', configSrc.includes('BotAvatar') && !configSrc.includes('BotAvatarPresetPicker'))
 check('#285 BotConfigView does NOT import DEFAULT_BOT_AVATAR_PRESET', !configSrc.includes('DEFAULT_BOT_AVATAR_PRESET'))
-check('#285 BotConfigView does NOT have avatar useState', !configSrc.match(/const \[avatar,/))
-check('#285 BotConfigView does NOT set avatar in useEffect', !configSrc.match(/setAvatar\(/))
-check('#285 BotConfigView does NOT pass avatar to bots.update', !configSrc.match(/avatar:\s*[^,]*,\s*soul:/))
-check('#285 BotConfigView does NOT render BotAvatarPresetPicker', !configSrc.includes('BotAvatarPresetPicker'))
+check('#100 BotConfigView tracks draftAvatar and syncs on bot change', /useState<string \| undefined>\(bot\?\.avatar\)/.test(configSrc) && configSrc.includes('setDraftAvatar(fresh?.avatar)'))
+check('#100 BotConfigView syncs externally generated avatars without wiping drafts', configSrc.includes('syncedAvatarRef') && /setDraftAvatar\(bot\?\.avatar\)/.test(configSrc))
+check('#100 BotConfigView renders BotAvatarPicker in General with AI generate', /<BotAvatarPicker[\s\S]*?onGenerateAvatar=\{onGenerateAvatar \? \(\) => onGenerateAvatar\(botId\) : undefined\}/.test(configSrc))
+check('#100 BotConfigView saves avatar only when the draft differs', configSrc.includes('...(draftAvatar !== bot?.avatar ? { avatar: draftAvatar ?? null } : {})'))
+check('#100 BotConfigView header previews draftAvatar', /<BotAvatar bot=\{\{ id: bot\?\.id \?\? botId, name: name\.trim\(\) \|\| bot\?\.name \|\| botId, avatar: draftAvatar \}\}/.test(configSrc))
 
 // ── 3. Config header still shows draft avatar via BotAvatar component ────────
 check('#285 BotConfigView header passes draft name to BotAvatar', configSrc.includes('BotAvatar') && configSrc.includes('name: name.trim()'))
@@ -124,14 +126,20 @@ check('#285 i18n + all 7 built-in locale dictionaries carry bot.avatar.clickToGe
   assert.ok(i18nSrc.includes('bot.avatar.generateTemplate'), 'i18n.ts has generateTemplate')
 })
 
-check('#285 CreateBotModal/BotConfigView no preset picker', () => {
+check('#285 CreateBotModal/BotConfigView no retired preset picker, both wire BotAvatarPicker', () => {
   try {
     const createSrc = read('CreateBotModal.tsx')
     const configSrc = read('BotConfigView.tsx')
-    assert.ok(!createSrc.includes('BotAvatarPresetPicker'), 'CreateBotModal no picker')
-    assert.ok(!configSrc.includes('BotAvatarPresetPicker'), 'BotConfigView no picker')
+    const pickerSrc = read('BotAvatarPicker.tsx')
+    assert.ok(!createSrc.includes('BotAvatarPresetPicker'), 'CreateBotModal no preset picker')
+    assert.ok(!configSrc.includes('BotAvatarPresetPicker'), 'BotConfigView no preset picker')
     assert.ok(!createSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'CreateBotModal no DEFAULT_BOT_AVATAR_PRESET')
     assert.ok(!configSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'BotConfigView no DEFAULT_BOT_AVATAR_PRESET')
+    assert.ok(createSrc.includes('BotAvatarPicker'), 'CreateBotModal wires BotAvatarPicker')
+    assert.ok(configSrc.includes('BotAvatarPicker'), 'BotConfigView wires BotAvatarPicker')
+    assert.ok(pickerSrc.includes("'bot.avatar.generate'"), 'BotAvatarPicker carries the generate action')
+    assert.ok(!pickerSrc.includes("'bot.avatar.randomize'"), 'BotAvatarPicker must not carry randomize')
+    assert.ok(pickerSrc.includes("'bot.avatar.choose'"), 'BotAvatarPicker carries choose')
   } catch (e) {
     console.error('CreateBotModal/BotConfigView check failed:', e.message)
     throw e
@@ -272,6 +280,20 @@ check('BotAvatar renders local file path as logo fallback', () => {
   const result = renderBot({ id: 'b', name: 'B', avatar: '/tmp/dog.svg' })
   assert.ok(result.includes('ft-bot-avatar--logo'), 'has logo class')
   assert.ok(!result.includes('/tmp/dog.svg'), 'no raw path')
+})
+
+check('#100 onGenerateAvatar, clickToGenerate and logo fallback remain intact', () => {
+  const pickerSrc = read('BotAvatarPicker.tsx')
+  const configSrc2 = read('BotConfigView.tsx')
+  const sidebarSrc2 = read('../layout/LeftSidebar.tsx')
+  const botAvatarSrc = read('BotAvatar.tsx')
+  assert.ok(pickerSrc.includes('onGenerateAvatar'), 'picker supports onGenerateAvatar')
+  assert.ok(configSrc2.includes('bot.avatar.clickToGenerate'), 'config header keeps click-to-generate title')
+  assert.ok(configSrc2.includes('onGenerateAvatar?.(botId)'), 'config header still triggers generation')
+  assert.ok(sidebarSrc2.includes('bot.avatar.clickToGenerate'), 'sidebar keeps click-to-generate title')
+  assert.ok(sidebarSrc2.includes('onGenerateAvatar'), 'sidebar still triggers generation')
+  assert.ok(botAvatarSrc.includes('FATIAO_LOGO_SRC'), 'logo fallback constant intact')
+  assert.ok(botAvatarSrc.includes('ft-bot-avatar--logo'), 'logo fallback branch intact')
 })
 
 // ── Summary ───────────────────────────────────────────────────────────────────

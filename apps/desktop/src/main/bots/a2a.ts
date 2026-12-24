@@ -112,6 +112,17 @@ export function summarizeSoul(soul: string | undefined): string {
   return `${text.slice(0, A2A_SOUL_SUMMARY_MAX_CHARS - 1)}…`
 }
 
+/** One line, bounded, secret-shaped tokens redacted. Undefined for empty text. */
+export function summarizeRequest(text: string): string | undefined {
+  const flat = String(text ?? '')
+    .replace(SECRET_LIKE, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (flat.length === 0) return undefined
+  if (flat.length <= A2A_TRACE_SUMMARY_MAX_CHARS) return flat
+  return `${flat.slice(0, A2A_TRACE_SUMMARY_MAX_CHARS - 1)}…`
+}
+
 /**
  * Peers a bot may address. Shape-driven on purpose: exactly `{id,name,avatar,
  * soulSummary}` leaves this function, so `defaultModel`, the full `soul` and any
@@ -201,6 +212,8 @@ export interface A2aTrace {
   hopDepth: number
   status: A2aTraceStatus
   summary: string
+  /** Bounded, redacted prompt of the ask; absent on legacy traces. */
+  requestSummary?: string
   durationMs: number
   createdAt: number
 }
@@ -471,6 +484,7 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
     }
   }
   const message = typeof opts.message === 'string' ? opts.message : ''
+  const reqSummary = summarizeRequest(message)
   const maxHops = clamp(Math.trunc(opts.maxHops ?? MAX_A2A_HOPS), 1, A2A_MAX_HOPS_CAP)
   const timeoutMs = clamp(Math.trunc(opts.timeoutMs ?? A2A_DEFAULT_TIMEOUT_MS), A2A_MIN_TIMEOUT_MS, A2A_MAX_TIMEOUT_MS)
 
@@ -488,6 +502,7 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
       hopDepth: chain.length,
       status,
       summary: summarizeReply(reply, text),
+      ...(reqSummary ? { requestSummary: reqSummary } : {}),
       durationMs: Date.now() - startedAt,
       createdAt: Date.now(),
     }

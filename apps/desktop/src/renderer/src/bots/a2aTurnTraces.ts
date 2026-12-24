@@ -30,6 +30,7 @@ export interface A2aTurnTrace {
   status: A2aTurnTraceStatus | string
   durationMs?: number
   summary?: string
+  requestSummary?: string
   createdAt?: number
   parentSessionId?: string
 }
@@ -90,6 +91,41 @@ export function a2aTargetBotId(args: unknown): string | undefined {
     if (value.length > 0) return value.startsWith('@') ? value.slice(1) : value
   }
   return undefined
+}
+
+/** Non-empty request text from a tool invocation, preferring main's arg names. */
+export function a2aRequestText(args: unknown): string | undefined {
+  const rec = asRecord(args)
+  for (const key of ['message', 'prompt', 'task', 'question', 'input']) {
+    const raw = rec[key]
+    if (typeof raw !== 'string') continue
+    const value = raw.trim()
+    if (value.length > 0) return value
+  }
+  return undefined
+}
+
+/** Unique participant target ids in hop order; falls back to the first caller. */
+export function a2aParticipantBotIds(
+  traces: readonly A2aTurnTrace[],
+  max = 3,
+): string[] {
+  const limit = Math.max(0, Math.trunc(max))
+  if (limit === 0) return []
+  const ordered = sortA2aTurnTraces(traces)
+  const targets: string[] = []
+  for (const trace of ordered) {
+    const target = typeof trace.targetBotId === 'string' ? trace.targetBotId.trim() : ''
+    if (!target || targets.includes(target)) continue
+    targets.push(target)
+    if (targets.length >= limit) break
+  }
+  if (targets.length > 0) return targets
+  for (const trace of ordered) {
+    const caller = typeof trace.callerBotId === 'string' ? trace.callerBotId.trim() : ''
+    if (caller) return [caller]
+  }
+  return []
 }
 
 function codeStatus(text: string): A2aTurnTraceStatus | undefined {
@@ -341,6 +377,9 @@ export function matchA2aTurnTraces(
       status: raw.status,
       ...(typeof raw.durationMs === 'number' ? { durationMs: raw.durationMs } : {}),
       ...(typeof raw.summary === 'string' ? { summary: raw.summary } : {}),
+      ...(typeof raw.requestSummary === 'string' && raw.requestSummary.trim().length > 0
+        ? { requestSummary: raw.requestSummary.trim() }
+        : {}),
       ...(typeof raw.createdAt === 'number' ? { createdAt: raw.createdAt } : {}),
       ...(raw.parentSessionId ? { parentSessionId: raw.parentSessionId } : {}),
     }
@@ -369,6 +408,12 @@ export function matchA2aTurnTraces(
       )
       if (matchedPersisted) {
         usedPersisted.add(matchedPersisted.id)
+        // Historical persisted traces may lack requestSummary even though the
+        // tool row still carries the prompt; backfill it before dropping the echo.
+        if (!matchedPersisted.requestSummary) {
+          const backfill = boundSummary(a2aRequestText(tool.toolArgs) ?? '')
+          if (backfill) matchedPersisted.requestSummary = backfill
+        }
         // The persisted trace is already attached for this turn; the completed
         // tool row is its echo, so do not render the same hop a second time.
         continue
@@ -383,6 +428,7 @@ export function matchA2aTurnTraces(
         : status === 'running' && startedAt !== undefined && now >= startedAt
           ? now - startedAt
           : undefined
+    const liveRequestSummary = boundSummary(a2aRequestText(tool.toolArgs) ?? '')
     const live: A2aTurnTrace = {
       id: `live:${tool.id}`,
       callerBotId,
@@ -390,6 +436,7 @@ export function matchA2aTurnTraces(
       hopDepth: matchedPersisted?.hopDepth ?? 0,
       status,
       ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(liveRequestSummary ? { requestSummary: liveRequestSummary } : {}),
       ...(boundSummary(resultText(tool)) ? { summary: boundSummary(resultText(tool)) } : {}),
       createdAt: typeof tool.createdAt === 'number' ? tool.createdAt : now,
     }

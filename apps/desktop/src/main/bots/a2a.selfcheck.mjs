@@ -153,6 +153,70 @@ try {
     assert.equal(typeof row.durationMs, 'number')
     assert.equal(typeof row.createdAt, 'number')
     assert.equal(row.summary, 'beta says hello')
+    assert.equal(row.requestSummary, 'summarise the doc')
+    assert.equal(res.trace.requestSummary, 'summarise the doc')
+  })
+
+  await checkAsync('[2b] requestSummary persists on success and redacts secret-shaped tokens', async () => {
+    const rec = recorder('ok')
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-b',
+      message: '  Please ask sk-livesecret1234567890 and Bearer abcdefghijkl about\n reports  ',
+      parentSessionId: 'summary-success',
+      runTargetFn: rec.fn,
+    })
+    assert.equal(res.ok, true, res.ok ? '' : `${res.code}: ${res.message}`)
+    const expected = 'Please ask [redacted] and [redacted] about reports'
+    assert.equal(res.trace.requestSummary, expected)
+    assert.ok(!res.trace.requestSummary.includes('sk-livesecret'), 'secret token leaked')
+    assert.ok(!res.trace.requestSummary.includes('abcdefghijkl'), 'bearer token leaked')
+    const rows = a2a.readA2aTraces(root, { parentSessionId: 'summary-success' })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].requestSummary, expected)
+  })
+
+  await checkAsync('[2c] refused A2A calls still persist requestSummary', async () => {
+    const rec = recorder()
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-a',
+      message: '  nested   loop request  ',
+      parentSessionId: 'summary-refused',
+      runTargetFn: rec.fn,
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.trace.status, 'cycle')
+    assert.equal(res.trace.requestSummary, 'nested loop request')
+    const rows = a2a.readA2aTraces(root, { parentSessionId: 'summary-refused' })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].requestSummary, 'nested loop request')
+  })
+
+  await checkAsync('[2d] whitespace-only or empty messages omit requestSummary', async () => {
+    for (const [i, message] of ['   \n\t ', ''].entries()) {
+      const rec = recorder('ok')
+      const res = await a2a.invokeA2a({
+        dataRoot: root,
+        callerBotId: 'bot-a',
+        targetBotId: 'bot-b',
+        message,
+        parentSessionId: `summary-empty-${i}`,
+        runTargetFn: rec.fn,
+      })
+      assert.equal(res.ok, true, res.ok ? '' : `${res.code}: ${res.message}`)
+      assert.equal('requestSummary' in res.trace, false, 'empty message must omit requestSummary')
+      const rows = a2a.readA2aTraces(root, { parentSessionId: `summary-empty-${i}` })
+      assert.equal(rows.length, 1)
+      assert.equal('requestSummary' in rows[0], false)
+    }
+    assert.equal(a2a.summarizeRequest('  \n\t '), undefined)
+    assert.equal(a2a.summarizeRequest(''), undefined)
+    const long = a2a.summarizeRequest('x'.repeat(a2a.A2A_TRACE_SUMMARY_MAX_CHARS + 50))
+    assert.equal(long.length, a2a.A2A_TRACE_SUMMARY_MAX_CHARS)
+    assert.ok(long.endsWith('…'))
   })
 
   // ── 3. Mentions (single-chat `@bot`) ──────────────────────────────────────

@@ -37,6 +37,7 @@ const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
 const botTools = await load('botTools.ts')
 const { normalizeBotToolAvatar } = botTools
 const botStore = await load('store.ts')
+const builtinAvatars = await load('builtinAvatars.ts')
 const sessions = await load('../session/store.ts')
 const paths = await load('../session/paths.ts')
 const approval = await load('../agent/toolApproval.ts')
@@ -799,11 +800,30 @@ await check('normalizeBotToolAvatar: long plain text rejected', () => {
   }
 })
 
+await check('normalizeBotToolAvatar: builtin clay id passes through', () => {
+  assert.equal(normalizeBotToolAvatar('builtin:clay-001'), 'builtin:clay-001', 'builtin id returned unchanged')
+})
+
 await check('bot.create: avatar normalized in opCreate', async () => {
   botTools.__resetBotToolState()
   const svg = '<svg viewBox="0 0 64 64"><circle r="32"/></svg>'
   const value = ok(await call('bot.create', { name: 'SvgBot', avatar: svg }))
   assert.ok(value.bot.avatar.startsWith('data:image/svg+xml'), 'avatar converted to data URL')
+})
+
+await check('bot.create: builtin avatar accepted, omitted avatar auto-assigned', async () => {
+  botTools.__resetBotToolState()
+  const explicit = ok(await call('bot.create', { name: 'ClayBot', avatar: 'builtin:clay-001' }))
+  assert.equal(explicit.bot.avatar, 'builtin:clay-001', 'builtin avatar preserved via normalizeBotToolAvatar')
+  const auto = ok(await call('bot.create', { name: 'AutoClay' }))
+  assert.ok(builtinAvatars.isBuiltinAvatarId(auto.bot.avatar), `expected built-in avatar, got ${auto.bot.avatar}`)
+  assert.notEqual(auto.bot.avatar, explicit.bot.avatar, 'auto-assigned avatar avoids the used built-in avatar')
+})
+
+await check('bot.update: builtin avatar accepted via normalizeBotToolAvatar', async () => {
+  const bot = botStore.createBot(dataRoot, { name: 'ClayUpdater' })
+  const value = ok(await call('bot.update', { botId: bot.id, avatar: 'builtin:clay-001' }))
+  assert.equal(value.bot.avatar, 'builtin:clay-001', 'builtin avatar preserved on update')
 })
 
 await check('bot.update: avatar normalized in opUpdate', async () => {
