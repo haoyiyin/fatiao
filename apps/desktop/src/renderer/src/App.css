@@ -8949,6 +8949,69 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-text);
   font-size: 12px;
 }
+.ft-sharing-giftcard-canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-muted);
+}
+.ft-sharing-giftcard-preview-canvas {
+  width: 100%;
+  max-width: 100%;
+}
+.ft-sharing-giftcard-face-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-sharing-giftcard-face-picker-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-giftcard-face-swatches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ft-sharing-giftcard-face-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-pill);
+  cursor: pointer;
+}
+.ft-sharing-giftcard-face-swatch[aria-pressed='true'] {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
+}
+.ft-sharing-giftcard-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-sharing-giftcard-toggles {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ft-sharing-giftcard-notice {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-giftcard-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 
 /* ── Blocking approval card ─────────────────────────────────────────────── */
 .ft-approval-card {

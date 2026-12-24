@@ -15,6 +15,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
 import { buildFatiaoWebUrl, isSharingEligibleProvider } from './quotaRingModel'
+import {
+  GIFT_CARD_FACES,
+  buildGiftCardRedeemUrl,
+  buildGiftCardShareText,
+  ensureGiftCardLogoReady,
+  giftCardFaceGradient,
+  giftCardFileName,
+  renderGiftCardCanvas,
+} from './giftCardCanvas'
 
 declare global {
   interface FatiaoSharingProviderItem {
@@ -30,6 +39,13 @@ export interface FatiaoSharingModalProps {
   onClose: () => void
   onStatusUpdated: (status: FatiaoSharingStatusSnapshot) => void
   onBalanceChanged: () => void
+}
+
+export interface FatiaoSharingGiftCardPreview {
+  id?: string
+  code: string
+  amountText: string
+  note?: string
 }
 
 export type SharingDisplayStateView = 'on' | 'paused'
@@ -396,6 +412,111 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false
 }
 
+function createRenderCanvas(preferred?: HTMLCanvasElement | null): HTMLCanvasElement | null {
+  if (preferred && typeof preferred.getContext === 'function') return preferred
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    try {
+      const created = document.createElement('canvas')
+      if (created && typeof created.getContext === 'function') return created
+    } catch {
+      /* no DOM canvas available */
+    }
+  }
+  return null
+}
+
+function readCanvasPngDataUrl(canvas: HTMLCanvasElement): string {
+  try {
+    if (typeof canvas.toDataURL === 'function') return canvas.toDataURL('image/png')
+  } catch {
+    /* canvas tainted or unavailable */
+  }
+  return ''
+}
+
+function triggerAnchorDownload(dataUrl: string, fileName: string): boolean {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false
+  try {
+    const anchor = document.createElement('a')
+    if (!anchor) return false
+    anchor.href = dataUrl
+    anchor.download = fileName
+    anchor.rel = 'noopener'
+    if (typeof anchor.click === 'function') {
+      anchor.click()
+      return true
+    }
+  } catch {
+    /* download unavailable */
+  }
+  return false
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  if (typeof Blob !== 'function') return null
+  const comma = dataUrl.indexOf(',')
+  if (comma < 0) return null
+  const header = dataUrl.slice(0, comma)
+  const body = dataUrl.slice(comma + 1)
+  const mime = /^data:([^;]+)/.exec(header)?.[1] || 'image/png'
+  try {
+    if (typeof atob !== 'function') return null
+    const binary = atob(body)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return new Blob([bytes], { type: mime })
+  } catch {
+    return null
+  }
+}
+
+interface ShareCapableNavigator {
+  share?: (data: Record<string, unknown>) => Promise<void>
+  canShare?: (data: Record<string, unknown>) => boolean
+  clipboard?: {
+    write?: (items: unknown[]) => Promise<void>
+    writeText?: (text: string) => Promise<void>
+  }
+}
+
+async function shareOrCopyGiftCardImage(
+  dataUrl: string,
+  fileName: string,
+  shareText: string,
+): Promise<'image' | 'text' | null> {
+  const nav = (globalThis as { navigator?: ShareCapableNavigator }).navigator
+  const blob = dataUrlToBlob(dataUrl)
+  if (nav && typeof nav.share === 'function') {
+    try {
+      const shareData: Record<string, unknown> = { title: 'Fatiao AI', text: shareText }
+      if (blob && typeof File === 'function') {
+        const file = new File([blob], fileName, { type: 'image/png' })
+        const canShare = typeof nav.canShare === 'function' ? nav.canShare({ files: [file] }) : true
+        if (canShare) shareData.files = [file]
+      }
+      await nav.share(shareData)
+      return 'image'
+    } catch {
+      /* user dismissed share or share failed — fall through */
+    }
+  }
+  if (blob && nav?.clipboard && typeof nav.clipboard.write === 'function') {
+    const ClipboardItemCtor = (globalThis as {
+      ClipboardItem?: new (items: Record<string, Blob>) => unknown
+    }).ClipboardItem
+    if (typeof ClipboardItemCtor === 'function') {
+      try {
+        await nav.clipboard.write([new ClipboardItemCtor({ 'image/png': blob })])
+        return 'image'
+      } catch {
+        /* clipboard image write denied — fall through */
+      }
+    }
+  }
+  if (await copyTextToClipboard(shareText)) return 'text'
+  return null
+}
+
 /** Two-state derivation shared with the section's provider rows. */
 export function sharingMasterState(status: FatiaoSharingStatusSnapshot | null): SharingDisplayStateView {
   if (!status) return 'paused'
@@ -593,9 +714,16 @@ export function FatiaoSharingModal({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deletingGiftCardId, setDeletingGiftCardId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [selectedFaceId, setSelectedFaceId] = useState('crimson')
+  const [previewCard, setPreviewCard] = useState<FatiaoSharingGiftCardPreview | null>(null)
+  const [previewHideAmount, setPreviewHideAmount] = useState(false)
+  const [previewMaskCode, setPreviewMaskCode] = useState(false)
+  const [imageActionNotice, setImageActionNotice] = useState<string | null>(null)
   const openRef = useRef(open)
   const createdCardRef = useRef<HTMLDivElement | null>(null)
   const createdCopyBtnRef = useRef<HTMLButtonElement | null>(null)
+  const createdCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
   openRef.current = open
 
   useEffect(() => {
@@ -621,6 +749,11 @@ export function FatiaoSharingModal({
     setConfirmDeleteId(null)
     setDeletingGiftCardId(null)
     setCopiedId(null)
+    setSelectedFaceId('crimson')
+    setPreviewCard(null)
+    setPreviewHideAmount(false)
+    setPreviewMaskCode(false)
+    setImageActionNotice(null)
   }, [open])
 
   useEffect(() => {
@@ -641,6 +774,99 @@ export function FatiaoSharingModal({
     }
     createdCopyBtnRef.current?.focus?.({ preventScroll: true })
   }, [open, tab, createdCard?.id, createdCard?.code])
+
+  useEffect(() => {
+    if (!open || tab !== 'giftCards' || !createdCard?.code) return
+    const canvas = createdCanvasRef.current
+    if (!canvas || typeof canvas.getContext !== 'function') return
+    let cancelled = false
+    const amountText = historyAmountText(createdCard.amountUsd, createdCard.amountUnits)
+    void (async () => {
+      let logo = null
+      try {
+        logo = await ensureGiftCardLogoReady()
+      } catch {
+        logo = null
+      }
+      if (cancelled) return
+      try {
+        renderGiftCardCanvas(
+          canvas,
+          {
+            id: createdCard.id,
+            code: createdCard.code ?? '',
+            amountText,
+            note: createdCard.note ?? undefined,
+          },
+          { locale, faceId: selectedFaceId, logo },
+        )
+      } catch {
+        /* canvas unavailable in headless environments */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [
+    open,
+    tab,
+    createdCard?.id,
+    createdCard?.code,
+    createdCard?.amountUsd,
+    createdCard?.amountUnits,
+    createdCard?.note,
+    selectedFaceId,
+    locale,
+  ])
+
+  useEffect(() => {
+    if (!open || !previewCard?.code) return
+    const canvas = previewCanvasRef.current
+    if (!canvas || typeof canvas.getContext !== 'function') return
+    let cancelled = false
+    void (async () => {
+      let logo = null
+      try {
+        logo = await ensureGiftCardLogoReady()
+      } catch {
+        logo = null
+      }
+      if (cancelled) return
+      try {
+        renderGiftCardCanvas(
+          canvas,
+          {
+            id: previewCard.id,
+            code: previewCard.code,
+            amountText: previewCard.amountText,
+            note: previewCard.note,
+          },
+          {
+            locale,
+            faceId: selectedFaceId,
+            hideAmount: previewHideAmount,
+            maskCode: previewMaskCode,
+            logo,
+          },
+        )
+      } catch {
+        /* canvas unavailable in headless environments */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [
+    open,
+    previewCard?.id,
+    previewCard?.code,
+    previewCard?.amountText,
+    previewCard?.note,
+    selectedFaceId,
+    previewHideAmount,
+    previewMaskCode,
+    locale,
+  ])
 
   const earnings = status?.earnings ?? null
   const availableUnits =
@@ -736,6 +962,15 @@ export function FatiaoSharingModal({
     giftCardAmountUnits <= availableUnits &&
     !giftCardAmountError &&
     !giftCardLimitReached
+  const createdGiftCardPreview: FatiaoSharingGiftCardPreview | null =
+    createdCard && createdCard.code
+      ? {
+          id: createdCard.id,
+          code: createdCard.code,
+          amountText: historyAmountText(createdCard.amountUsd, createdCard.amountUnits),
+          note: createdCard.note ?? undefined,
+        }
+      : null
 
   const refreshStatus = useCallback(async (): Promise<FatiaoSharingStatusSnapshot | null> => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
@@ -939,6 +1174,7 @@ export function FatiaoSharingModal({
     setErrorText(null)
     setSuccessText(null)
     setCopiedId(null)
+    setImageActionNotice(null)
     try {
       const note = giftCardNote.trim()
       const raw = await window.api.modelAuthSharingCreateGiftCard({
@@ -991,6 +1227,7 @@ export function FatiaoSharingModal({
       if (openRef.current) {
         setCreatedCard((prev) => (prev && prev.id === card.id ? null : prev))
         if (createdCard?.id === card.id) setCreatedCard(null)
+        setPreviewCard((prev) => (prev && prev.id === card.id ? null : prev))
         setConfirmDeleteId(null)
         setSuccessText(t(locale, 'oauth.sharing.giftCardDeleteSuccess'))
       }
@@ -1005,6 +1242,175 @@ export function FatiaoSharingModal({
     if (!code) return
     if (await copyTextToClipboard(code)) {
       if (openRef.current) setCopiedId(id)
+    }
+  }
+
+  const notifyImageAction = (message: string): void => {
+    if (openRef.current) setImageActionNotice(message)
+  }
+
+  const openGiftCardPreview = (card: FatiaoSharingGiftCardPreview): void => {
+    setPreviewCard(card)
+    setPreviewHideAmount(false)
+    setPreviewMaskCode(false)
+    setImageActionNotice(null)
+  }
+
+  const renderCardForImageAction = async (
+    preferredCanvas: HTMLCanvasElement | null | undefined,
+    card: FatiaoSharingGiftCardPreview,
+    faceId: string,
+    options?: { hideAmount?: boolean; maskCode?: boolean },
+  ): Promise<HTMLCanvasElement | null> => {
+    const canvas = createRenderCanvas(preferredCanvas)
+    if (!canvas) return null
+    let logo = null
+    try {
+      logo = await ensureGiftCardLogoReady()
+    } catch {
+      logo = null
+    }
+    try {
+      renderGiftCardCanvas(
+        canvas,
+        {
+          id: card.id,
+          code: card.code,
+          amountText: card.amountText,
+          note: card.note,
+        },
+        {
+          locale,
+          faceId,
+          hideAmount: options?.hideAmount === true,
+          maskCode: options?.maskCode === true,
+          logo,
+        },
+      )
+      return canvas
+    } catch {
+      return null
+    }
+  }
+
+  const handleDownloadGiftCardPng = async (
+    preferredCanvas: HTMLCanvasElement | null | undefined,
+    card: FatiaoSharingGiftCardPreview,
+    faceId: string,
+    options?: { hideAmount?: boolean; maskCode?: boolean },
+  ): Promise<void> => {
+    const canvas = await renderCardForImageAction(preferredCanvas, card, faceId, options)
+    if (!canvas) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      return
+    }
+    const dataUrl = readCanvasPngDataUrl(canvas)
+    if (!dataUrl) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      return
+    }
+    const fileName = giftCardFileName(faceId)
+    if (typeof window.api?.modelAuthSharingSaveGiftCardImage === 'function') {
+      try {
+        const raw = await window.api?.modelAuthSharingSaveGiftCardImage?.({
+          pngBase64: dataUrl,
+          defaultFileName: fileName,
+        })
+        const outer = asRecord(raw)
+        if (outer?.ok === false) {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+          return
+        }
+        const value = asRecord(outer?.value) ?? outer
+        if (value?.saved === true) {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageSaved'))
+        } else if (value?.canceled === true || value?.saved === false) {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageSaveCanceled'))
+        } else {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+        }
+      } catch {
+        notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      }
+      return
+    }
+    if (triggerAnchorDownload(dataUrl, fileName)) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageSaved'))
+    } else {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+    }
+  }
+
+  const handleShareOrCopyGiftCardImage = async (
+    preferredCanvas: HTMLCanvasElement | null | undefined,
+    card: FatiaoSharingGiftCardPreview,
+    faceId: string,
+    options?: { hideAmount?: boolean; maskCode?: boolean },
+  ): Promise<void> => {
+    const canvas = await renderCardForImageAction(preferredCanvas, card, faceId, options)
+    if (!canvas) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      return
+    }
+    const dataUrl = readCanvasPngDataUrl(canvas)
+    if (!dataUrl) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      return
+    }
+    const shareText = buildGiftCardShareText({
+      amountText: card.amountText,
+      code: card.code,
+      locale,
+      hideAmount: options?.hideAmount === true,
+    })
+    if (typeof window.api?.modelAuthSharingCopyGiftCardImage === 'function') {
+      try {
+        const raw = await window.api?.modelAuthSharingCopyGiftCardImage?.({ pngBase64: dataUrl })
+        const outer = asRecord(raw)
+        if (outer?.ok === false) {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+          return
+        }
+        const value = asRecord(outer?.value) ?? outer
+        if (value?.copied === true) {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageCopied'))
+        } else {
+          notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+        }
+      } catch {
+        notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+      }
+      return
+    }
+    const fallback = await shareOrCopyGiftCardImage(dataUrl, giftCardFileName(faceId), shareText)
+    if (fallback === 'image') notifyImageAction(t(locale, 'oauth.sharing.giftCardImageCopied'))
+    else if (fallback === 'text') notifyImageAction(t(locale, 'oauth.sharing.giftCardShareTextCopied'))
+    else notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+  }
+
+  const handleCopyGiftCardShareText = async (
+    card: FatiaoSharingGiftCardPreview,
+    hideAmount = false,
+  ): Promise<void> => {
+    const shareText = buildGiftCardShareText({
+      amountText: card.amountText,
+      code: card.code,
+      locale,
+      hideAmount,
+    })
+    if (await copyTextToClipboard(shareText)) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardShareTextCopied'))
+    } else {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
+    }
+  }
+
+  const handleCopyGiftCardRedeemLink = async (card: FatiaoSharingGiftCardPreview): Promise<void> => {
+    const url = buildGiftCardRedeemUrl(card.code, locale)
+    if (await copyTextToClipboard(url)) {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardRedeemLinkCopied'))
+    } else {
+      notifyImageAction(t(locale, 'oauth.sharing.giftCardImageFailed'))
     }
   }
 
@@ -1076,6 +1482,7 @@ export function FatiaoSharingModal({
   )
 
   return (
+    <>
     <Modal
       open={open}
       onCancel={onClose}
@@ -1459,7 +1866,7 @@ export function FatiaoSharingModal({
           </div>
         ) : (
           <div className="ft-sharing-pane" data-ft-sharing-pane="giftCards">
-            {createdCard && createdCard.code && (
+            {createdCard && createdCard.code && createdGiftCardPreview && (
               <div
                 className="ft-sharing-giftcard-created"
                 data-ft-sharing-giftcard-created="1"
@@ -1493,6 +1900,67 @@ export function FatiaoSharingModal({
                       : t(locale, 'oauth.sharing.giftCardCopy')}
                   </button>
                 </div>
+                <canvas
+                  ref={createdCanvasRef}
+                  className="ft-sharing-giftcard-canvas"
+                  data-ft-sharing-giftcard-created-canvas="1"
+                  width={1200}
+                  height={756}
+                />
+                <div className="ft-sharing-giftcard-face-picker" data-ft-sharing-giftcard-created-faces="1">
+                  {GIFT_CARD_FACES.map((face) => (
+                    <button
+                      key={face.id}
+                      type="button"
+                      className="ft-sharing-giftcard-face-swatch"
+                      data-ft-sharing-giftcard-created-face={face.id}
+                      aria-pressed={selectedFaceId === face.id}
+                      aria-label={t(locale, face.labelKey)}
+                      title={t(locale, face.labelKey)}
+                      style={{ background: giftCardFaceGradient(face) }}
+                      onClick={() => setSelectedFaceId(face.id)}
+                    />
+                  ))}
+                </div>
+                <div className="ft-sharing-giftcard-actions">
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-download="created"
+                    onClick={() => { void handleDownloadGiftCardPng(createdCanvasRef.current, createdGiftCardPreview, selectedFaceId) }}
+                  >
+                    {t(locale, 'oauth.sharing.giftCardDownloadPng')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-share-image="created"
+                    onClick={() => { void handleShareOrCopyGiftCardImage(createdCanvasRef.current, createdGiftCardPreview, selectedFaceId) }}
+                  >
+                    {t(locale, 'oauth.sharing.giftCardShareImage')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-copy-link="created"
+                    onClick={() => { void handleCopyGiftCardRedeemLink(createdGiftCardPreview) }}
+                  >
+                    {t(locale, 'oauth.sharing.giftCardCopyRedeemLink')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-sharing-giftcard-preview="created"
+                    onClick={() => openGiftCardPreview(createdGiftCardPreview)}
+                  >
+                    {t(locale, 'oauth.sharing.giftCardLargePreview')}
+                  </button>
+                </div>
+                {imageActionNotice && !previewCard && (
+                  <div className="ft-sharing-giftcard-notice" data-ft-sharing-giftcard-created-notice="1" role="status">
+                    {imageActionNotice}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1549,6 +2017,26 @@ export function FatiaoSharingModal({
                 onChange={(e) => setGiftCardNote(e.target.value)}
               />
             </label>
+            <div className="ft-sharing-giftcard-face-picker" data-ft-sharing-giftcard-face-picker="1">
+              <span className="ft-sharing-giftcard-face-picker-label">
+                {t(locale, 'oauth.sharing.giftCardFacePickerLabel')}
+              </span>
+              <div className="ft-sharing-giftcard-face-swatches" role="group" aria-label={t(locale, 'oauth.sharing.giftCardFacePickerLabel')}>
+                {GIFT_CARD_FACES.map((face) => (
+                  <button
+                    key={face.id}
+                    type="button"
+                    className="ft-sharing-giftcard-face-swatch"
+                    data-ft-sharing-giftcard-face={face.id}
+                    aria-pressed={selectedFaceId === face.id}
+                    aria-label={t(locale, face.labelKey)}
+                    title={t(locale, face.labelKey)}
+                    style={{ background: giftCardFaceGradient(face) }}
+                    onClick={() => setSelectedFaceId(face.id)}
+                  />
+                ))}
+              </div>
+            </div>
             {giftCardLimitReached && (
               <div className="ft-sharing-field-error" data-ft-sharing-giftcard-limit="1">
                 {t(locale, 'oauth.sharing.giftCardLimitReached', { max: String(maxActiveGiftCards) })}
@@ -1605,6 +2093,21 @@ export function FatiaoSharingModal({
                             : t(locale, 'oauth.sharing.giftCardCopy')}
                         </button>
                       )}
+                      {showFullCode && (
+                        <button
+                          type="button"
+                          className="ft-oauth-btn ft-oauth-btn-ghost"
+                          data-ft-sharing-giftcard-image={card.id}
+                          onClick={() => openGiftCardPreview({
+                            id: card.id,
+                            code: card.code ?? '',
+                            amountText: historyAmountText(card.amountUsd, card.amountUnits),
+                            note: card.note ?? undefined,
+                          })}
+                        >
+                          {t(locale, 'oauth.sharing.giftCardCardImage')}
+                        </button>
+                      )}
                       {card.status === 'active' && !confirming && (
                         <button
                           type="button"
@@ -1652,5 +2155,111 @@ export function FatiaoSharingModal({
         )}
       </div>
     </Modal>
+    <Modal
+      open={Boolean(previewCard)}
+      onCancel={() => { setPreviewCard(null); setImageActionNotice(null) }}
+      centered
+      footer={null}
+      title={t(locale, 'oauth.sharing.giftCardPreviewTitle')}
+      className="ft-sharing-modal ft-sharing-giftcard-preview-modal"
+      destroyOnHidden
+    >
+      {previewCard && (
+        <div className="ft-sharing-modal-body ft-sharing-giftcard-preview" data-ft-sharing-giftcard-preview-modal="1">
+          <canvas
+            ref={previewCanvasRef}
+            className="ft-sharing-giftcard-canvas ft-sharing-giftcard-preview-canvas"
+            data-ft-sharing-giftcard-preview-canvas="1"
+            width={1200}
+            height={756}
+          />
+          <div className="ft-sharing-giftcard-face-picker" data-ft-sharing-giftcard-modal-faces="1">
+            {GIFT_CARD_FACES.map((face) => (
+              <button
+                key={face.id}
+                type="button"
+                className="ft-sharing-giftcard-face-swatch"
+                data-ft-sharing-giftcard-modal-face={face.id}
+                aria-pressed={selectedFaceId === face.id}
+                aria-label={t(locale, face.labelKey)}
+                title={t(locale, face.labelKey)}
+                style={{ background: giftCardFaceGradient(face) }}
+                onClick={() => setSelectedFaceId(face.id)}
+              />
+            ))}
+          </div>
+          <div className="ft-sharing-giftcard-toggles">
+            <label className="ft-sharing-confirm">
+              <input
+                type="checkbox"
+                data-ft-sharing-giftcard-hide-amount="1"
+                checked={previewHideAmount}
+                onChange={(e) => setPreviewHideAmount(e.target.checked)}
+              />
+              <span>{t(locale, 'oauth.sharing.giftCardHideAmount')}</span>
+            </label>
+            <label className="ft-sharing-confirm">
+              <input
+                type="checkbox"
+                data-ft-sharing-giftcard-mask-code="1"
+                checked={previewMaskCode}
+                onChange={(e) => setPreviewMaskCode(e.target.checked)}
+              />
+              <span>{t(locale, 'oauth.sharing.giftCardMaskCode')}</span>
+            </label>
+          </div>
+          <div className="ft-sharing-giftcard-actions">
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-primary"
+              data-ft-sharing-giftcard-modal-download="1"
+              onClick={() => {
+                void handleDownloadGiftCardPng(previewCanvasRef.current, previewCard, selectedFaceId, {
+                  hideAmount: previewHideAmount,
+                  maskCode: previewMaskCode,
+                })
+              }}
+            >
+              {t(locale, 'oauth.sharing.giftCardDownloadPng')}
+            </button>
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-ghost"
+              data-ft-sharing-giftcard-modal-share-image="1"
+              onClick={() => {
+                void handleShareOrCopyGiftCardImage(previewCanvasRef.current, previewCard, selectedFaceId, {
+                  hideAmount: previewHideAmount,
+                  maskCode: previewMaskCode,
+                })
+              }}
+            >
+              {t(locale, 'oauth.sharing.giftCardShareImage')}
+            </button>
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-ghost"
+              data-ft-sharing-giftcard-modal-copy-text="1"
+              onClick={() => { void handleCopyGiftCardShareText(previewCard, previewHideAmount) }}
+            >
+              {t(locale, 'oauth.sharing.giftCardCopyShareText')}
+            </button>
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-ghost"
+              data-ft-sharing-giftcard-modal-copy-link="1"
+              onClick={() => { void handleCopyGiftCardRedeemLink(previewCard) }}
+            >
+              {t(locale, 'oauth.sharing.giftCardCopyRedeemLink')}
+            </button>
+          </div>
+          {imageActionNotice && (
+            <div className="ft-sharing-giftcard-notice" data-ft-sharing-giftcard-modal-notice="1" role="status">
+              {imageActionNotice}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+    </>
   )
 }
