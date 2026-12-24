@@ -682,6 +682,7 @@ export function loadSettings(): AppSettings {
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : true,
       agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : defaultSettings.agentMemory,
       agentSelfImprove: typeof parsed.agentSelfImprove === 'boolean' ? parsed.agentSelfImprove : defaultSettings.agentSelfImprove,
+      completionChime: typeof parsed.completionChime === 'boolean' ? parsed.completionChime : (defaultSettings.completionChime ?? true),
       lastChatModel,
       lastPermissionMode,
     }

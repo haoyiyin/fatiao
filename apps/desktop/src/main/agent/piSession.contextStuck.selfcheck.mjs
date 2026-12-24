@@ -192,11 +192,11 @@ const OLD_JARGON = {
   ar: 'تجاوز السياق نافذة النموذج',
 }
 for (const code of ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant', 'ar']) {
-  const pack = JSON.parse(read(`../../../resources/plugins/locale-${code}/hostLocales.json`))
-  const v = pack[code]?.['chat.err.E_CONTEXT_OVERFLOW']
+  const pack = JSON.parse(read(`../../renderer/src/i18n/locales/${code}.json`))
+  const v = pack?.['chat.err.E_CONTEXT_OVERFLOW']
   check(
     typeof v === 'string' && v.length > 0 && !v.includes(OLD_JARGON[code]),
-    `locale-${code} carries the new neutral copy (old jargon gone)`,
+    `built-in ${code} carries the new neutral copy (old jargon gone)`,
   )
 }
 

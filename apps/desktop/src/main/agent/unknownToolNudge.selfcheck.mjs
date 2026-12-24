@@ -805,18 +805,11 @@ check(
   /'chat\.toolNameless': '未命名的工具调用'/.test(i18nSource) &&
     /'chat\.toolNameless': 'Unnamed tool call'/.test(i18nSource),
 )
-for (const packDir of readdirSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins')).filter(
-  (d) => d.startsWith('locale-'),
-)) {
-  const pack = JSON.parse(
-    readFileSync(
-      joinPath(process.cwd(), 'apps/desktop/resources/plugins', packDir, 'hostLocales.json'),
-      'utf8',
-    ),
-  )
-  const body = Object.values(pack)[0] ?? {}
+const builtinLocalesDir = joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/locales')
+for (const localeFile of readdirSync(builtinLocalesDir).filter((d) => d.endsWith('.json'))) {
+  const body = JSON.parse(readFileSync(joinPath(builtinLocalesDir, localeFile), 'utf8'))
   check(
-    `${packDir}: hostLocales.json carries a non-empty chat.toolNameless`,
+    `${localeFile}: built-in locale carries a non-empty chat.toolNameless`,
     typeof body['chat.toolNameless'] === 'string' && body['chat.toolNameless'].trim().length > 0,
   )
 }

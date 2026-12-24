@@ -18,9 +18,11 @@ function check(name, cond) {
   }
 }
 
-check('22 open seats', PLUGIN_SEATS.length === 22)
-// #118: the automation main-page seat retired (automation is a host capability; its
-// UI is Bot Config ▸ Schedule), so the seat count dropped 23 → 22.
+check('21 open seats', PLUGIN_SEATS.length === 21)
+// #119: the shell.main.evolution seat was removed (evolution is no longer a
+// bundled UI surface), leaving 21 open seats. #118 had already retired the
+// automation main-page seat (automation is a host capability; its UI is Bot
+// Config ▸ Schedule), taking the count 23 → 22.
 // Locked 2026-09-29: several packs ship a full page (agent-bot — which absorbed the
 // five channel packs — and tavern).
 // As a `single` seat the 2nd registration threw at load time and every later pack's page was

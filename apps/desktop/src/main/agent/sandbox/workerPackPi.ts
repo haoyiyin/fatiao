@@ -48,7 +48,7 @@ export const HOST_CALL_ASK_TIMEOUT_MS = 600_000
 
 /**
  * Long-horizon LLM passes a worker pack can trigger through hostCall
- * (`completeOnce` for the memory learn loop, `refineOnce` for auto-refine).
+ * (`completeOnce` for the memory learn loop).
  * These are not "stuck host" cases — the host is actively running a model — so
  * they share the 600 s ask budget instead of the generic 60 s ceiling (a slow
  * model otherwise made pack-side learning silently degrade).
@@ -64,7 +64,6 @@ export const HOST_CALL_LLM_TIMEOUT_MS = 600_000
  */
 export const HOST_CALL_SERVICE_TIMEOUT_MS: Record<string, number> = {
   completeOnce: HOST_CALL_LLM_TIMEOUT_MS,
-  refineOnce: HOST_CALL_LLM_TIMEOUT_MS,
 }
 
 /** Explicit per-call override > per-service budget > generic default. */

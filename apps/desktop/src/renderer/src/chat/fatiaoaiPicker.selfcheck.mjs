@@ -65,10 +65,10 @@ const {
 
 const { registerLocaleStrings } = await import(pathToFileURL(join(here, '..', 'i18n', 'i18n.ts')).href)
 try {
-  const jaPath = join(here, '..', '..', '..', '..', 'resources', 'plugins', 'locale-ja', 'hostLocales.json')
+  const jaPath = join(here, '..', 'i18n', 'locales', 'ja.json')
   const jaData = JSON.parse(readFileSync(jaPath, 'utf8'))
-  registerLocaleStrings('ja', jaData.ja ?? {})
-} catch { /* ja overlay optional; en/zh checks still run */ }
+  registerLocaleStrings('ja', jaData)
+} catch { /* ja built-in is optional; en/zh checks still run */ }
 
 const read = (name) => readFileSync(join(here, name), 'utf8')
 const hookSrc = readFileSync(join(here, '..', 'hooks', 'useChatModelOptions.ts'), 'utf8')

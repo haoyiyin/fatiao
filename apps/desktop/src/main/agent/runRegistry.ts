@@ -57,6 +57,8 @@ export interface QueuedGoal {
   callerSlug?: string
   /** #183 — hide this run's triggering user turn; carried through the FIFO queue. */
   hiddenUserTurn?: boolean
+  /** Generic opt-in for silent-reply handling; carried through the FIFO queue. */
+  allowSilentReply?: boolean
   /** #249 — owner bot, carried through the FIFO queue so a bot cascade can drop it. */
   botId?: string
   /** Composer-started run; drives the approval terminal (ask-pending vs ask-unanswered). */

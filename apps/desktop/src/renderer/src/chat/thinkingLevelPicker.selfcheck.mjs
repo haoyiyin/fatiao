@@ -45,7 +45,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url))
 const appDir = join(here, '..', '..', '..', '..')
-const resourcesDir = join(appDir, 'resources', 'plugins')
+const localesDir = join(appDir, 'src', 'renderer', 'src', 'i18n', 'locales')
 const read = (name) => readFileSync(join(here, name), 'utf8')
 
 const pickerSrc = read('ThinkingLevelPicker.tsx')
@@ -366,7 +366,7 @@ const GUARDS = [
 ]
 for (const [label, source, guard] of GUARDS) expectGreen(label, source, guard)
 
-/* ── 3. i18n (zh/en + seven packs) ─────────────────────────────────────────── */
+/* ── 3. i18n (zh/en + seven built-in locales) ─────────────────────────────────────────── */
 
 check('zh renders all seven labels verbatim',
   JSON.stringify(LEVELS.map((l) => t('zh', thinkingLevelLabelKey(l)))) ===
@@ -378,15 +378,15 @@ check('the control label is localized in zh/en',
   t('zh', THINKING_LEVEL_CONTROL_LABEL_KEY) === '思考强度' &&
     t('en', THINKING_LEVEL_CONTROL_LABEL_KEY) === 'Thinking')
 for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-  const raw = readFileSync(join(resourcesDir, `locale-${code}`, 'hostLocales.json'), 'utf8')
+  const raw = readFileSync(join(localesDir, `${code}.json`), 'utf8')
   const data = JSON.parse(raw)
-  const dict = data[code]
-  check(`locale-${code}: carries composer.thinking.label and all seven level keys`,
+  const dict = data
+  check(`built-in ${code}: carries composer.thinking.label and all seven level keys`,
     typeof dict?.[THINKING_LEVEL_CONTROL_LABEL_KEY] === 'string' &&
       dict[THINKING_LEVEL_CONTROL_LABEL_KEY].length > 0 &&
       LEVELS.every((level) => typeof dict?.[`composer.thinking.level.${level}`] === 'string' &&
         dict[`composer.thinking.level.${level}`].length > 0))
-  check(`locale-${code}: drops superseded 4-level keys`,
+  check(`built-in ${code}: drops superseded 4-level keys`,
     ['low', 'medium', 'high', 'ultra'].every((lvl) => !(`composer.thinking.${lvl}` in dict)))
 }
 

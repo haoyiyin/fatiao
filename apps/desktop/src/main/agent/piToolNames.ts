@@ -17,23 +17,11 @@ import { MCP_TOOL_NAME_PREFIX } from './toolApproval'
  *
  * Implementation lives in:
  *   memory / memory_search / session_search → src/main/memory/extension.ts
- *   harness_list / harness_get / harness_upsert / harness_remove / harness_refine /
- *   harness_rollback / skill_author → resources/plugins/evolution/extension.js
+ *   skill.author (API `skill_author`) → src/main/tools/skillAuthor.ts
  */
 
 /** Parent-only memory surface (host-owned store and learn hooks). */
 export const MEMORY_TOOL_NAMES = ['memory', 'memory_search', 'session_search'] as const
-
-/** Self-improvement surface (parent-only). */
-export const HARNESS_TOOL_NAMES = [
-  'harness_list',
-  'harness_get',
-  'harness_upsert',
-  'harness_remove',
-  'harness_refine',
-  'harness_rollback',
-  'skill_author',
-] as const
 
 /**
  * External MCP tool names: `mcp__<server>__<tool>`, built at runtime by pi-mcp's

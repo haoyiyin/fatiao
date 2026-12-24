@@ -102,10 +102,7 @@ import {
 
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
-import {
-  HARNESS_TOOL_NAMES,
-  MEMORY_TOOL_NAMES,
-} from '../piToolNames'
+import { MEMORY_TOOL_NAMES } from '../piToolNames'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
 import { mirrorDiagLine, shouldMirrorDiagToStderr } from './workerDiag'
@@ -902,12 +899,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           text?: string
           message?: string
         },
-      refineOnce: async (args) => memoryHostCall('refineOnce', args),
       log: (...args) => log('[memory]', ...args),
     }),
   )
-  const selfImproveWanted = start.agentSelfImprove === true
-  if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
   // Generic hook key: no capability gate — no shipped agentHooks yields [] (no-op).
   factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
   // todo / ask / subagent no longer go through PORT B here: their tools are
@@ -1009,8 +1003,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // plus chunked requests, and returns `undefined` on every incomplete/failed
   // path so pi's own behaviour stays the fallback.
   //
-  // The worker CANNOT import the host's `refineOnceLlm` (it is a separate
-  // bundle with no host settings/credential store), so the `ask` is built on
+  // The worker CANNOT import the host's one-shot completion helper (it is a
+  // separate bundle with no host settings/credential store), so the `ask` is built on
   // the runtime THIS seat already resolves the run's model from —
   // `modelRuntime.completeSimple` + the shared `resolveModel`. That is the same
   // one-shot call shape `makeRefineCompleteSimple` uses, with the model passed
@@ -1211,7 +1205,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     TODO_TOOL_NAME,
     ...SUBAGENT_TOOL_NAMES,
     ...MEMORY_TOOL_NAMES,
-    ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
   activeSession = session
 

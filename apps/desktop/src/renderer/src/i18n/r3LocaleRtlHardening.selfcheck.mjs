@@ -8,14 +8,14 @@
  *   2. `.ft-dir-arrow` mirrors in RTL and the non-nested output-tab buttons reset
  *      native chrome while keeping their size/hover/focus ring;
  *   3. localStorage save failures use the active locale's `storage.*` keys
- *      (zh/en base dicts + all 7 shipped locale packs), with real runtime proof;
+ *      (zh/en base dicts + all 7 built-in locale dictionaries), with real runtime proof;
  *   4. `chat.project` / `chat.projectLocked` are translated (not English
  *      verbatim) in every shipped locale pack and key parity stays intact;
  *   5. (R4 Lane 4) `output/ArtifactView.tsx` and `output/editors/HtmlPageEditor.tsx`
  *      carry no hardcoded `locale === 'zh'` UI ternary nor bare CJK string literal —
- *      every visible string resolves through `t(locale, …)`, so the 7 shipped locale
+ *      every visible string resolves through `t(locale, …)`, so the 7 built-in locale
  *      packs (not just zh/en) render them — and the `artifact.*` keys they use are
- *      translated in all 7 packs with `{rows}` / `{cols}` intact.
+ *      translated in all 7 built-in locales with `{rows}` / `{cols}` intact.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -29,7 +29,7 @@ const i18nPath = new URL('./i18n.ts', import.meta.url)
 const storagePath = new URL('../state/storage.ts', import.meta.url)
 const artifactViewPath = new URL('../output/ArtifactView.tsx', import.meta.url)
 const htmlPageEditorPath = new URL('../output/editors/HtmlPageEditor.tsx', import.meta.url)
-const PLUGINS_DIR = new URL('../../../../resources/plugins/', import.meta.url)
+const LOCALES_DIR = new URL('./locales/', import.meta.url)
 const PACK_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 
 const css = readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
@@ -160,10 +160,11 @@ const {
 
 const packs = {}
 for (const code of PACK_CODES) {
-  const raw = readFileSync(new URL(`locale-${code}/hostLocales.json`, PLUGINS_DIR), 'utf8')
+  const raw = readFileSync(new URL(`${code}.json`, LOCALES_DIR), 'utf8')
   const parsed = JSON.parse(raw)
-  assert.deepEqual(Object.keys(parsed), [code], `locale-${code} must keep exactly one top-level key`)
-  packs[code] = parsed[code]
+  assert.ok(parsed && typeof parsed === 'object' && !Array.isArray(parsed), `built-in ${code} must be a flat locale dictionary`)
+  assert.equal(code in parsed, false, `built-in ${code} must not be nested under its locale code`)
+  packs[code] = parsed
 }
 const requiredKeys = [...MESSAGE_KEYS]
 
@@ -179,7 +180,7 @@ check('storage.* keys are in MESSAGE_KEYS + zh/en base dicts', () => {
     assert.ok(en && en !== key, `${key} en copy missing`)
   }
 })
-check('all 7 locale packs translate the storage.* keys (not English fallback)', () => {
+check('all 7 built-in locale dictionaries translate the storage.* keys (not English fallback)', () => {
   for (const code of PACK_CODES) {
     for (const key of STORAGE_KEYS) {
       const value = packs[code][key]
@@ -245,7 +246,7 @@ await checkAsync('quota save failure renders the active locale notice at runtime
 })
 // ── 4. chat.project / chat.projectLocked translated + full key parity ───────────
 const PROJECT_KEYS = ['chat.project', 'chat.projectLocked']
-check('chat.project / chat.projectLocked are translated in all 7 packs (not verbatim English)', () => {
+check('chat.project / chat.projectLocked are translated in all 7 built-in locales (not verbatim English)', () => {
   const enProject = t('en', 'chat.project')
   const enLocked = t('en', 'chat.projectLocked')
   for (const code of PACK_CODES) {
@@ -260,7 +261,7 @@ check('chat.project / chat.projectLocked are translated in all 7 packs (not verb
     assert.notEqual(l, 'Project folder cannot be changed now', `${code} chat.projectLocked verbatim English`)
   }
 })
-check('all 7 packs keep 100% key parity with MESSAGE_KEYS and non-empty values', () => {
+check('all 7 built-in locales keep 100% key parity with MESSAGE_KEYS and non-empty values', () => {
   for (const code of PACK_CODES) {
     const dict = packs[code]
     const packKeys = Object.keys(dict)
@@ -307,7 +308,7 @@ for (const [name, src] of LOCALISED_FILES) {
   })
 }
 // Every `t(locale, '<key>')` literal in the two files must be a real MessageKey
-// present in all 7 packs — a typo'd key renders as the raw key on screen.
+// present in all 7 built-in locales — a typo'd key renders as the raw key on screen.
 const usedKeys = new Set()
 for (const [, src] of LOCALISED_FILES) {
   for (const m of stripComments(src).matchAll(/\bt\(locale,\s*'([^']+)'/g)) usedKeys.add(m[1])
@@ -349,7 +350,7 @@ check('all 14 artifact.* keys are in MESSAGE_KEYS + zh/en base dicts', () => {
     assert.notEqual(zh, en, `${key} zh copy is identical to en`)
   }
 })
-check('all 7 locale packs translate the 14 artifact.* keys (not English fallback) with placeholders intact', () => {
+check('all 7 built-in locale dictionaries translate the 14 artifact.* keys (not English fallback) with placeholders intact', () => {
   for (const code of PACK_CODES) {
     for (const key of ARTIFACT_KEYS) {
       const value = packs[code][key]
@@ -363,7 +364,7 @@ check('all 7 locale packs translate the 14 artifact.* keys (not English fallback
     assert.ok(packs[code]['artifact.sheet.previewLimited'].includes('{cols}'), `${code} lost {cols}`)
   }
 })
-// runtime proof: the sheet-preview banner renders the pack's own copy with the
+// runtime proof: the sheet-preview banner renders the built-in dictionary's own copy with the
 // real preview limits substituted, in a locale that is neither zh nor en.
 check('runtime: artifact.sheet.previewLimited renders in ja with {rows}/{cols} filled', () => {
   resetLocaleOverlays()

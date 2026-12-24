@@ -467,11 +467,11 @@ check('10 every new key exists in the union, zh and en', () => {
   }
 })
 
-check('10 all 7 host locale packs carry every new key', () => {
+check('10 all 7 built-in locale dictionaries carry every new key', () => {
   // synchronous read on purpose: the packs are plain JSON, no i18n machinery needed
   for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-    const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
-    const dict = JSON.parse(raw)[code]
+    const raw = readFileSync(join(rendererRoot, 'i18n', 'locales', `${code}.json`), 'utf8')
+    const dict = JSON.parse(raw)
     for (const key of NEW_KEYS) {
       assert.ok(typeof dict[key] === 'string' && dict[key].length > 0, `${code} missing ${key}`)
     }
@@ -508,8 +508,8 @@ check('10 no group key survives in the union, the dictionaries or the packs', ()
     ...[...i18nSrc.matchAll(/'((?:groups\.|(?:rail|nav)\.groups)[^']*)'/g)].map((m) => `union:${m[1]}`),
   ]
   for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-    const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
-    for (const key of Object.keys(JSON.parse(raw)[code])) {
+    const raw = readFileSync(join(rendererRoot, 'i18n', 'locales', `${code}.json`), 'utf8')
+    for (const key of Object.keys(JSON.parse(raw))) {
       if (GROUP_KEY_RE.test(key)) leaked.push(`${code}:${key}`)
     }
   }
@@ -525,8 +525,8 @@ check('10 the single-chat mention keys are still translated everywhere', () => {
     assert.ok(typeof enDict[key] === 'string' && enDict[key] !== '', `en missing ${key}`)
     assert.ok(i18nSrc.includes(`'${key}'`), `union missing ${key}`)
     for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-      const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
-      const dict = code === 'es' && MUT === 'i18n-pack' ? dropKeys(JSON.parse(raw)[code], keys) : JSON.parse(raw)[code]
+      const raw = readFileSync(join(rendererRoot, 'i18n', 'locales', `${code}.json`), 'utf8')
+      const dict = code === 'es' && MUT === 'i18n-pack' ? dropKeys(JSON.parse(raw), keys) : JSON.parse(raw)
       assert.ok(typeof dict[key] === 'string' && dict[key] !== '', `${code} missing ${key}`)
     }
   }

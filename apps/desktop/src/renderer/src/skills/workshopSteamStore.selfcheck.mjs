@@ -43,7 +43,7 @@ const MAIN_WORKSHOP = join(DESKTOP, 'src', 'main', 'workshop')
 const IPC_TS = join(MAIN_WORKSHOP, 'workshopIpc.ts')
 const LIST_TSX = join(HERE, 'WorkshopList.tsx')
 const I18N_TS = join(DESKTOP, 'src', 'renderer', 'src', 'i18n', 'i18n.ts')
-const PACKS_DIR = join(DESKTOP, 'resources', 'plugins')
+const LOCALES_DIR = join(DESKTOP, 'src', 'renderer', 'src', 'i18n', 'locales')
 
 const STORE_URL = 'https://store.steampowered.com/app/1416190'
 const LOCALE_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
@@ -280,30 +280,29 @@ for (const [key, copy] of Object.entries(KEYS)) {
 }
 
 for (const code of LOCALE_CODES) {
-  const path = join(PACKS_DIR, `locale-${code}`, 'hostLocales.json')
-  check(`locale-${code}/hostLocales.json exists`, existsSync(path))
+  const path = join(LOCALES_DIR, `${code}.json`)
+  check(`built-in ${code}.json exists`, existsSync(path))
   if (!existsSync(path)) continue
   const raw = readFileSync(path, 'utf8')
   const data = JSON.parse(raw)
-  const topKeys = Object.keys(data)
-  check(`locale-${code} keeps one nested locale object`, topKeys.length === 1 && topKeys[0] === code)
-  const dict = data[topKeys[0]] ?? {} // nested dict only — root level is not a locale
+  check(`built-in ${code} is a flat locale dictionary`, data !== null && typeof data === 'object' && !(code in data), JSON.stringify(Object.keys(data)))
+  const dict = data
   for (const key of Object.keys(KEYS)) {
     check(
-      `locale-${code} nested '${key}' is a non-empty string`,
+      `built-in ${code} '${key}' is a non-empty string`,
       typeof dict[key] === 'string' && dict[key].trim().length > 0,
     )
-    check(`locale-${code} did not put '${key}' at root level`, !(key in data))
+    check(`built-in ${code} stores '${key}' as a direct string value`, typeof dict[key] === 'string')
   }
   check(
-    `locale-${code} copy keeps the Fatiao brand capitalised`,
+    `built-in ${code} copy keeps the Fatiao brand capitalised`,
     typeof dict['workshop.openSteamStore'] === 'string' && !/fatiao/.test(dict['workshop.openSteamStore'] + dict['workshop.steamStoreOpenFailed']),
   )
-  check(`locale-${code} hostLocales.json is 2-space formatted`, raw === `${JSON.stringify(data, null, 2)}\n`)
+  check(`built-in ${code}.json is 2-space formatted`, raw === `${JSON.stringify(data, null, 2)}\n`)
 }
 
 console.log(`\nworkshopSteamStore.selfcheck: ${passed} assertions, ${failed} failed`)
 if (failed > 0) {
   assert.fail(`${failed} assertion(s) failed`)
 }
-console.log('PASS: Steam Store allowlist, offline-only button and 7 locale packs')
+console.log('PASS: Steam Store allowlist, offline-only button and 7 built-in locale dictionaries')

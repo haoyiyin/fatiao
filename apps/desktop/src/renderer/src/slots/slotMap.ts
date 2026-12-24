@@ -40,7 +40,6 @@ declare module './vendor/index.ts' {
 
     'shell.nav.item': { kind: 'list'; scope: 'root' }
     'shell.main.knowledge': { kind: 'single'; scope: 'root' }
-    'shell.main.evolution': { kind: 'single'; scope: 'root' }
     /** Generic plugin page: ONE FULL PAGE PER PLUGIN. `list` (not `single`) because
      *  several packs ship their own page (channel packs, tavern) and a single seat
      *  throws on the 2nd registration — which silently killed every later pack's

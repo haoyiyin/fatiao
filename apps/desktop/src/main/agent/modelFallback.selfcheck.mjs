@@ -305,7 +305,7 @@ check(
 check('main emits the key, not a sentence (no UI language in the seats)', !hostSrc.includes('已自动改用另一个模型') && !workerSrc.includes('已自动改用另一个模型'))
 
 // ════════════════════════════════════════════════════════════════════════════
-// ⑤ COPY — one neutral line, zh/en + the 7 shipped packs, no jargon anywhere
+// ⑤ COPY — one neutral line, zh/en + the 7 built-in locale dictionaries, no jargon anywhere
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ⑤ notice copy ──')
 
@@ -320,12 +320,11 @@ const JARGON = /窗口|压缩|上下文长度|context window|compact|token|token
 check('no jargon in the zh/en copy', !JARGON.test(zhCopy.join(' ')))
 const PACKS = ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant', 'ar']
 for (const code of PACKS) {
-  const pack = JSON.parse(read(`../../../resources/plugins/locale-${code}/hostLocales.json`))
-  const value = pack[code]?.['chat.notice.modelSwitched']
-  const locales = Object.keys(pack)
+  const pack = JSON.parse(read(`../../renderer/src/i18n/locales/${code}.json`))
+  const value = pack?.['chat.notice.modelSwitched']
   check(
-    `locale-${code} carries the notice (single-locale file, non-empty, no jargon)`,
-    typeof value === 'string' && value.length > 0 && !JARGON.test(value) && locales.length === 1 && locales[0] === code,
+    `built-in ${code} carries the notice (flat locale file, non-empty, no jargon)`,
+    typeof value === 'string' && value.length > 0 && !JARGON.test(value),
   )
 }
 

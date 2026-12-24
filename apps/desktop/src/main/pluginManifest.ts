@@ -27,7 +27,7 @@ export const LOCALE_CODE = /^[a-z]{2,3}(-[A-Za-z0-9]+)*$/
 
 // Declarative purge whitelist: the on-uninstall data-cleanup keys a pack may
 // declare via `purge` in plugin.json. removePlugin dispatches the matching
-// cleanup hooks by key (memory / knowledge / jobs / evolution / subagents).
+// cleanup hooks by key (legacy `evolution`/`subagents` stay parseable for old manifests).
 export const PURGE_KEYS = ['memory', 'knowledge', 'jobs', 'evolution', 'subagents'] as const
 export type PurgeKey = (typeof PURGE_KEYS)[number]
 
@@ -69,6 +69,7 @@ export const PluginCapabilitiesSchema = z
     defaultModel: z
       .object({ providerId: z.string().min(1).max(120), modelId: z.string().min(1).max(200) })
       .optional(),
+    /** Retained for old manifests; host no longer gates evolution/selfImprove on it. */
     selfImprove: z.boolean().optional(),
     windowsOps: z.boolean().optional(),
     web: z.boolean().optional(),

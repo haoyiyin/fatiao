@@ -43,7 +43,7 @@
  * #271 renamed that rail stop 连接器 / Connectors and split its page into
  * 管理 ▸ 市场 × 技能 ▸ 插件. The label is pinned here as well as in
  * `layout/navOrder.selfcheck.mjs`, because it is the only name a user has for
- * this page and it has to be right in zh, en AND all 7 shipped packs.
+ * this page and it has to be right in zh, en AND all 7 built-in locale dictionaries.
  * Plain re-run afterwards is green again.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -65,7 +65,7 @@ const BOT_VIEW = join(renderer, 'bots/BotConfigView.tsx')
 const MARKET_PAGE = join(renderer, 'marketplace/MarketplacePage.tsx')
 const I18N = join(renderer, 'i18n/i18n.ts')
 const LOCALE_PACKS = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((code) =>
-  join(here, '../../resources/plugins', 'locale-' + code, 'hostLocales.json'),
+  join(here, '../renderer/src/i18n/locales', code + '.json'),
 )
 
 /** The two gates a bot page uses to keep the Marketplace delete out of reach. */
@@ -182,9 +182,8 @@ function marketplacePageChecks() {
   )
   let packsBad = 0
   for (const pack of LOCALE_PACKS) {
-    const table = JSON.parse(read(pack))
-    const code = Object.keys(table)[0]
-    const row = table[code]
+    const row = JSON.parse(read(pack))
+    const code = pack.split('/').pop().replace(/\.json$/, '')
     const ok =
       typeof row['nav.marketplace'] === 'string' &&
       row['nav.marketplace'].length > 0 &&
@@ -193,9 +192,9 @@ function marketplacePageChecks() {
       typeof row['marketplace.section.market'] === 'string' &&
       row['marketplace.section.market'].length > 0
     if (!ok) packsBad++
-    check('B) pack ' + code + ' carries the renamed + new keys', ok)
+    check('B) built-in ' + code + ' carries the renamed + new keys', ok)
   }
-  check('B) all 7 locale packs are translated (no pack left on the old copy)', packsBad === 0)
+  check('B) all 7 built-in locale dictionaries are translated (no pack left on the old copy)', packsBad === 0)
 }
 
 /** C. BotConfigView tabs + the bot-scoped "toggle, never delete" split. */

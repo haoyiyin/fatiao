@@ -416,12 +416,12 @@ try {
       t('en', 'oauth.sharing.statusCoolingDown') === 'Quota cooling down' &&
       t('en', 'oauth.sharing.statusDowngraded') === 'Downgraded')
   for (const loc of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
-    const packPath = join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json')
-    const pack = JSON.parse(readFileSync(packPath, 'utf8'))[loc]
+    const packPath = join(HERE, '..', 'i18n', 'locales', `${loc}.json`)
+    const pack = JSON.parse(readFileSync(packPath, 'utf8'))
     const missing = sharingKeys.filter((k) => !pack[k])
-    check(`all sharing keys present in locale-${loc} pack`, missing.length === 0, missing.slice(0, 3).join(','))
+    check(`all sharing keys present in built-in ${loc} dictionary`, missing.length === 0, missing.slice(0, 3).join(','))
   }
-  const zhHant = JSON.parse(readFileSync(join(HERE, '..', '..', '..', '..', 'resources', 'plugins', 'locale-zh-hant', 'hostLocales.json'), 'utf8'))['zh-hant']
+  const zhHant = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'locales', 'zh-hant.json'), 'utf8'))
   check('zh-hant status labels are 開啟/暫停/額度冷卻中/降智中',
     zhHant['oauth.sharing.statusOn'] === '開啟' &&
       zhHant['oauth.sharing.statusPaused'] === '暫停' &&
@@ -437,9 +437,9 @@ try {
     'zh-hant': ['額度冷卻中', '降智中'],
   }
   for (const [loc, [cooling, downgraded]] of Object.entries(statusLabelExpectations)) {
-    const packPath = join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json')
-    const pack = JSON.parse(readFileSync(packPath, 'utf8'))[loc]
-    check(`locale-${loc} status standby labels are exact`,
+    const packPath = join(HERE, '..', 'i18n', 'locales', `${loc}.json`)
+    const pack = JSON.parse(readFileSync(packPath, 'utf8'))
+    check(`built-in ${loc} status standby labels are exact`,
       pack['oauth.sharing.statusCoolingDown'] === cooling && pack['oauth.sharing.statusDowngraded'] === downgraded,
       JSON.stringify([pack['oauth.sharing.statusCoolingDown'], pack['oauth.sharing.statusDowngraded']]))
   }
@@ -1405,16 +1405,16 @@ try {
   const tokensOf = (value) => JSON.stringify([...String(value).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
   const packPaths = Object.fromEntries(['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((loc) => [
     loc,
-    join(HERE, '..', '..', '..', '..', 'resources', 'plugins', `locale-${loc}`, 'hostLocales.json'),
+    join(HERE, '..', 'i18n', 'locales', `${loc}.json`),
   ]))
   for (const key of giftSharingKeys) {
     const zhVal = t('zh', key)
     const enVal = t('en', key)
     check(`${key} exists in zh/en with distinct copy`, MESSAGE_KEYS.has(key) && !!zhVal && zhVal !== key && !!enVal && enVal !== key, JSON.stringify({ zhVal, enVal }))
     for (const loc of Object.keys(packPaths)) {
-      const pack = JSON.parse(readFileSync(packPaths[loc], 'utf8'))[loc]
+      const pack = JSON.parse(readFileSync(packPaths[loc], 'utf8'))
       const value = pack[key]
-      check(`locale-${loc} translates ${key} (non-English, placeholders match zh)`,
+      check(`built-in ${loc} translates ${key} (non-English, placeholders match zh)`,
         typeof value === 'string' && value.length > 0 && value !== enVal && tokensOf(value) === tokensOf(zhVal),
         JSON.stringify({ value, enVal, zhVal }))
     }

@@ -453,10 +453,6 @@ function depsFor(runtime: MemoryRuntime, ctx: { signal?: AbortSignal } | undefin
     sessionRoot: runtime.sessionRoot,
     completeSimple: makeCompleteSimple(runtime.api),
     signal: ctx?.signal,
-    hostCall: (name, args) =>
-      name === 'refineOnce'
-        ? enqueueLlmCall(() => runtime.api.hostCall!(name, args))
-        : runtime.api.hostCall?.(name, args),
   }
 }
 
@@ -669,14 +665,13 @@ export interface HostMemoryExtensionOpts {
     text?: string
     message?: string
   }>
-  refineOnce?: (args: unknown) => Promise<unknown>
   log?: (...args: unknown[]) => void
 }
 
 /**
  * Host-friendly factory for Lane 118-C callers. Builds the same runtime as a
  * pack seat would, but resolves dataDir/sessionRoot from dataRoot + botId with
- * zero-migration disk compatibility, and injects completeOnce/refineOnce
+ * zero-migration disk compatibility, and injects completeOnce
  * directly instead of going through the pack host bridge.
  */
 export async function createHostMemoryExtension(opts: HostMemoryExtensionOpts): Promise<(pi: any) => void> {
@@ -694,10 +689,6 @@ export async function createHostMemoryExtension(opts: HostMemoryExtensionOpts): 
     if (name === 'completeOnce') {
       if (!opts.completeOnce) throw new Error('completeOnce not provided')
       return opts.completeOnce(args as { system?: string; user: string })
-    }
-    if (name === 'refineOnce') {
-      if (!opts.refineOnce) throw new Error('refineOnce not provided')
-      return opts.refineOnce(args)
     }
     throw new Error(`hostCall not supported: ${name}`)
   }

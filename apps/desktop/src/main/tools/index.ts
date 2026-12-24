@@ -13,6 +13,11 @@ export {
   registerChatReactionTools,
 } from './chatReactionTools'
 export { SKILL_TOOLS, SKILL_TOOL_NAMES, registerSkillTools } from './skillTools'
+export {
+  SKILL_AUTHOR_TOOL,
+  SKILL_AUTHOR_TOOL_NAME,
+  registerSkillAuthorTool,
+} from './skillAuthor'
 export { PLUGIN_TOOLS, PLUGIN_TOOL_NAMES, registerPluginTools } from './pluginTools'
 export { BROWSER_TOOLS, BROWSER_TOOL_NAMES, registerBrowserTools } from './browserTools'
 export {

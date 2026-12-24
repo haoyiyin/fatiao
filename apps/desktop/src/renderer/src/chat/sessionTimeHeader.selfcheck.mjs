@@ -172,16 +172,16 @@ const en = extractObj('const en: Record<MessageKey, string> = {')
   check('⑧ zh 不是裸英文', !/at \{time\}/.test(zh['chat.sessionStartedAt']), JSON.stringify(zh['chat.sessionStartedAt']))
 }
 
-// ── ⑨ 7 个 language pack 都带上同名键、占位符与 zh 一致（目录真名单） ──────
+// ── ⑨ 7 个内置语言字典都带上同名键、占位符与 zh 一致（目录真名单） ──────
 {
-  const pluginsDir = join(HERE, '..', '..', '..', '..', 'resources', 'plugins')
-  const packs = readdirSync(pluginsDir).filter((d) => d.startsWith('locale-'))
-  check('⑨ 至少读到 7 个 locale-* 包', packs.length >= 7, packs.join(','))
-  for (const dir of packs) {
-    const code = dir.slice('locale-'.length)
+  const localesDir = join(HERE, '..', 'i18n', 'locales')
+  const packs = readdirSync(localesDir).filter((d) => d.endsWith('.json'))
+  check('⑨ 至少读到 7 个内置语言字典', packs.length >= 7, packs.join(','))
+  for (const file of packs) {
+    const code = file.replace(/\.json$/, '')
     let body = {}
     try {
-      body = JSON.parse(readFileSync(join(pluginsDir, dir, 'hostLocales.json'), 'utf8'))[code] ?? {}
+      body = JSON.parse(readFileSync(join(localesDir, file), 'utf8'))
     } catch {
       body = {}
     }

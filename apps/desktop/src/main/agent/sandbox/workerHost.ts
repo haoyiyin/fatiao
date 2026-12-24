@@ -18,6 +18,7 @@ import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndp
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piToolNames'
 import { isPluginInstanceTool } from '../bridgePolicy'
+import { isApiKeyProviderId, resolveApiKeyProviderSecret } from '../apiKeyProviders/index'
 import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
 import { runRegistry } from '../runRegistry'
@@ -37,7 +38,6 @@ import { DEFAULT_BOT_ID } from '../../bots/types'
 import { botMemoryDir } from '../../bots/store'
 import { resolveBotId } from '../../session/paths'
 import { getMainSettings } from '../../settings/store'
-import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { ensureTranscriptDir } from '../piSessionStore'
 import {
@@ -449,16 +449,6 @@ export async function computeWorkerIdentity(
   // Host memory is always-on (the legacy memory pack is retired); keep the
   // field in the pool identity so older identities cannot collide.
   const agentMemory = true
-  let agentSelfImprove = true
-  try {
-    // FIX 14: the capability gate is the ONLY SoR (the same one piSession.ts
-    // uses for the inproc seat). getMainSettings().agentSelfImprove is a
-    // leftover from when the host owned the feature, and reading it here made
-    // the sandbox seat diverge from the inproc seat.
-    agentSelfImprove = capabilityEnabled(dr, 'selfImprove')
-  } catch {
-    // settings not initialized — defaults
-  }
   // #316: a pooled worker's AgentSession closes over the `_modelRuntime` it was
   // created with. Signing in/out of an OAuth provider rotates the host runtime
   // and the gateway bearer token (oauth/ipc.ts invalidates BEFORE broadcasting),
@@ -472,7 +462,6 @@ export async function computeWorkerIdentity(
     kbs: opts.kbs ?? [],
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
-    agentSelfImprove,
     botId: opts.botId ?? DEFAULT_BOT_ID,
     authGeneration,
     agentTools: collectAgentSeatTools(dr).map((tool) => {
@@ -1289,12 +1278,11 @@ function runOnEntry(
       // Nothing is sent when the key cannot be resolved — the worker then fails
       // with its existing `No credentials` copy instead of a start-payload error.
       ...(() => {
-        const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
+        const credential = workerCredentialFor(llm.provider, (id) => (isApiKeyProviderId(id) ? resolveApiKeyProviderSecret(dr, id) : getCredentialStore(dr).resolveApiKey(id)))
         return credential ? { credential } : {}
       })(),
       ...(args.oauthBridge ? { oauthBridge: args.oauthBridge } : {}),
       agentMemory: true,
-      agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       transcriptDir,
       roots: [
         ...resolveSessionSandboxRoots(sessionId, dr),
@@ -1310,7 +1298,7 @@ function runOnEntry(
         join(dr, 'agent'),
         join(dr, 'agent', 'skills'),
         join(dr, 'agent', 'skills', 'custom'),
-        // Pack-owned runtime stores (memory, evolution, ...): agent/plugins/<slug>/data.
+        // Pack-owned runtime stores: agent/plugins/<slug>/data.
         join(dr, 'agent', 'plugins'),
         ...(customBotMemDir ? [customBotMemDir] : []),
       ],
@@ -1955,7 +1943,6 @@ async function spawnFreshWorker(args: {
     // whisper/OCR models), so label just the data dirs instead of recursing into all.
     const packDataDirs = [
       join(agentDirPath, 'plugins', 'memory', 'data'),
-      join(agentDirPath, 'plugins', 'evolution', 'data'),
     ]
     const globalStampDirs = [
       agentDirPath,

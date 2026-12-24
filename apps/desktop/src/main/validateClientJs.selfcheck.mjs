@@ -119,7 +119,7 @@ return {
   )
 }
 
-check('V1_PLUGIN_SEATS has 22 names', V1_PLUGIN_SEATS.length === 22)
+check('V1_PLUGIN_SEATS has 21 names', V1_PLUGIN_SEATS.length === 21)
 {
   let ok = true
   try {
