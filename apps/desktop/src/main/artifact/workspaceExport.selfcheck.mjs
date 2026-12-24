@@ -31,6 +31,12 @@ const {
   DECK_WAIT_MS,
   WORKSPACE_CAPTURE_JS,
   WORKSPACE_READY_JS,
+  WORKSPACE_LOADING_PROBE_JS,
+  WORKSPACE_WAKE_JS,
+  LOADING_ASSETS_DIAG_THRESHOLD_MS,
+  buildWorkspaceLoadingProbeScript,
+  buildWorkspaceWakeScript,
+  deckLoadingTimeoutMessage,
   buildCapturedDeckDocument,
   buildWorkspaceCaptureScript,
   buildWorkspaceReadyScript,
@@ -343,6 +349,112 @@ function fakeWcJson(over) {
   check('resolveDeckWaitMs honours the env override', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: '1500' }) === 1500)
   check('resolveDeckWaitMs accepts 0 (sample once)', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: '0' }) === 0)
   check('resolveDeckWaitMs rejects garbage', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: 'soon' }) === DECK_WAIT_MS)
+}
+
+// ── 4c) LOADING ASSETS deadlock diagnostics + rAF fallback injection ────────
+// open-slide's SlidePreloadLayer mounts pages strictly inside rAF and has no
+// timeout; a throttled/hidden WebContentsView stays on LOADING ASSETS forever.
+// The export wait must (1) ensure the rAF fallback is installed, (2) detect the
+// loading screen with 0 canvases, (3) wake once past the threshold and
+// (4) surface a clear LOADING ASSETS diagnostic on timeout.
+{
+  const localeMod = await import('../workspace/locale.ts')
+  const fallbackScript = localeMod.buildWorkspaceRafFallbackScript()
+
+  check('loading probe counts [data-osd-canvas]', WORKSPACE_LOADING_PROBE_JS.includes('[data-osd-canvas]'))
+  check('loading probe counts .os-page[data-idx]', WORKSPACE_LOADING_PROBE_JS.includes('.os-page[data-idx]'))
+  check('loading probe counts section.slide', WORKSPACE_LOADING_PROBE_JS.includes('section.slide'))
+  check('loading probe detects LOADING ASSETS', WORKSPACE_LOADING_PROBE_JS.includes('loading\\s*assets') && WORKSPACE_LOADING_PROBE_JS.includes('i.test(text)'))
+  check('loading probe never throws', WORKSPACE_LOADING_PROBE_JS.includes('catch(e){return JSON.stringify({loading:false'))
+  check('buildWorkspaceLoadingProbeScript returns the probe', buildWorkspaceLoadingProbeScript() === WORKSPACE_LOADING_PROBE_JS)
+  check('wake script dispatches a resize', WORKSPACE_WAKE_JS.includes("dispatchEvent(new Event('resize'))"))
+  check('wake script requests one rAF tick', WORKSPACE_WAKE_JS.includes('requestAnimationFrame(function(){})'))
+  check('buildWorkspaceWakeScript returns the wake script', buildWorkspaceWakeScript() === WORKSPACE_WAKE_JS)
+  check('loading threshold is the safe 5s bound', LOADING_ASSETS_DIAG_THRESHOLD_MS === 5_000)
+  check('rAF fallback script is Electron-free/plain-node evaluable', fallbackScript.includes('__fatiaoRafFallback'))
+  check(
+    'loading timeout copy carries waited seconds + LOADING ASSETS diagnostic',
+    /等待 \d+ 秒/.test(deckLoadingTimeoutMessage(5_000)) &&
+      deckLoadingTimeoutMessage(5_000).includes('LOADING ASSETS') &&
+      deckLoadingTimeoutMessage(5_000).includes('幻灯片容器'),
+  )
+
+  const loadingWc = ({ resolveOnWake = false } = {}) => {
+    const state = { fallbackCalls: 0, wakeCalls: 0, woken: false }
+    return {
+      state,
+      async executeJavaScript(code) {
+        if (code === fallbackScript) {
+          state.fallbackCalls++
+          return true
+        }
+        if (code === WORKSPACE_WAKE_JS) {
+          state.wakeCalls++
+          state.woken = true
+          return null
+        }
+        if (code === WORKSPACE_READY_JS) {
+          const pages = resolveOnWake && state.woken ? 2 : 0
+          return JSON.stringify({ pages })
+        }
+        if (code === WORKSPACE_LOADING_PROBE_JS) {
+          return JSON.stringify({ loading: true, canvases: 0, osPages: 0, sections: 0 })
+        }
+        return null
+      },
+    }
+  }
+
+  // Stuck on LOADING ASSETS through the deadline → diagnostic message + wake attempt.
+  {
+    const wc = loadingWc({ resolveOnWake: false })
+    let errMsg = ''
+    try {
+      await waitForWorkspaceDeck(wc, { timeoutMs: 80, pollMs: 10, loadingThresholdMs: 20 })
+    } catch (err) {
+      errMsg = err instanceof Error ? err.message : String(err)
+    }
+    check('loading wait: ensures the rAF fallback is injected', wc.state.fallbackCalls >= 1)
+    check('loading wait: injects fallback again once loading is observed', wc.state.fallbackCalls >= 2)
+    check('loading wait: attempts one gentle wake past the threshold', wc.state.wakeCalls === 1)
+    check('loading wait: timeout message carries the LOADING ASSETS diagnostic', errMsg.includes('LOADING ASSETS'))
+    check('loading wait: timeout message still names waited seconds + container', /等待 \d+ 秒/.test(errMsg) && errMsg.includes('幻灯片容器'))
+  }
+
+  // Wake resolves the deadlock → wait succeeds, no false timeout.
+  {
+    const wc = loadingWc({ resolveOnWake: true })
+    const stats = await waitForWorkspaceDeck(wc, { timeoutMs: 500, pollMs: 10, loadingThresholdMs: 0 })
+    check('loading wait: resolves once the wake drains the preload layer', stats.pages === 2)
+    check('loading wait: wake called exactly once', wc.state.wakeCalls === 1)
+  }
+
+  // Negative control: a non-loading empty page keeps the generic timeout copy.
+  {
+    const wc = {
+      async executeJavaScript(code) {
+        if (code === WORKSPACE_LOADING_PROBE_JS) {
+          return JSON.stringify({ loading: false, canvases: 0, osPages: 0, sections: 0 })
+        }
+        if (code === WORKSPACE_READY_JS) return JSON.stringify({ pages: 0 })
+        return null
+      },
+    }
+    let errMsg = ''
+    try {
+      await waitForWorkspaceDeck(wc, { timeoutMs: 40, pollMs: 10 })
+    } catch (err) {
+      errMsg = err instanceof Error ? err.message : String(err)
+    }
+    check('negative: empty non-loading page does not claim LOADING ASSETS', errMsg !== '' && !errMsg.includes('LOADING ASSETS'))
+  }
+
+  const exportSrc = readFileSync(new URL('./workspaceExport.ts', import.meta.url), 'utf8')
+  check('workspaceExport imports the rAF fallback script (no Electron import)', exportSrc.includes("from '../workspace/locale'"))
+  check('workspaceExport source has no top-level electron import', !/^import[^\n]*from ['"]electron['"]/m.test(exportSrc))
+  check('workspaceExport injects the rAF fallback during the wait', exportSrc.includes('buildWorkspaceRafFallbackScript()'))
+  check('workspaceExport runs the loading diagnostic probe', exportSrc.includes('WORKSPACE_LOADING_PROBE_JS'))
+  check('workspaceExport attempts the wake script', exportSrc.includes('WORKSPACE_WAKE_JS'))
 }
 
 // ── 5) the channel name is spelled out in TWO places (protocol.ts is frozen) ──
