@@ -16,6 +16,12 @@ export interface SteamTopupPackView {
   creditCents: number
   chargeCents: number
   chargeUsd: string
+  bonusCents: number
+  bonusUsd: string
+  totalCreditCents: number
+  totalCreditUsd: string
+  promoActive: boolean
+  promoEndsAt: string | null
   description: string
 }
 
@@ -162,6 +168,9 @@ function normalizePack(raw: unknown): SteamTopupPackView | null {
   if (!isPackId(packId)) return null
   const creditCents = toInt(record.creditCents ?? record.credit_cents)
   const chargeCents = toInt(record.chargeCents ?? record.charge_cents)
+  const bonusCents = Math.max(0, toInt(record.bonusCents ?? record.bonus_cents))
+  const rawTotal = toInt(record.totalCreditCents ?? record.total_credit_cents)
+  const totalCreditCents = rawTotal > 0 ? rawTotal : creditCents + bonusCents
   return {
     packId,
     itemId: toInt(record.itemId ?? record.item_id),
@@ -169,6 +178,12 @@ function normalizePack(raw: unknown): SteamTopupPackView | null {
     creditCents,
     chargeCents,
     chargeUsd: toUsd(record.chargeUsd ?? record.charge_usd, chargeCents),
+    bonusCents,
+    bonusUsd: formatCents(bonusCents),
+    totalCreditCents,
+    totalCreditUsd: formatCents(totalCreditCents),
+    promoActive: toBool(record.promoActive ?? record.promo_active, false),
+    promoEndsAt: toText(record.promoEndsAt ?? record.promo_ends_at) || null,
     description: toText(record.description),
   }
 }
@@ -211,6 +226,14 @@ export function hasPackFeeMarkup(
   const credit = Number.isFinite(pack.creditCents) ? pack.creditCents : 0
   const charge = Number.isFinite(pack.chargeCents) ? pack.chargeCents : 0
   return charge > credit
+}
+
+/** True only when the catalog marks the pack as an active promo with a bonus. */
+export function hasPackPromoBonus(
+  pack: Pick<SteamTopupPackView, 'promoActive' | 'bonusCents'> | null | undefined,
+): boolean {
+  if (!pack) return false
+  return pack.promoActive === true && Number.isFinite(pack.bonusCents) && pack.bonusCents > 0
 }
 
 /** First canonical code found in a (possibly wrapped) host message, else `null`. */
