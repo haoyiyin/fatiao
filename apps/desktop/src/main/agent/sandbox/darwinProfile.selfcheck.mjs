@@ -181,6 +181,9 @@ function writeSubpaths(profile) {
   const allowIdx = lines.findIndex((l) => l.startsWith('(allow file-write* ') && l.includes('(subpath "/data/bots")'))
   const regexes = []
   for (let i = 0; i < lines.length; i++) {
+    // Only the write-deny rule belongs to this assertion; #141 adds a separate
+    // read-deny rule for the same path after the read allows.
+    if (!lines[i].startsWith('(deny file-write* ')) continue
     for (const m of lines[i].matchAll(/\(regex #"((?:[^"\\]|\\.)*)"\)/g)) {
       regexes.push({ idx: i, src: m[1].replace(/\\"/g, '"') })
     }
@@ -198,6 +201,122 @@ function writeSubpaths(profile) {
     check(re.test('/data/bots/BOT-QA/Credentials.ENC'), 'vault regex matches case variants')
     check(!re.test('/data/bots/bot-qa/memory/MEMORY.md'), 'vault regex does not match memory/MEMORY.md')
   }
+}
+
+// (e3) #141: sealed credential stores are read-denied AFTER `(allow file-read*)`
+//      and any readRoots allows; everything else the worker needs stays readable.
+{
+  const dataRoot = '/data'
+  const profile = buildDarwinProfile({
+    writableRoots: [`${dataRoot}/sessions`, `${dataRoot}/agent`, `${dataRoot}/bots`],
+    readRoots: [`${dataRoot}/agent`, `${dataRoot}/bots`],
+    dataRoot,
+  })
+  const unescapeSbpl = (s) => s.replace(/\\(.)/g, '$1')
+  const readDecision = (target) => {
+    let allowed = false
+    for (const line of profile.split('\n')) {
+      const m = /^\((allow|deny) file-read\*(?: (.*))?\)$/.exec(line)
+      if (!m) continue
+      const kind = m[1]
+      const clause = m[2] ?? ''
+      let matched = false
+      if (clause === '') {
+        matched = true // bare (allow file-read*) / (deny file-read*)
+      }
+      for (const sm of clause.matchAll(/\(subpath "((?:[^"\\]|\\.)*)"\)/g)) {
+        const root = unescapeSbpl(sm[1])
+        if (target === root || target.startsWith(root.endsWith('/') ? root : root + '/')) matched = true
+      }
+      for (const rm of clause.matchAll(/\(regex #"((?:[^"\\]|\\.)*)"\)/g)) {
+        const pattern = rm[1].replace(/\\"/g, '"')
+        if (new RegExp(pattern).test(target)) matched = true
+      }
+      if (matched) allowed = kind === 'allow'
+    }
+    return allowed
+  }
+  const lines = profile.split('\n')
+  const readAllIdx = lines.findIndex((l) => l === '(allow file-read*)')
+  const agentReadRootIdx = lines.findIndex((l) => l.startsWith('(allow file-read* ') && l.includes('(subpath "/data/agent")'))
+  const botsReadRootIdx = lines.findIndex((l) => l.startsWith('(allow file-read* ') && l.includes('(subpath "/data/bots")'))
+  const denyReadRegexes = (target) => {
+    const out = []
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\(deny file-read\* \(regex #"((?:[^"\\]|\\.)*)"\)\)$/.exec(lines[i])
+      if (!m) continue
+      const src = m[1].replace(/\\"/g, '"')
+      if (new RegExp(src).test(target)) out.push({ idx: i, src })
+    }
+    return out
+  }
+  const agentCredDenies = denyReadRegexes('/data/agent/credentials.enc')
+  const botCredDenies = denyReadRegexes('/data/bots/bot-qa/credentials.enc')
+  check(!!agentCredDenies.length, 'agent credentials.enc read-deny regex is emitted')
+  check(!!botCredDenies.length, 'per-bot credentials.enc read-deny regex is emitted')
+  check(
+    readAllIdx !== -1 && agentReadRootIdx !== -1 && botsReadRootIdx !== -1 &&
+      agentCredDenies.length > 0 && botCredDenies.length > 0 &&
+      agentCredDenies.every((d) => d.idx > readAllIdx && d.idx > agentReadRootIdx) &&
+      botCredDenies.every((d) => d.idx > readAllIdx && d.idx > botsReadRootIdx),
+    'credential read-denies are emitted AFTER (allow file-read*) and readRoots allows',
+  )
+
+  const deniedReads = [
+    '/data/agent/credentials.enc',
+    '/data/agent/credentials.enc.tmp',
+    '/data/AGENT/Credentials.ENC',
+    '/data/bots/bot-qa/credentials.enc',
+    '/data/bots/bot-qa/credentials.enc.tmp',
+    '/data/bots/bot-qa/credentials.enc.bak-1',
+    '/data/bots/Bot-QA/Credentials.ENC',
+  ]
+  for (const target of deniedReads) {
+    check(readDecision(target) === false, `Seatbelt DENIES read: ${target}`)
+  }
+  const allowedReads = [
+    '/data/agent/auth.json',
+    '/data/agent/models.json',
+    '/data/settings.json',
+    '/data/bots/bot-qa/memory/MEMORY.md',
+    '/data/sessions/s1/out.txt',
+  ]
+  for (const target of allowedReads) {
+    check(readDecision(target) === true, `Seatbelt ALLOWS read: ${target}`)
+  }
+
+  // tricky dataRoot with spaces, dots and parens must still emit single-backslash
+  // escaped read-deny regexes that match both exact and uppercase variants.
+  const tricky = '/Users/a/my.app (v1)'
+  const trickyProfile = buildDarwinProfile({
+    writableRoots: [`${tricky}/sessions`, `${tricky}/agent`, `${tricky}/bots`],
+    readRoots: [`${tricky}/agent`],
+    dataRoot: tricky,
+  })
+  const trickyReadDenySources = []
+  for (const line of trickyProfile.split('\n')) {
+    const m = /^\(deny file-read\* \(regex #"((?:[^"\\]|\\.)*)"\)\)$/.exec(line)
+    if (m) trickyReadDenySources.push(m[1].replace(/\\"/g, '"'))
+  }
+  check(
+    trickyReadDenySources.length === 2 &&
+      trickyReadDenySources.every((p) => p.includes('\\.') && p.includes('\\(') && p.includes('\\)')),
+    'tricky dataRoot read-deny regexes escape dot/parens with single backslashes',
+  )
+  check(
+    !trickyReadDenySources.some((p) => p.includes('\\\\')),
+    'tricky dataRoot read-deny regexes do not contain doubled escapes',
+  )
+  const matchesAnyTrickyReadDeny = (target) =>
+    trickyReadDenySources.some((src) => {
+      try { return new RegExp(src).test(target) } catch { return false }
+    })
+  check(
+    matchesAnyTrickyReadDeny(`${tricky}/agent/credentials.enc`) &&
+      matchesAnyTrickyReadDeny(`${tricky}/AGENT/Credentials.ENC`) &&
+      matchesAnyTrickyReadDeny(`${tricky}/bots/Bot-QA/Credentials.ENC`),
+    'tricky dataRoot read-deny regex matches exact and uppercase credential paths',
+  )
 }
 
 // (f) SBPL `#"..."` is a raw regex literal — regex escapes must reach Seatbelt
