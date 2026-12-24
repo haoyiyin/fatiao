@@ -397,6 +397,56 @@ try {
       sharingProviderState(standbyNorm, 'kimi-oauth') === 'downgraded',
     JSON.stringify(standbyNorm?.providers))
 
+  // Per-model sharing selection normalization (#131).
+  const modelsNorm = normalizeSharingSnapshot(baseSnapshot({
+    providers: [{
+      providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false,
+      availableModels: [
+        { id: 'm1', displayName: 'Model One', enabled: true },
+        { id: 'm2', displayName: 'Model Two', enabled: false, coolingDown: true },
+        { id: 'm3', enabled: true },
+        null,
+        { id: '' },
+        { displayName: 'No Id' },
+        'junk',
+      ],
+      excludedModels: [' m2 ', '', '   ', 'm4'],
+    }],
+  }))
+  const modelsProvider = modelsNorm?.providers[0]
+  check('normalize preserves availableModels shape, order, enabled/coolingDown and drops malformed entries',
+    Array.isArray(modelsProvider?.availableModels) &&
+      modelsProvider.availableModels.length === 3 &&
+      modelsProvider.availableModels[0]?.id === 'm1' &&
+      modelsProvider.availableModels[0]?.displayName === 'Model One' &&
+      modelsProvider.availableModels[0]?.enabled === true &&
+      modelsProvider.availableModels[0]?.coolingDown === undefined &&
+      modelsProvider.availableModels[1]?.id === 'm2' &&
+      modelsProvider.availableModels[1]?.displayName === 'Model Two' &&
+      modelsProvider.availableModels[1]?.enabled === false &&
+      modelsProvider.availableModels[1]?.coolingDown === true &&
+      modelsProvider.availableModels[2]?.id === 'm3' &&
+      modelsProvider.availableModels[2]?.displayName === undefined &&
+      modelsProvider.availableModels[2]?.enabled === true &&
+      modelsProvider.availableModels[2]?.coolingDown === undefined,
+    JSON.stringify(modelsProvider?.availableModels))
+  check('normalize preserves excludedModels as trimmed non-empty strings',
+    Array.isArray(modelsProvider?.excludedModels) &&
+      modelsProvider.excludedModels.length === 2 &&
+      modelsProvider.excludedModels[0] === 'm2' &&
+      modelsProvider.excludedModels[1] === 'm4',
+    JSON.stringify(modelsProvider?.excludedModels))
+  check('normalize omits availableModels/excludedModels for legacy snapshots and malformed values',
+    norm?.providers[0]?.availableModels === undefined &&
+      norm?.providers[0]?.excludedModels === undefined &&
+      normalizeSharingSnapshot(baseSnapshot({
+        providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'on', paused: false, availableModels: 'bad', excludedModels: 42 }],
+      }))?.providers[0]?.availableModels === undefined &&
+      normalizeSharingSnapshot(baseSnapshot({
+        providers: [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'on', paused: false, availableModels: 'bad', excludedModels: 42 }],
+      }))?.providers[0]?.excludedModels === undefined,
+    JSON.stringify(norm?.providers[0]))
+
   // ── i18n parity for sharing keys ─────────────────────────────────────────
   console.log('\n[3] i18n parity')
   const sharingKeys = [...MESSAGE_KEYS].filter((k) => k.startsWith('oauth.sharing.'))
@@ -1559,6 +1609,24 @@ try {
       const value = pack[key]
       check(`built-in ${loc} translates ${key} (non-English, placeholders match zh)`,
         typeof value === 'string' && value.length > 0 && value !== enVal && tokensOf(value) === tokensOf(zhVal),
+        JSON.stringify({ value, enVal, zhVal }))
+    }
+  }
+  console.log('\n[15b] per-model sharing picker i18n — zh/en + 7 locale packs')
+  const modelSharingKeys = [
+    'modelsSummary', 'modelsSummaryEmpty', 'modelsTriggerAria', 'modelsTitle', 'modelsNote',
+    'modelsSelectAll', 'modelsEmpty', 'modelsCoolingDown', 'modelsSaveFailed',
+  ].map((k) => `oauth.sharing.${k}`)
+  const tokensOfModelKey = (value) => JSON.stringify([...String(value).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+  for (const key of modelSharingKeys) {
+    const zhVal = t('zh', key)
+    const enVal = t('en', key)
+    check(`${key} exists in zh/en with distinct copy`, MESSAGE_KEYS.has(key) && !!zhVal && zhVal !== key && !!enVal && enVal !== key && zhVal !== enVal, JSON.stringify({ zhVal, enVal }))
+    for (const loc of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+      const pack = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'locales', `${loc}.json`), 'utf8'))
+      const value = pack[key]
+      check(`built-in ${loc} translates ${key} (non-English, placeholders match zh)`,
+        typeof value === 'string' && value.length > 0 && value !== enVal && tokensOfModelKey(value) === tokensOfModelKey(zhVal),
         JSON.stringify({ value, enVal, zhVal }))
     }
   }

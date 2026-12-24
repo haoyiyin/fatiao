@@ -247,6 +247,30 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       ),
       maxRpmLimit: readLimitNumber(rec.maxRpmLimit ?? rec.max_rpm_limit, limitBounds.maxRpm),
     }
+    if (Array.isArray(rec.availableModels)) {
+      const availableModels: FatiaoSharingAvailableModelItem[] = []
+      for (const modelEntry of rec.availableModels) {
+        const modelRec = asRecord(modelEntry)
+        if (!modelRec) continue
+        const id = readText(modelRec.id)
+        if (!id) continue
+        const displayName = readText(modelRec.displayName)
+        const model: FatiaoSharingAvailableModelItem = {
+          id,
+          ...(displayName ? { displayName } : {}),
+          enabled: modelRec.enabled !== false,
+          ...(modelRec.coolingDown === true ? { coolingDown: true } : {}),
+        }
+        availableModels.push(model)
+      }
+      provider.availableModels = availableModels
+    }
+    if (Array.isArray(rec.excludedModels)) {
+      const excludedModels = rec.excludedModels
+        .map((model) => readText(model))
+        .filter((model): model is string => model !== null)
+      provider.excludedModels = excludedModels
+    }
     const autoPauseReason = readText(rec.autoPauseReason)
     if (autoPauseReason) provider.autoPauseReason = autoPauseReason
     const autoResumeAt = readText(rec.autoResumeAt)

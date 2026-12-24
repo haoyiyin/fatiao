@@ -330,6 +330,9 @@ export function OAuthProvidersSection(
   })
   const [limitsSaving, setLimitsSaving] = useState(false)
   const [limitsError, setLimitsError] = useState<string | null>(null)
+  const [modelsOpenProviderId, setModelsOpenProviderId] = useState<string | null>(null)
+  const [modelsSavingProviderId, setModelsSavingProviderId] = useState<string | null>(null)
+  const [modelsError, setModelsError] = useState<string | null>(null)
   const loadSharingStatus = useCallback(async (refresh = false) => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
     try {
@@ -990,8 +993,17 @@ export function OAuthProvidersSection(
           : defaults.maxRpm,
     })
     setLimitsError(null)
+    setModelsOpenProviderId(null)
+    setModelsError(null)
     setLimitsOpenProviderId(providerId)
   }, [sharingStatus])
+
+  const openModelsPopover = useCallback((providerId: string) => {
+    setLimitsOpenProviderId(null)
+    setLimitsError(null)
+    setModelsError(null)
+    setModelsOpenProviderId(providerId)
+  }, [])
 
   const handleSaveSharingLimits = useCallback(async (providerId: string) => {
     if (limitsSaving) return
@@ -1041,6 +1053,51 @@ export function OAuthProvidersSection(
       setLimitsSaving(false)
     }
   }, [limitsDraft, limitsSaving, loadSharingStatus, locale, sharingStatus])
+
+  const updateProviderExcludedModels = useCallback(async (providerId: string, excludedModels: string[]) => {
+    if (modelsSavingProviderId) return
+    if (typeof window.api.modelAuthSharingSetProviderExcludedModels !== 'function') {
+      setModelsError(t(locale, 'oauth.sharing.modelsSaveFailed'))
+      return
+    }
+    setModelsSavingProviderId(providerId)
+    setModelsError(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetProviderExcludedModels({ providerId, excludedModels })
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
+      if (outer?.ok === false) {
+        setModelsError(outer.message || outer.error || t(locale, 'oauth.sharing.modelsSaveFailed'))
+        return
+      }
+      const snapshot = normalizeSharingSnapshot(raw)
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else {
+        await loadSharingStatus(true)
+      }
+      setModelsError(null)
+    } catch (err) {
+      setModelsError(err instanceof Error && err.message ? err.message : t(locale, 'oauth.sharing.modelsSaveFailed'))
+    } finally {
+      setModelsSavingProviderId(null)
+    }
+  }, [loadSharingStatus, locale, modelsSavingProviderId])
+
+  const handleToggleSharedModel = useCallback(async (providerId: string, targetModelId: string) => {
+    const provider = findSharingProvider(sharingStatus, providerId)
+    const availableModels = provider?.availableModels ?? []
+    const excludedModels = availableModels
+      .filter((model) => {
+        const nextEnabled = model.id === targetModelId ? !model.enabled : model.enabled
+        return nextEnabled === false
+      })
+      .map((model) => model.id)
+    await updateProviderExcludedModels(providerId, excludedModels)
+  }, [sharingStatus, updateProviderExcludedModels])
+
+  const handleSelectAllSharedModels = useCallback(async (providerId: string) => {
+    await updateProviderExcludedModels(providerId, [])
+  }, [updateProviderExcludedModels])
 
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
@@ -2149,6 +2206,14 @@ export function OAuthProvidersSection(
                         ? providerSharingItem.maxRpm
                         : defaults.maxRpm
                     const limitsOpen = limitsOpenProviderId === row.id!
+                    const availableModels = providerSharingItem?.availableModels ?? []
+                    const totalModelCount = availableModels.length
+                    const enabledModelCount = availableModels.filter((model) => model.enabled).length
+                    const modelsOpen = modelsOpenProviderId === row.id!
+                    const modelsSaving = modelsSavingProviderId === row.id!
+                    const hasExcludedModels =
+                      availableModels.some((model) => !model.enabled) ||
+                      (providerSharingItem?.excludedModels?.length ?? 0) > 0
                     return (
                       <>
                         <span className="ft-sharing-provider-control" data-ft-sharing-provider-control={row.id!}>
@@ -2284,6 +2349,105 @@ export function OAuthProvidersSection(
                               concurrency: String(currentMaxConcurrency),
                               rpm: String(currentMaxRpm),
                             })}
+                          </button>
+                        </Popover>
+                        <Popover
+                          open={modelsOpen}
+                          onOpenChange={(open) => {
+                            if (open) {
+                              openModelsPopover(row.id!)
+                            } else {
+                              setModelsOpenProviderId((prev) => (prev === row.id ? null : prev))
+                              setModelsError(null)
+                            }
+                          }}
+                          trigger="click"
+                          placement="bottomRight"
+                          content={(
+                            <div
+                              className="ft-sharing-models-popover"
+                              data-ft-sharing-models-popover={row.id!}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="ft-sharing-models-header">
+                                <div className="ft-sharing-models-title">{t(locale, 'oauth.sharing.modelsTitle')}</div>
+                                {hasExcludedModels && (
+                                  <button
+                                    type="button"
+                                    className="ft-oauth-btn ft-oauth-btn-ghost ft-sharing-models-select-all"
+                                    data-ft-sharing-models-select-all={row.id!}
+                                    disabled={modelsSaving || typeof window.api.modelAuthSharingSetProviderExcludedModels !== 'function'}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void handleSelectAllSharedModels(row.id!)
+                                    }}
+                                  >
+                                    {t(locale, 'oauth.sharing.modelsSelectAll')}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="ft-sharing-models-note">{t(locale, 'oauth.sharing.modelsNote')}</div>
+                              {modelsError && (
+                                <div className="ft-sharing-models-error" data-ft-sharing-models-error={row.id!} role="alert">
+                                  {modelsError}
+                                </div>
+                              )}
+                              {availableModels.length === 0 ? (
+                                <div className="ft-sharing-models-empty" data-ft-sharing-models-empty={row.id!}>
+                                  {t(locale, 'oauth.sharing.modelsEmpty')}
+                                </div>
+                              ) : (
+                                <div className="ft-sharing-models-list">
+                                  {availableModels.map((model) => (
+                                    <label key={model.id} className="ft-sharing-models-row">
+                                      <input
+                                        type="checkbox"
+                                        className="ft-sharing-models-checkbox"
+                                        data-ft-sharing-model-toggle={model.id}
+                                        checked={model.enabled}
+                                        disabled={modelsSaving || typeof window.api.modelAuthSharingSetProviderExcludedModels !== 'function'}
+                                        onChange={() => void handleToggleSharedModel(row.id!, model.id)}
+                                      />
+                                      <span className="ft-sharing-models-label">
+                                        <span className="ft-sharing-models-name">{model.displayName || model.id}</span>
+                                        {model.displayName && model.displayName !== model.id && (
+                                          <span className="ft-sharing-models-id">{model.id}</span>
+                                        )}
+                                      </span>
+                                      {model.coolingDown === true && (
+                                        <span className="ft-sharing-models-cooldown" data-ft-sharing-model-cooldown={model.id}>
+                                          {t(locale, 'oauth.sharing.modelsCoolingDown')}
+                                        </span>
+                                      )}
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        >
+                          <button
+                            type="button"
+                            className="ft-sharing-models-trigger"
+                            data-ft-sharing-models-trigger={row.id!}
+                            aria-label={t(locale, 'oauth.sharing.modelsTriggerAria', { name: row.displayName })}
+                            aria-expanded={modelsOpen}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (modelsOpen) {
+                                setModelsOpenProviderId(null)
+                                setModelsError(null)
+                              } else {
+                                openModelsPopover(row.id!)
+                              }
+                            }}
+                          >
+                            {totalModelCount > 0
+                              ? t(locale, 'oauth.sharing.modelsSummary', {
+                                  enabled: String(enabledModelCount),
+                                  total: String(totalModelCount),
+                                })
+                              : t(locale, 'oauth.sharing.modelsSummaryEmpty')}
                           </button>
                         </Popover>
                       </>

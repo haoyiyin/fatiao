@@ -270,6 +270,8 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingTransferToBalance', params),
   modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingSetProviderLimits', params),
+  modelAuthSharingSetProviderExcludedModels: (params: { providerId: string; excludedModels: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSetProviderExcludedModels', params),
   modelAuthSharingRecheckChatgptDowngrade: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingRecheckChatgptDowngrade'),
   modelAuthSharingListGiftCards: (): Promise<unknown> =>

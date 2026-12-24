@@ -99,6 +99,13 @@ export type ProtocolConfigUpdate = {
   grokClientVersion?: string
 }
 
+export type FatiaoSharingAvailableModelItem = {
+  id: string
+  displayName?: string
+  enabled: boolean
+  coolingDown?: boolean
+}
+
 export type FatiaoSharingProviderItem = {
   providerId: string
   displayName: string
@@ -107,6 +114,8 @@ export type FatiaoSharingProviderItem = {
   paused: boolean
   matchedModelCount: number
   matchedModels: string[]
+  availableModels?: FatiaoSharingAvailableModelItem[]
+  excludedModels?: string[]
   maxConcurrency: number
   maxRpm: number
   maxConcurrencyLimit?: number

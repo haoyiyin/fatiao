@@ -70,6 +70,7 @@ let sharingSnapshot = null
 let sharingSetEnabledHandler = async () => ({ ok: true })
 let sharingSetProviderPausedHandler = async () => ({ ok: true })
 let sharingSetProviderLimitsHandler = async () => ({ ok: true })
+let sharingSetProviderExcludedModelsHandler = async () => ({ ok: true })
 let sharingRecheckChatgptDowngradeHandler = async () => ({ ok: true })
 function defaultSharingSnapshot(overrides = {}) {
   return {
@@ -151,6 +152,10 @@ globalThis.window = {
     modelAuthSharingSetProviderLimits: async (params) => {
       calls.push({ method: 'modelAuthSharingSetProviderLimits', params })
       return sharingSetProviderLimitsHandler(params)
+    },
+    modelAuthSharingSetProviderExcludedModels: async (params) => {
+      calls.push({ method: 'modelAuthSharingSetProviderExcludedModels', params })
+      return sharingSetProviderExcludedModelsHandler(params)
     },
     modelAuthSharingRecheckChatgptDowngrade: async () => {
       calls.push({ method: 'modelAuthSharingRecheckChatgptDowngrade' })
@@ -3224,6 +3229,252 @@ console.log('\n[F15] Issue #105 — sharing auto-pause notices & localized rejec
   delete window.api.modelAuthSharingGetStatus
   delete window.api.modelAuthSharingSetEnabled
   delete window.api.modelAuthSharingSetProviderPaused
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
+}
+
+console.log('\n[F16] Issue #131 — per-model sharing picker UI')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingSetProviderExcludedModels = async (params) => {
+    calls.push({ method: 'modelAuthSharingSetProviderExcludedModels', params })
+    return sharingSetProviderExcludedModelsHandler(params)
+  }
+  providersList = [
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, status: 'connected' },
+    { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = {}
+  const availableModels = [
+    { id: 'm1', displayName: 'Model One', enabled: true },
+    { id: 'm2', displayName: 'Model Two', enabled: true },
+    { id: 'm3', displayName: 'Model Three', enabled: false, coolingDown: true },
+  ]
+  const modelSnapshot = (excludedModels, overrides = {}) => defaultSharingSnapshot({
+    providers: [
+      {
+        providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true,
+        state: excludedModels.length >= availableModels.length ? 'paused' : 'on',
+        paused: excludedModels.length >= availableModels.length,
+        matchedModelCount: availableModels.length, matchedModels: availableModels.map((m) => m.id),
+        availableModels: availableModels.map((m) => ({ ...m, enabled: !excludedModels.includes(m.id) })),
+        excludedModels,
+      },
+      {
+        providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true,
+        state: 'on', paused: false, matchedModelCount: 0, matchedModels: [],
+        availableModels: [], excludedModels: [],
+      },
+    ],
+    ...overrides,
+  })
+  const mountWithSnapshot = async (snapshot, loc = 'en') => {
+    sharingSnapshot = snapshot
+    setLocale(loc)
+    Runtime.reset()
+    let tr = await mount()
+    for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+    await tick()
+    tr = render()
+    return tr
+  }
+  const rowTreeOf = (tr, providerId) => {
+    const row = elements(tr).find((n) => n.props?.['data-ft-oauth-row'] === providerId)
+    return row ? walk(row) : []
+  }
+  const sharingCalls = () => calls.filter((c) => c.method === 'modelAuthSharingSetProviderExcludedModels')
+
+  sharingSetProviderExcludedModelsHandler = async (params) => {
+    sharingSnapshot = modelSnapshot(params.excludedModels)
+    return { ok: true, value: sharingSnapshot }
+  }
+  tree = await mountWithSnapshot(modelSnapshot(['m3']))
+
+  const deepseekTrigger = byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]
+  const deepseekManage = byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-oauth-manage-models', 'deepseek-oauth')[0]
+  check('[F16] signed-in sharing-eligible row renders models trigger next to limits trigger with enabled/total summary',
+    !!deepseekTrigger &&
+      texts(walk(deepseekTrigger)).join('') === t('en', 'oauth.sharing.modelsSummary', { enabled: '2', total: '3' }) &&
+      texts(walk(deepseekTrigger)).join('') === 'Shared 2/3' &&
+      deepseekTrigger.props?.['aria-label'] === t('en', 'oauth.sharing.modelsTriggerAria', { name: 'DeepSeek' }) &&
+      deepseekTrigger.props?.['aria-expanded'] === false &&
+      byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth').length === 1,
+    JSON.stringify({ trigger: deepseekTrigger ? texts(walk(deepseekTrigger)).join('') : null, props: deepseekTrigger?.props }))
+  check('[F16] models trigger is distinct from the local manage-models trigger',
+    !!deepseekTrigger && !!deepseekManage && deepseekTrigger !== deepseekManage &&
+      deepseekManage.props?.['data-ft-oauth-manage-models'] === 'deepseek-oauth',
+    JSON.stringify({ trigger: !!deepseekTrigger, manage: !!deepseekManage }))
+  check('[F16] non-eligible row renders no shared-models trigger',
+    byProp(rowTreeOf(tree, 'github-copilot'), 'data-ft-sharing-models-trigger', 'github-copilot').length === 0)
+  check('[F16] shared-models popover is closed initially',
+    byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length === 0)
+
+  // Opening limits popover, then opening the shared-models popover must close limits.
+  byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth')[0].props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  check('[F16] limits popover opens before mutual-exclusion check',
+    byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length === 1)
+  calls.length = 0
+  let modelsStopped = false
+  byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0].props.onClick({ stopPropagation: () => { modelsStopped = true }, preventDefault: () => {} })
+  tree = render()
+  check('[F16] clicking models trigger stops propagation and does not open OAuthModelsModal',
+    modelsStopped === true && elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0 &&
+      byProp(tree, 'data-ft-oauth-models-modal', '1').length === 0,
+    `stopped=${modelsStopped} modalNodes=${elements(tree).filter((n) => n.type === OAuthModelsModal).length}`)
+  check('[F16] opening models popover closes the limits popover',
+    byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length === 1 &&
+      byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length === 0,
+    JSON.stringify({ models: byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length, limits: byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length }))
+  check('[F16] opened trigger reflects aria-expanded=true',
+    byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]?.props?.['aria-expanded'] === true)
+
+  const popover = byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth')[0]
+  const popoverTree = popover ? walk(popover) : []
+  check('[F16] popover renders title, note, select-all action and model rows',
+    !!popover &&
+      texts(walk(popover)).join(' ').includes(t('en', 'oauth.sharing.modelsTitle')) &&
+      texts(walk(popover)).join(' ').includes(t('en', 'oauth.sharing.modelsNote')) &&
+      byProp(popoverTree, 'data-ft-sharing-models-select-all', 'deepseek-oauth').length === 1 &&
+      byProp(popoverTree, 'data-ft-sharing-model-toggle', 'm1').length === 1 &&
+      byProp(popoverTree, 'data-ft-sharing-model-toggle', 'm2').length === 1 &&
+      byProp(popoverTree, 'data-ft-sharing-model-toggle', 'm3').length === 1,
+    JSON.stringify({ title: texts(walk(popover ?? { children: [] })).join(' ').slice(0, 120) }))
+  check('[F16] checkbox reflects enabled state and model labels show displayName plus id sub-label',
+    byProp(popoverTree, 'data-ft-sharing-model-toggle', 'm1')[0]?.props?.checked === true &&
+      byProp(popoverTree, 'data-ft-sharing-model-toggle', 'm3')[0]?.props?.checked === false &&
+      texts(popoverTree).some((x) => x === 'Model One') &&
+      texts(popoverTree).some((x) => x === 'm1'),
+    JSON.stringify(texts(popoverTree)))
+  check('[F16] cooling-down model renders subtle cooldown badge',
+    byProp(popoverTree, 'data-ft-sharing-model-cooldown', 'm3').length === 1 &&
+      texts(walk(byProp(popoverTree, 'data-ft-sharing-model-cooldown', 'm3')[0])).join('') === t('en', 'oauth.sharing.modelsCoolingDown') &&
+      byProp(popoverTree, 'data-ft-sharing-model-cooldown', 'm1').length === 0)
+
+  // Vice versa: opening limits closes models.
+  byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth')[0].props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  check('[F16] opening limits popover closes the models popover',
+    byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length === 1 &&
+      byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length === 0,
+    JSON.stringify({ models: byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length, limits: byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length }))
+  byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0].props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  check('[F16] reopening models popover closes limits again',
+    byProp(tree, 'data-ft-sharing-models-popover', 'deepseek-oauth').length === 1 &&
+      byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth').length === 0)
+
+  // Toggling m1 off emits excludedModels [m1, m3] and updates snapshot summary.
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-model-toggle', 'm1')[0].props.onChange()
+  await tick()
+  tree = render()
+  const toggleM1Call = sharingCalls().at(-1)
+  check('[F16] toggling a model calls setProviderExcludedModels with computed payload',
+    toggleM1Call?.params?.providerId === 'deepseek-oauth' &&
+      JSON.stringify(toggleM1Call?.params?.excludedModels) === JSON.stringify(['m1', 'm3']),
+    JSON.stringify(toggleM1Call?.params))
+  check('[F16] successful toggle updates trigger summary to 1/3',
+    texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0])).join('') === 'Shared 1/3',
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]))))
+
+  // Select-all quick action calls with [] and disappears once nothing is excluded.
+  const selectAll = byProp(tree, 'data-ft-sharing-models-select-all', 'deepseek-oauth')[0]
+  check('[F16] select-all action is rendered while at least one model is excluded', !!selectAll)
+  calls.length = 0
+  selectAll?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await tick()
+  tree = render()
+  const selectAllCall = sharingCalls().at(-1)
+  check('[F16] select-all calls setProviderExcludedModels with empty excludedModels',
+    selectAllCall?.params?.providerId === 'deepseek-oauth' &&
+      Array.isArray(selectAllCall?.params?.excludedModels) &&
+      selectAllCall.params.excludedModels.length === 0,
+    JSON.stringify(selectAllCall?.params))
+  check('[F16] select-all disappears when every model is shared and summary updates to 3/3',
+    byProp(tree, 'data-ft-sharing-models-select-all', 'deepseek-oauth').length === 0 &&
+      texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0])).join('') === 'Shared 3/3',
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]))))
+
+  // Uncheck every model -> last uncheck shows 0/3 and paused provider state.
+  for (const modelId of ['m1', 'm2', 'm3']) {
+    calls.length = 0
+    byProp(tree, 'data-ft-sharing-model-toggle', modelId)[0].props.onChange()
+    await tick()
+    tree = render()
+  }
+  check('[F16] unchecking the last model shows 0/3 summary and paused provider state',
+    texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0])).join('') === 'Shared 0/3' &&
+      byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-provider-state', 'paused').length >= 1,
+    JSON.stringify({ summary: texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0])), state: byProp(rowTreeOf(tree, 'deepseek-oauth'), 'data-ft-sharing-provider-state', 'paused').length }))
+
+  // API failure paths surface inline error and keep state.
+  sharingSetProviderExcludedModelsHandler = async () => ({ ok: false, message: 'models boom' })
+  byProp(tree, 'data-ft-sharing-model-toggle', 'm1')[0].props.onChange()
+  await tick()
+  tree = render()
+  const modelsErrorEl = byProp(tree, 'data-ft-sharing-models-error', 'deepseek-oauth')[0]
+  check('[F16] API ok:false response renders inline role=alert error without changing summary',
+    !!modelsErrorEl && modelsErrorEl.props?.role === 'alert' &&
+      texts(walk(modelsErrorEl)).join('') === 'models boom' &&
+      texts(walk(byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0])).join('') === 'Shared 0/3',
+    JSON.stringify({ err: modelsErrorEl ? texts(walk(modelsErrorEl)).join('') : null }))
+  sharingSetProviderExcludedModelsHandler = async () => { throw new Error('models network down') }
+  byProp(tree, 'data-ft-sharing-model-toggle', 'm2')[0].props.onChange()
+  await tick()
+  tree = render()
+  const thrownErrorEl = byProp(tree, 'data-ft-sharing-models-error', 'deepseek-oauth')[0]
+  check('[F16] thrown API error is caught and shown inline',
+    !!thrownErrorEl && texts(walk(thrownErrorEl)).join('') === 'models network down',
+    JSON.stringify(thrownErrorEl ? texts(walk(thrownErrorEl)).join('') : null))
+  sharingSetProviderExcludedModelsHandler = async () => { throw {} }
+  byProp(tree, 'data-ft-sharing-model-toggle', 'm3')[0].props.onChange()
+  await tick()
+  tree = render()
+  check('[F16] non-Error thrown failure falls back to localized modelsSaveFailed copy',
+    texts(walk(byProp(tree, 'data-ft-sharing-models-error', 'deepseek-oauth')[0] ?? { children: [] })).join('') === t('en', 'oauth.sharing.modelsSaveFailed'),
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-models-error', 'deepseek-oauth')[0] ?? { children: [] }))))
+
+  // Empty state when the provider has no matched sharable models.
+  sharingSetProviderExcludedModelsHandler = async (params) => ({ ok: true, value: modelSnapshot(params.excludedModels) })
+  tree = await mountWithSnapshot(defaultSharingSnapshot({
+    providers: [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false, matchedModelCount: 0, matchedModels: [], availableModels: [], excludedModels: [] }],
+  }))
+  const emptyTrigger = byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]
+  check('[F16] trigger shows summary-empty copy when availableModels is empty',
+    !!emptyTrigger && texts(walk(emptyTrigger)).join('') === t('en', 'oauth.sharing.modelsSummaryEmpty') &&
+      texts(walk(emptyTrigger)).join('') === 'Shared models',
+    JSON.stringify(emptyTrigger ? texts(walk(emptyTrigger)).join('') : null))
+  emptyTrigger?.props?.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  tree = render()
+  const emptyState = byProp(tree, 'data-ft-sharing-models-empty', 'deepseek-oauth')[0]
+  check('[F16] popover renders empty state when availableModels is empty and no select-all action',
+    !!emptyState && texts(walk(emptyState)).join('') === t('en', 'oauth.sharing.modelsEmpty') &&
+      byProp(tree, 'data-ft-sharing-model-toggle', 'm1').length === 0 &&
+      byProp(tree, 'data-ft-sharing-models-select-all', 'deepseek-oauth').length === 0,
+    JSON.stringify({ empty: emptyState ? texts(walk(emptyState)).join('') : null }))
+
+  // zh trigger copy parity.
+  sharingSnapshot = modelSnapshot(['m3'])
+  setLocale('zh')
+  Runtime.reset()
+  tree = await mount()
+  await tick()
+  tree = render()
+  const zhTrigger = byProp(tree, 'data-ft-sharing-models-trigger', 'deepseek-oauth')[0]
+  check('[F16] zh trigger renders localized 共享模型 2/3 summary',
+    !!zhTrigger && texts(walk(zhTrigger)).join('') === t('zh', 'oauth.sharing.modelsSummary', { enabled: '2', total: '3' }) &&
+      texts(walk(zhTrigger)).join('') === '共享模型 2/3',
+    JSON.stringify(zhTrigger ? texts(walk(zhTrigger)).join('') : null))
+
+  delete window.api.modelAuthSharingGetStatus
+  delete window.api.modelAuthSharingSetProviderExcludedModels
   providersList = []
   quotasMap = {}
   sharingSnapshot = null
