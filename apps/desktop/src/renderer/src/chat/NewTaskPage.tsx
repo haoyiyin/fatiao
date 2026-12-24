@@ -31,6 +31,7 @@ import {
 } from '../bots/mentions'
 import { isMainChat } from '../state/mainChat'
 import { HeroHeatmap } from './HeroHeatmap'
+import VaultPromptCard from './VaultPromptCard'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -790,6 +791,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         <HeroHeatmap locale={locale} />
       </div>
       <div className="ft-composer">
+        <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
         <div className="ft-input-dock-scroll">
           <HostSlotOutlet
             name="conversation.input.dock"

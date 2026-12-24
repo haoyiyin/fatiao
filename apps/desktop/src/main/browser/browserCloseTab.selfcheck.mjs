@@ -236,7 +236,7 @@ const toolsSrc = readFileSync(
 const tools = await import(toolsUrl.href)
 
 assert(Array.isArray(tools.BROWSER_TOOLS), 'browserTools exports BROWSER_TOOLS')
-assert(tools.BROWSER_TOOLS.length === 13, 'BROWSER_TOOLS has 13 defs (12 + browser.close)')
+assert(tools.BROWSER_TOOLS.length === 14, 'BROWSER_TOOLS has 14 defs (12 + browser.close + browser.fillCredential)')
 assert(tools.BROWSER_TOOL_NAMES.includes('browser.close'), 'BROWSER_TOOL_NAMES contains browser.close')
 const closeDef = tools.BROWSER_TOOLS.find((t) => t.name === 'browser.close')
 assert(!!closeDef, 'browser.close ToolDef exists')

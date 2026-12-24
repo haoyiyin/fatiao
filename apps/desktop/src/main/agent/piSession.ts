@@ -92,7 +92,9 @@ import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir } from './agentPaths'
-import { resolveSessionCwd, resolveSessionAbsolutePath } from '../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry } from '../session/store'
+import { resolveBotId } from '../session/paths'
+import { resolveBotBashCredentials } from '../bots/credentials/store'
 import { openPiSessionManager, findLastUserEntryParentId, resolveTranscriptDir, rederiveAgentContext } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
@@ -450,7 +452,29 @@ export async function runPiGoal(
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
     (pi: any) =>
-      pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
+      pi.registerTool(
+        createBashWithHardTimeout(
+          sessionCwd,
+          shellRuntime.shellPath ?? undefined,
+          undefined,
+          undefined,
+          async (credentialIds) => {
+            try {
+              let botId = 'default'
+              try {
+                botId = resolveBotId(opts.botId, getSessionEntry(sessionId)?.botId, sessionId)
+              } catch {
+                botId = opts.botId ?? 'default'
+              }
+              const resolved = resolveBotBashCredentials(dataRoot, botId, credentialIds)
+              if (!resolved.ok) return { ok: false, error: resolved.error }
+              return { ok: true, env: resolved.env, secrets: resolved.secrets }
+            } catch (err) {
+              return { ok: false, error: err instanceof Error ? err.message : String(err) }
+            }
+          },
+        ),
+      ),
   ]
   // Capability gates drive the active-tool list the host composes. Each
   // capability's tools + prompt contribution are pack-owned (`extension.js`);

@@ -110,6 +110,14 @@ export type HostToWorker =
   // PORT B: host-side reply to a worker pack-extension hostCall. `slug` is
   // echoed back so the worker can route the value to the requesting pack.
   | { type: 'host_call_result'; requestId: string; slug: string; ok: boolean; value?: unknown; error?: string }
+  | {
+      type: 'resolve_bash_credentials_result'
+      requestId: string
+      ok: boolean
+      env?: Record<string, string>
+      secrets?: string[]
+      error?: string
+    }
   // #117: host-side reply to the worker's ask_user_raise HITL frame.
   | { type: 'ask_user_raise_result'; requestId: string; ok: boolean; answer?: unknown; error?: string }
 
@@ -143,6 +151,7 @@ export type WorkerToHost =
   // the pack so the host can bind it as the caller (and enforce its own
   // allowlist); the reply is host_call_result above. Fail-closed host side.
   | { type: 'host_call'; requestId: string; slug: string; name: string; args?: unknown }
+  | { type: 'resolve_bash_credentials'; requestId: string; credentialIds: string[] }
   // #117: native worker-side ask_question raises HITL through the host.
   | { type: 'ask_user_raise'; requestId: string; payload: unknown }
 

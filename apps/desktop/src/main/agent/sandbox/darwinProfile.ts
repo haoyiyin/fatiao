@@ -161,6 +161,8 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
       const source = `^${toCaseInsensitiveSbplRegex(abs)}([.].*)?$`
       lines.push(`(deny file-write* (regex #"${source}"))`)
     }
+    const botCredentialsSource = `^${toCaseInsensitiveSbplRegex(`${dataRoot}/bots`)}/[^/]+/${toCaseInsensitiveSbplRegex('credentials.enc')}([.].*)?$`
+    lines.push(`(deny file-write* (regex #"${botCredentialsSource}"))`)
     const pluginsRoot = `${dataRoot}/agent/plugins`
     lines.push(
       `(deny file-write* (regex #"^${toCaseInsensitiveSbplRegex(pluginsRoot)}(/.*)?$"))`,

@@ -336,6 +336,7 @@ await checkAsync('[6] deleteBot(botb) completes the frozen step order', async ()
     'disconnect-channels',
     'delete-sessions',
     'cleanup-search-artifacts',
+    'purge-credentials',
     'remove-bot-dir',
     'remove-bot-record',
   ])

@@ -116,6 +116,11 @@ const PATHLESS_READ_TOOLS: ReadonlySet<string> = new Set([
   'plugin_ask_question',
   'memory_search',
   'session_search',
+  // #120 — vault metadata reads and the in-chat HITL credential prompt (the
+  // human is already the gate; no filesystem path).
+  'vault_list',
+  'vault_search',
+  'vault_requestCredential',
 ])
 
 /** The explicit path argument keys a read-only file tool may use. */
@@ -262,6 +267,12 @@ function argsStayInCwd(tokens: string[], cwd: string): boolean {
  */
 export function matchReadOnlyBash(req: ApprovalRequest, cwd: string | undefined): string | null {
   if (!cwd) return null
+  // #120 — bash with vault credential env injection is NEVER a routine read-only
+  // command: it must reach the mandatory human approval gate.
+  const credentialIds = (req.args as { credentialIds?: unknown } | undefined)?.credentialIds
+  if (req.toolName === 'bash' && Array.isArray(credentialIds) && credentialIds.length > 0) {
+    return null
+  }
   const raw = stringArg(req.args, ['command'])
   if (!raw) return null
   const cmd = raw.trim()
@@ -425,6 +436,11 @@ export function routineAllowlistDisabled(): boolean {
  * Never throws: a rule that errors is treated as "no match".
  */
 export function matchRoutineAllowlist(req: ApprovalRequest, ctx: AllowlistCtx): AllowlistRule | null {
+  // #120 — bash carrying credentialIds is never routine; mandatory human card.
+  const credentialIds = (req.args as { credentialIds?: unknown } | undefined)?.credentialIds
+  if (req.toolName === 'bash' && Array.isArray(credentialIds) && credentialIds.length > 0) {
+    return null
+  }
   // External MCP tools (`mcp__<server>__<tool>`) never earn an exemption here.
   // Every rule below answers "which HOST code is running this call" — for a
   // third-party server the answer is "someone else's process", so no rule may

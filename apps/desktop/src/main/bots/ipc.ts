@@ -82,6 +82,18 @@ import {
   type HostMemoryTarget,
 } from './hostMemoryCron'
 import type { BotCronJobView } from './botTools'
+import {
+  createBotCredential,
+  deleteBotCredential,
+  listBotCredentials,
+  revealBotCredentialSecret,
+  updateBotCredential,
+} from './credentials/store'
+import type {
+  BotCredentialCreateInput,
+  BotCredentialMetadata,
+  BotCredentialUpdateInput,
+} from './credentials/types'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; fatiaoCode?: string }
@@ -178,6 +190,64 @@ const CronRemoveParamsSchema = z
   .object({ botId: z.string().min(1).max(64), id: z.string().min(1).max(128) })
   .strict()
 
+// Per-bot encrypted credential vault (#120).
+const CredentialAuthSchemeSchema = z.enum(['bearer', 'header', 'basic'])
+const CredentialIdSchema = z.string().min(1).max(128)
+const VaultBotParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
+const VaultCredentialParamsSchema = z
+  .object({ botId: z.string().min(1).max(64), id: CredentialIdSchema })
+  .strict()
+const CredentialCreateInputSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('login'),
+      label: z.string().min(1).max(200),
+      domains: z.array(z.string().min(1).max(253)).min(1).max(200),
+      username: z.string().min(1).max(512),
+      password: z.string().min(1).max(16_384),
+      notes: z.string().max(4000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('api_key'),
+      label: z.string().min(1).max(200),
+      allowedDomains: z.array(z.string().min(1).max(253)).max(200),
+      authScheme: CredentialAuthSchemeSchema,
+      headerName: z.string().min(1).max(128).optional(),
+      envVarName: z.string().min(1).max(128).optional(),
+      allowBashEnv: z.boolean().optional(),
+      apiKey: z.string().min(1).max(16_384),
+      notes: z.string().max(4000).optional(),
+    })
+    .strict(),
+])
+const CredentialUpdatePatchSchema = z
+  .object({
+    label: z.string().min(1).max(200).optional(),
+    domains: z.array(z.string().min(1).max(253)).min(1).max(200).optional(),
+    username: z.string().min(1).max(512).optional(),
+    password: z.string().min(1).max(16_384).optional(),
+    allowedDomains: z.array(z.string().min(1).max(253)).max(200).optional(),
+    authScheme: CredentialAuthSchemeSchema.optional(),
+    headerName: z.string().min(1).max(128).nullable().optional(),
+    envVarName: z.string().min(1).max(128).nullable().optional(),
+    allowBashEnv: z.boolean().optional(),
+    apiKey: z.string().min(1).max(16_384).optional(),
+    notes: z.string().max(4000).nullable().optional(),
+  })
+  .strict()
+const CredentialCreateParamsSchema = z
+  .object({ botId: z.string().min(1).max(64), input: CredentialCreateInputSchema })
+  .strict()
+const CredentialUpdateParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    id: CredentialIdSchema,
+    patch: CredentialUpdatePatchSchema,
+  })
+  .strict()
+
 function invalidParams(error: z.ZodError): Err {
   const issues = (error.issues as { path: readonly PropertyKey[]; message: string }[])
     .slice(0, 5)
@@ -199,6 +269,24 @@ function storeFailure(error: unknown): Err {
   if (/already exists/.test(message)) return failure(message, 'E_BOT_EXISTS')
   if (/botId|store: id |must be a string/.test(message)) return failure(message, 'E_BOT_ID_UNSAFE')
   return failure(message, 'E_BOT_STORE')
+}
+
+function credentialFailure(error: unknown): Err {
+  const message = error instanceof Error ? error.message : String(error)
+  return failure(message, 'E_BOT_CREDENTIAL')
+}
+
+/** Vault channels are per existing bot (the immutable `default` always counts). */
+function vaultBotGuard(dataRoot: string, botId: string): Err | null {
+  try {
+    assertSafeBotId(botId)
+  } catch (error) {
+    return failure(error instanceof Error ? error.message : String(error), 'E_BOT_ID_UNSAFE')
+  }
+  if (botId !== DEFAULT_BOT_ID && !getBot(dataRoot, botId)) {
+    return failure(`bot "${botId}" does not exist`, 'E_BOT_NOT_FOUND')
+  }
+  return null
 }
 
 // ── Host state (injected at registration, like every other feature module) ──
@@ -574,6 +662,97 @@ export function registerBotsIpc(
       return success(removed)
     } catch (error) {
       return storeFailure(error)
+    }
+  })
+
+  // #120 — per-bot encrypted credential vault (metadata only on list/create/update;
+  // reveal is a separate trusted renderer channel and never logs the secret).
+  ipcMain.handle('bots:credentialsList', async (e, params: unknown): Promise<Result<BotCredentialMetadata[]>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = VaultBotParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const denied = vaultBotGuard(dataRoot, parsed.data.botId)
+      if (denied) return denied
+      return success(listBotCredentials(dataRoot, parsed.data.botId))
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:credentialsCreate', async (e, params: unknown): Promise<Result<BotCredentialMetadata>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = CredentialCreateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const denied = vaultBotGuard(dataRoot, parsed.data.botId)
+      if (denied) return denied
+      const created = createBotCredential(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.input as BotCredentialCreateInput,
+      )
+      return success(created)
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:credentialsUpdate', async (e, params: unknown): Promise<Result<BotCredentialMetadata>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = CredentialUpdateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const denied = vaultBotGuard(dataRoot, parsed.data.botId)
+      if (denied) return denied
+      const updated = updateBotCredential(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.id,
+        parsed.data.patch as BotCredentialUpdateInput,
+      )
+      return success(updated)
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:credentialsDelete', async (e, params: unknown): Promise<Result<{ removed: boolean }>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = VaultCredentialParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const denied = vaultBotGuard(dataRoot, parsed.data.botId)
+      if (denied) return denied
+      const removed = deleteBotCredential(dataRoot, parsed.data.botId, parsed.data.id)
+      return success({ removed })
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:credentialsReveal', async (e, params: unknown): Promise<Result<{ secret: string }>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = VaultCredentialParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const denied = vaultBotGuard(dataRoot, parsed.data.botId)
+      if (denied) return denied
+      const result = revealBotCredentialSecret(dataRoot, parsed.data.botId, parsed.data.id)
+      if (!result.ok) return failure(result.error, 'E_BOT_CREDENTIAL')
+      return success({ secret: result.secret })
+    } catch (error) {
+      return credentialFailure(error)
     }
   })
 }

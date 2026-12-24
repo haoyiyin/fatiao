@@ -151,8 +151,8 @@ if (loaded.windows) {
   const fileNames = [...new Set(findNames(fileSrc))].sort()
   const browserNames = [...new Set(findNames(browserSrc))].sort()
   check('host file tools declare file.search + file.grep', fileNames.join(',') === 'file.grep,file.search')
-  const expectedBrowser = ['browser.open','browser.read','browser.dom','browser.screenshot','browser.getState','browser.back','browser.forward','browser.reload','browser.close','browser.click','browser.type','browser.listSiteTools','browser.callSiteTool'].sort()
-  check('host browser tools declare the 13 browser.* tools', JSON.stringify(browserNames) === JSON.stringify(expectedBrowser))
+  const expectedBrowser = ['browser.open','browser.read','browser.dom','browser.screenshot','browser.getState','browser.back','browser.forward','browser.reload','browser.close','browser.click','browser.type','browser.fillCredential','browser.listSiteTools','browser.callSiteTool'].sort()
+  check('host browser tools declare the 14 browser.* tools', JSON.stringify(browserNames) === JSON.stringify(expectedBrowser))
 }
 // clipboard retired with the clipboard pack (removed 2026-09-29): nothing may
 // re-declare the family without also re-owning the clipboard capability. The

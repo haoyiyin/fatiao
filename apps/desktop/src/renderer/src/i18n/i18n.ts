@@ -503,6 +503,94 @@ export type MessageKey =
   | 'bot.channels.bindFailed'
   | 'bot.channels.unbind'
   | 'bot.channels.unbound'
+  | 'bot.tab.credentials'
+  | 'bot.delete.impact.credentials'
+  | 'bot.credentials.section.logins'
+  | 'bot.credentials.section.apiKeys'
+  | 'bot.credentials.addLogin'
+  | 'bot.credentials.addApiKey'
+  | 'bot.credentials.empty.logins'
+  | 'bot.credentials.empty.apiKeys'
+  | 'bot.credentials.label'
+  | 'bot.credentials.kind'
+  | 'bot.credentials.kind.login'
+  | 'bot.credentials.kind.apiKey'
+  | 'bot.credentials.domains'
+  | 'bot.credentials.allowedDomains'
+  | 'bot.credentials.domainsHint'
+  | 'bot.credentials.domainsPlaceholder'
+  | 'bot.credentials.username'
+  | 'bot.credentials.password'
+  | 'bot.credentials.passwordPlaceholder'
+  | 'bot.credentials.passwordKeepHint'
+  | 'bot.credentials.apiKey'
+  | 'bot.credentials.apiKeyPlaceholder'
+  | 'bot.credentials.apiKeyKeepHint'
+  | 'bot.credentials.authScheme'
+  | 'bot.credentials.authScheme.bearer'
+  | 'bot.credentials.authScheme.header'
+  | 'bot.credentials.authScheme.basic'
+  | 'bot.credentials.headerName'
+  | 'bot.credentials.envVarName'
+  | 'bot.credentials.allowBashEnv'
+  | 'bot.credentials.envHint'
+  | 'bot.credentials.bashEnvBadge'
+  | 'bot.credentials.notes'
+  | 'bot.credentials.notesPlaceholder'
+  | 'bot.credentials.reveal'
+  | 'bot.credentials.hide'
+  | 'bot.credentials.copy'
+  | 'bot.credentials.copied'
+  | 'bot.credentials.copyFailed'
+  | 'bot.credentials.edit'
+  | 'bot.credentials.delete'
+  | 'bot.credentials.deleteConfirm'
+  | 'bot.credentials.createTitle'
+  | 'bot.credentials.editTitle'
+  | 'bot.credentials.save'
+  | 'bot.credentials.saved'
+  | 'bot.credentials.saveFailed'
+  | 'bot.credentials.deleted'
+  | 'bot.credentials.deleteFailed'
+  | 'bot.credentials.loadFailed'
+  | 'bot.credentials.revealFailed'
+  | 'bot.credentials.validation.label'
+  | 'bot.credentials.validation.domains'
+  | 'bot.credentials.validation.username'
+  | 'bot.credentials.validation.password'
+  | 'bot.credentials.validation.apiKey'
+  | 'bot.credentials.validation.headerName'
+  | 'bot.credentials.validation.envVar'
+  | 'vault.prompt.title.create'
+  | 'vault.prompt.title.update'
+  | 'vault.prompt.kind.login'
+  | 'vault.prompt.kind.apiKey'
+  | 'vault.prompt.reason'
+  | 'vault.prompt.notice'
+  | 'vault.prompt.label'
+  | 'vault.prompt.domains'
+  | 'vault.prompt.username'
+  | 'vault.prompt.authScheme'
+  | 'vault.prompt.authScheme.bearer'
+  | 'vault.prompt.authScheme.header'
+  | 'vault.prompt.authScheme.basic'
+  | 'vault.prompt.headerName'
+  | 'vault.prompt.allowBashEnv'
+  | 'vault.prompt.envVarName'
+  | 'vault.prompt.secret.login'
+  | 'vault.prompt.secret.apiKey'
+  | 'vault.prompt.secretPlaceholder'
+  | 'vault.prompt.secretKeepHint'
+  | 'vault.prompt.notes'
+  | 'vault.prompt.save'
+  | 'vault.prompt.cancel'
+  | 'vault.prompt.failed'
+  | 'vault.prompt.validation.label'
+  | 'vault.prompt.validation.domains'
+  | 'vault.prompt.validation.username'
+  | 'vault.prompt.validation.headerName'
+  | 'vault.prompt.validation.envVar'
+  | 'vault.prompt.validation.secret'
   // #256 — unified participants: the human seat, external CLI agents and the
   // progress stream a CLI turn emits while it is still running.
   | 'mention.title'
@@ -1672,6 +1760,94 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.bindFailed': '绑定失败',
   'bot.channels.unbind': '解绑',
   'bot.channels.unbound': '已解绑',
+  'bot.tab.credentials': "凭据",
+  'bot.delete.impact.credentials': "密钥凭据",
+  'bot.credentials.section.logins': "网站登录",
+  'bot.credentials.section.apiKeys': "API 密钥",
+  'bot.credentials.addLogin': "添加登录",
+  'bot.credentials.addApiKey': "添加 API 密钥",
+  'bot.credentials.empty.logins': "还没有网站登录",
+  'bot.credentials.empty.apiKeys': "还没有 API 密钥",
+  'bot.credentials.label': "名称",
+  'bot.credentials.kind': "类型",
+  'bot.credentials.kind.login': "网站登录",
+  'bot.credentials.kind.apiKey': "API 密钥",
+  'bot.credentials.domains': "域名",
+  'bot.credentials.allowedDomains': "允许的域名",
+  'bot.credentials.domainsHint': "用逗号或换行分隔多个域名。",
+  'bot.credentials.domainsPlaceholder': "example.com, app.example.com",
+  'bot.credentials.username': "用户名",
+  'bot.credentials.password': "密码",
+  'bot.credentials.passwordPlaceholder': "输入密码",
+  'bot.credentials.passwordKeepHint': "留空则保留现有密码。",
+  'bot.credentials.apiKey': "API 密钥",
+  'bot.credentials.apiKeyPlaceholder': "输入 API 密钥",
+  'bot.credentials.apiKeyKeepHint': "留空则保留现有密钥。",
+  'bot.credentials.authScheme': "认证方式",
+  'bot.credentials.authScheme.bearer': "Bearer",
+  'bot.credentials.authScheme.header': "自定义请求头",
+  'bot.credentials.authScheme.basic': "Basic",
+  'bot.credentials.headerName': "请求头名称",
+  'bot.credentials.envVarName': "环境变量名",
+  'bot.credentials.allowBashEnv': "允许注入 bash 环境变量",
+  'bot.credentials.envHint': "使用大写字母、数字和下划线，且以字母或下划线开头。",
+  'bot.credentials.bashEnvBadge': "Bash 环境变量",
+  'bot.credentials.notes': "备注",
+  'bot.credentials.notesPlaceholder': "可选备注",
+  'bot.credentials.reveal': "显示",
+  'bot.credentials.hide': "隐藏",
+  'bot.credentials.copy': "复制",
+  'bot.credentials.copied': "已复制到剪贴板",
+  'bot.credentials.copyFailed': "复制失败",
+  'bot.credentials.edit': "编辑",
+  'bot.credentials.delete': "删除",
+  'bot.credentials.deleteConfirm': "确定删除此凭据？",
+  'bot.credentials.createTitle': "添加凭据",
+  'bot.credentials.editTitle': "编辑凭据",
+  'bot.credentials.save': "保存",
+  'bot.credentials.saved': "已保存",
+  'bot.credentials.saveFailed': "保存失败",
+  'bot.credentials.deleted': "已删除",
+  'bot.credentials.deleteFailed': "删除失败",
+  'bot.credentials.loadFailed': "加载凭据失败",
+  'bot.credentials.revealFailed': "无法显示密钥",
+  'bot.credentials.validation.label': "名称为必填项",
+  'bot.credentials.validation.domains': "至少需要一个域名",
+  'bot.credentials.validation.username': "用户名为必填项",
+  'bot.credentials.validation.password': "密码为必填项",
+  'bot.credentials.validation.apiKey': "API 密钥为必填项",
+  'bot.credentials.validation.headerName': "自定义请求头需要填写请求头名称",
+  'bot.credentials.validation.envVar': "请使用大写字母、数字和下划线，并以字母或下划线开头",
+  'vault.prompt.title.create': "添加凭据到保险库",
+  'vault.prompt.title.update': "更新保险库凭据",
+  'vault.prompt.kind.login': "网站登录",
+  'vault.prompt.kind.apiKey': "API 密钥",
+  'vault.prompt.reason': "原因",
+  'vault.prompt.notice': "密钥会在本地加密保存到此 Bot 的保险库，绝不会发送给模型。",
+  'vault.prompt.label': "名称",
+  'vault.prompt.domains': "域名",
+  'vault.prompt.username': "用户名",
+  'vault.prompt.authScheme': "认证方式",
+  'vault.prompt.authScheme.bearer': "Bearer",
+  'vault.prompt.authScheme.header': "自定义请求头",
+  'vault.prompt.authScheme.basic': "Basic",
+  'vault.prompt.headerName': "请求头名称",
+  'vault.prompt.allowBashEnv': "允许注入 bash 环境变量",
+  'vault.prompt.envVarName': "环境变量名",
+  'vault.prompt.secret.login': "密码",
+  'vault.prompt.secret.apiKey': "API 密钥",
+  'vault.prompt.secretPlaceholder': "输入密钥",
+  'vault.prompt.secretKeepHint': "留空则保留现有密钥",
+  'vault.prompt.notes': "备注",
+  'vault.prompt.save': "保存到保险库",
+  'vault.prompt.cancel': "取消",
+  'vault.prompt.failed': "保存凭据失败",
+  'vault.prompt.validation.label': "名称为必填项",
+  'vault.prompt.validation.domains': "至少需要一个域名",
+  'vault.prompt.validation.username': "用户名为必填项",
+  'vault.prompt.validation.headerName': "自定义请求头需要填写请求头名称",
+  'vault.prompt.validation.envVar': "请使用大写字母、数字和下划线，并以字母或下划线开头",
+  'vault.prompt.validation.secret': "密钥为必填项",
   'mention.title': '提及 Bot',
   'a2a.trace': 'Bot 协作',
   'nav.newSession': '新建会话',
@@ -2855,6 +3031,94 @@ const en: Record<MessageKey, string> = {
   'bot.channels.bindFailed': 'Could not bind',
   'bot.channels.unbind': 'Unbind',
   'bot.channels.unbound': 'Unbound',
+  'bot.tab.credentials': "Credentials",
+  'bot.delete.impact.credentials': "Vault credentials",
+  'bot.credentials.section.logins': "Website Logins",
+  'bot.credentials.section.apiKeys': "API Keys",
+  'bot.credentials.addLogin': "Add login",
+  'bot.credentials.addApiKey': "Add API key",
+  'bot.credentials.empty.logins': "No website logins yet",
+  'bot.credentials.empty.apiKeys': "No API keys yet",
+  'bot.credentials.label': "Label",
+  'bot.credentials.kind': "Type",
+  'bot.credentials.kind.login': "Website login",
+  'bot.credentials.kind.apiKey': "API key",
+  'bot.credentials.domains': "Domains",
+  'bot.credentials.allowedDomains': "Allowed domains",
+  'bot.credentials.domainsHint': "Separate domains with commas or new lines.",
+  'bot.credentials.domainsPlaceholder': "example.com, app.example.com",
+  'bot.credentials.username': "Username",
+  'bot.credentials.password': "Password",
+  'bot.credentials.passwordPlaceholder': "Enter password",
+  'bot.credentials.passwordKeepHint': "Leave blank to keep the existing password.",
+  'bot.credentials.apiKey': "API key",
+  'bot.credentials.apiKeyPlaceholder': "Enter API key",
+  'bot.credentials.apiKeyKeepHint': "Leave blank to keep the existing key.",
+  'bot.credentials.authScheme': "Auth scheme",
+  'bot.credentials.authScheme.bearer': "Bearer",
+  'bot.credentials.authScheme.header': "Custom header",
+  'bot.credentials.authScheme.basic': "Basic",
+  'bot.credentials.headerName': "Header name",
+  'bot.credentials.envVarName': "Environment variable",
+  'bot.credentials.allowBashEnv': "Allow bash environment injection",
+  'bot.credentials.envHint': "Uppercase letters, digits and underscores; must start with a letter or underscore.",
+  'bot.credentials.bashEnvBadge': "Bash env",
+  'bot.credentials.notes': "Notes",
+  'bot.credentials.notesPlaceholder': "Optional notes",
+  'bot.credentials.reveal': "Reveal",
+  'bot.credentials.hide': "Hide",
+  'bot.credentials.copy': "Copy",
+  'bot.credentials.copied': "Copied to clipboard",
+  'bot.credentials.copyFailed': "Could not copy",
+  'bot.credentials.edit': "Edit",
+  'bot.credentials.delete': "Delete",
+  'bot.credentials.deleteConfirm': "Delete this credential?",
+  'bot.credentials.createTitle': "Add credential",
+  'bot.credentials.editTitle': "Edit credential",
+  'bot.credentials.save': "Save",
+  'bot.credentials.saved': "Saved",
+  'bot.credentials.saveFailed': "Could not save",
+  'bot.credentials.deleted': "Deleted",
+  'bot.credentials.deleteFailed': "Could not delete",
+  'bot.credentials.loadFailed': "Could not load credentials",
+  'bot.credentials.revealFailed': "Could not reveal secret",
+  'bot.credentials.validation.label': "Label is required",
+  'bot.credentials.validation.domains': "At least one domain is required",
+  'bot.credentials.validation.username': "Username is required",
+  'bot.credentials.validation.password': "Password is required",
+  'bot.credentials.validation.apiKey': "API key is required",
+  'bot.credentials.validation.headerName': "Header name is required for a custom header",
+  'bot.credentials.validation.envVar': "Use uppercase letters, digits and underscores; start with a letter or underscore",
+  'vault.prompt.title.create': "Add Credential to Vault",
+  'vault.prompt.title.update': "Update Vault Credential",
+  'vault.prompt.kind.login': "Website login",
+  'vault.prompt.kind.apiKey': "API key",
+  'vault.prompt.reason': "Reason",
+  'vault.prompt.notice': "Encrypted locally into this bot’s vault. The secret is never sent to the model.",
+  'vault.prompt.label': "Label",
+  'vault.prompt.domains': "Domains",
+  'vault.prompt.username': "Username",
+  'vault.prompt.authScheme': "Auth scheme",
+  'vault.prompt.authScheme.bearer': "Bearer",
+  'vault.prompt.authScheme.header': "Custom header",
+  'vault.prompt.authScheme.basic': "Basic",
+  'vault.prompt.headerName': "Header name",
+  'vault.prompt.allowBashEnv': "Allow bash environment injection",
+  'vault.prompt.envVarName': "Environment variable",
+  'vault.prompt.secret.login': "Password",
+  'vault.prompt.secret.apiKey': "API key",
+  'vault.prompt.secretPlaceholder': "Enter secret",
+  'vault.prompt.secretKeepHint': "Leave blank to keep the existing secret",
+  'vault.prompt.notes': "Notes",
+  'vault.prompt.save': "Save to Vault",
+  'vault.prompt.cancel': "Cancel",
+  'vault.prompt.failed': "Could not save the credential",
+  'vault.prompt.validation.label': "Label is required",
+  'vault.prompt.validation.domains': "At least one domain is required",
+  'vault.prompt.validation.username': "Username is required",
+  'vault.prompt.validation.headerName': "Header name is required for a custom header",
+  'vault.prompt.validation.envVar': "Use uppercase letters, digits and underscores; start with a letter or underscore",
+  'vault.prompt.validation.secret': "Secret is required",
   'mention.title': 'Mention a bot',
   'a2a.trace': 'Bot handoff',
   'nav.newSession': 'New chat',

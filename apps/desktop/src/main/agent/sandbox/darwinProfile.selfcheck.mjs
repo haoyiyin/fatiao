@@ -150,6 +150,9 @@ function writeSubpaths(profile) {
     '/data/agent/MCP.JSON',
     '/data/agent/Plugins/foo/backend.js',
     '/data/agent/Plugins/foo/plugin.json',
+    '/data/bots/bot-qa/credentials.enc',
+    '/data/bots/bot-qa/credentials.enc.tmp',
+    '/data/bots/Bot-QA/Credentials.ENC',
   ]
   for (const target of denied) {
     check(writeDecision(target) === false, `Seatbelt DENIES write: ${target}`)
@@ -163,6 +166,37 @@ function writeSubpaths(profile) {
   ]
   for (const target of allowed) {
     check(writeDecision(target) === true, `Seatbelt ALLOWS write: ${target}`)
+  }
+}
+
+// (e2) per-bot encrypted vault deny regex sits after the root allows and
+//      matches credentials.enc + atomic/backup siblings only (memory stays open).
+{
+  const dataRoot = '/data'
+  const profile = buildDarwinProfile({
+    writableRoots: [`${dataRoot}/sessions`, `${dataRoot}/bots`],
+    dataRoot,
+  })
+  const lines = profile.split('\n')
+  const allowIdx = lines.findIndex((l) => l.startsWith('(allow file-write* ') && l.includes('(subpath "/data/bots")'))
+  const regexes = []
+  for (let i = 0; i < lines.length; i++) {
+    for (const m of lines[i].matchAll(/\(regex #"((?:[^"\\]|\\.)*)"\)/g)) {
+      regexes.push({ idx: i, src: m[1].replace(/\\"/g, '"') })
+    }
+  }
+  const vaultRegex = regexes.find((r) => {
+    try { return new RegExp(r.src).test('/data/bots/bot-qa/credentials.enc') } catch { return false }
+  })
+  check(!!vaultRegex, 'per-bot credentials.enc deny regex is emitted')
+  check(!!vaultRegex && allowIdx !== -1 && vaultRegex.idx > allowIdx, 'vault deny regex comes after the bots write-allow')
+  if (vaultRegex) {
+    const re = new RegExp(vaultRegex.src)
+    check(re.test('/data/bots/bot-qa/credentials.enc'), 'vault regex matches credentials.enc')
+    check(re.test('/data/bots/bot-qa/credentials.enc.tmp'), 'vault regex matches credentials.enc.tmp')
+    check(re.test('/data/bots/bot-qa/credentials.enc.bak-1'), 'vault regex matches credentials.enc backup sibling')
+    check(re.test('/data/bots/BOT-QA/Credentials.ENC'), 'vault regex matches case variants')
+    check(!re.test('/data/bots/bot-qa/memory/MEMORY.md'), 'vault regex does not match memory/MEMORY.md')
   }
 }
 

@@ -198,6 +198,53 @@ function send(msg: WorkerToHost): void {
   process.stdout.write(encode(msg))
 }
 
+type BashCredentialResolution =
+  | { ok: true; env: Record<string, string>; secrets: string[] }
+  | { ok: false; error: string }
+
+type PendingBashCredentialRequest = {
+  resolve: (result: BashCredentialResolution) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+const pendingBashCredentialRequests = new Map<string, PendingBashCredentialRequest>()
+const BASH_CREDENTIAL_RESOLVE_TIMEOUT_MS = 60_000
+
+/** Ask the HOST to resolve bash-env credential ids (host owns the vault + bot id). */
+function requestWorkerBashCredentials(credentialIds: readonly string[]): Promise<BashCredentialResolution> {
+  if (!Array.isArray(credentialIds) || credentialIds.length === 0) {
+    return Promise.resolve({ ok: false, error: 'credentialIds must be a non-empty array' })
+  }
+  const requestId = randomUUID()
+  return new Promise<BashCredentialResolution>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingBashCredentialRequests.delete(requestId)
+      resolve({ ok: false, error: 'credential resolution timed out' })
+    }, BASH_CREDENTIAL_RESOLVE_TIMEOUT_MS)
+    timer.unref?.()
+    pendingBashCredentialRequests.set(requestId, { resolve, timer })
+    try {
+      send({
+        type: 'resolve_bash_credentials',
+        requestId,
+        credentialIds: [...credentialIds],
+      })
+    } catch (err) {
+      clearTimeout(timer)
+      pendingBashCredentialRequests.delete(requestId)
+      resolve({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    }
+  })
+}
+
+function rejectAllBashCredentialRequests(reason: string): void {
+  for (const [, p] of pendingBashCredentialRequests) {
+    clearTimeout(p.timer)
+    p.resolve({ ok: false, error: reason })
+  }
+  pendingBashCredentialRequests.clear()
+}
+
 /**
  * Pack return value → pi tool result text (mirrors invokePluginTool's agent-seat
  * wrapper): string verbatim, undefined → 'ok', anything else JSON.
@@ -429,6 +476,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // resident across runs, so a new runId must restart turns at #1).
   activeRunId = runId
   workerResetTurn(sessionId, runId)
+  rejectAllBashCredentialRequests('run superseded')
 
   const dataRoot = resolveDataRoot()
   const llm = resolveLlmConfig({ dataRoot, botId: start.botId })
@@ -637,7 +685,16 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   const childFactories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(bridgedToolNames, bridge, toolParameters, toolDescriptions, (start as { toolTimeouts?: Record<string, number> }).toolTimeouts),
-    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
+    (pi: any) =>
+      pi.registerTool(
+        createBashWithHardTimeout(
+          sessionCwd,
+          shellRuntime.shellPath ?? undefined,
+          undefined,
+          undefined,
+          (credentialIds) => requestWorkerBashCredentials(credentialIds),
+        ),
+      ),
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...bridgedToolNames]
 
@@ -1632,6 +1689,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // PORT B: fail-closed any in-flight pack host call so a pack awaiting a
     // host reply cannot leak a promise across runs.
     rejectAllWorkerHostCalls('session ended')
+    rejectAllBashCredentialRequests('session ended')
     // Do NOT null the singleton — keep instance for next run's closure validity.
     // Clear sender so stray late tool_result before next setSender is dropped.
     bridge.clearSender()
@@ -1777,6 +1835,23 @@ function main(): void {
     // tool_result — route to bridge
     if (!busy && msg.type !== 'start' && msg.type !== 'tool_result') {
       // ignore; maybe a stray tool_result from a prior session
+    }
+
+    if (msg.type === 'resolve_bash_credentials_result') {
+      const pendingReq = pendingBashCredentialRequests.get(msg.requestId)
+      if (pendingReq) {
+        clearTimeout(pendingReq.timer)
+        pendingBashCredentialRequests.delete(msg.requestId)
+        if (msg.ok && msg.env && typeof msg.env === 'object') {
+          const secrets = Array.isArray(msg.secrets)
+            ? msg.secrets.filter((s): s is string => typeof s === 'string')
+            : []
+          pendingReq.resolve({ ok: true, env: msg.env, secrets })
+        } else {
+          pendingReq.resolve({ ok: false, error: msg.error || 'credential resolution denied' })
+        }
+      }
+      return
     }
 
     if (msg.type === 'host_call_result') {

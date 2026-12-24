@@ -49,6 +49,7 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
+import VaultPromptCard from './VaultPromptCard'
 import { AskUserDockCard } from './AskUserDockCard'
 import { TodoDockCard } from './TodoDockCard'
 import { SubagentDockCard } from './SubagentDockCard'
@@ -1413,6 +1414,7 @@ export default function ChatComposer({
           canSendNow={queueBusy}
         />
       )}
+      <VaultPromptCard sessionId={store.activeSessionId} locale={locale} />
       <div className="ft-input-dock-scroll">
         <HostSlotOutlet
           name="conversation.input.dock"
