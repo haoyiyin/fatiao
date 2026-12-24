@@ -408,6 +408,35 @@ export type MessageKey =
   | 'oauth.sharing.giftCardDeleteFailed'
   | 'oauth.sharing.giftCardCreateSuccess'
   | 'oauth.sharing.giftCardLimitReached'
+  | 'oauth.sharing.giftCardFacePickerLabel'
+  | 'oauth.sharing.giftCardFaceCrimson'
+  | 'oauth.sharing.giftCardFaceObsidian'
+  | 'oauth.sharing.giftCardFaceStarlight'
+  | 'oauth.sharing.giftCardFaceEmerald'
+  | 'oauth.sharing.giftCardFaceChampagne'
+  | 'oauth.sharing.giftCardFaceLantern'
+  | 'oauth.sharing.giftCardCanvasBadge'
+  | 'oauth.sharing.giftCardCanvasAmount'
+  | 'oauth.sharing.giftCardCanvasCode'
+  | 'oauth.sharing.giftCardCanvasRedeemUrl'
+  | 'oauth.sharing.giftCardCanvasScanCaption'
+  | 'oauth.sharing.giftCardDownloadPng'
+  | 'oauth.sharing.giftCardShareImage'
+  | 'oauth.sharing.giftCardCopyRedeemLink'
+  | 'oauth.sharing.giftCardCopyShareText'
+  | 'oauth.sharing.giftCardLargePreview'
+  | 'oauth.sharing.giftCardCardImage'
+  | 'oauth.sharing.giftCardHideAmount'
+  | 'oauth.sharing.giftCardMaskCode'
+  | 'oauth.sharing.giftCardPreviewTitle'
+  | 'oauth.sharing.giftCardImageSaved'
+  | 'oauth.sharing.giftCardImageSaveCanceled'
+  | 'oauth.sharing.giftCardImageCopied'
+  | 'oauth.sharing.giftCardRedeemLinkCopied'
+  | 'oauth.sharing.giftCardShareTextCopied'
+  | 'oauth.sharing.giftCardImageFailed'
+  | 'oauth.sharing.giftCardShareText'
+  | 'oauth.sharing.giftCardShareTextNoAmount'
   | 'oauth.chatgpt.downgradeNotice'
   | 'oauth.chatgpt.downgradeNoticeActual'
   | 'oauth.chatgpt.downgradeNoticeProbe'
@@ -1778,6 +1807,35 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.giftCardDeleteFailed': '删除礼品卡失败，请稍后再试。',
   'oauth.sharing.giftCardCreateSuccess': '礼品卡创建成功。',
   'oauth.sharing.giftCardLimitReached': '生效中的礼品卡已达上限 {max} 张。',
+  'oauth.sharing.giftCardFacePickerLabel': '卡面风格',
+  'oauth.sharing.giftCardFaceCrimson': '圣诞绯红',
+  'oauth.sharing.giftCardFaceObsidian': '曜石鎏金',
+  'oauth.sharing.giftCardFaceStarlight': '星夜蓝',
+  'oauth.sharing.giftCardFaceEmerald': '翡翠松绿',
+  'oauth.sharing.giftCardFaceChampagne': '香槟金',
+  'oauth.sharing.giftCardFaceLantern': '灯火紫',
+  'oauth.sharing.giftCardCanvasBadge': '礼品卡',
+  'oauth.sharing.giftCardCanvasAmount': '金额',
+  'oauth.sharing.giftCardCanvasCode': '礼品卡兑换码',
+  'oauth.sharing.giftCardCanvasRedeemUrl': '兑换链接',
+  'oauth.sharing.giftCardCanvasScanCaption': '扫码自动填充并兑换',
+  'oauth.sharing.giftCardDownloadPng': '下载 PNG',
+  'oauth.sharing.giftCardShareImage': '分享 / 复制图片',
+  'oauth.sharing.giftCardCopyRedeemLink': '复制兑换链接',
+  'oauth.sharing.giftCardCopyShareText': '复制分享文案',
+  'oauth.sharing.giftCardLargePreview': '大图预览',
+  'oauth.sharing.giftCardCardImage': '卡面图片',
+  'oauth.sharing.giftCardHideAmount': '隐藏金额',
+  'oauth.sharing.giftCardMaskCode': '隐藏兑换码',
+  'oauth.sharing.giftCardPreviewTitle': '礼品卡预览',
+  'oauth.sharing.giftCardImageSaved': '图片已保存。',
+  'oauth.sharing.giftCardImageSaveCanceled': '已取消保存。',
+  'oauth.sharing.giftCardImageCopied': '图片已复制。',
+  'oauth.sharing.giftCardRedeemLinkCopied': '兑换链接已复制。',
+  'oauth.sharing.giftCardShareTextCopied': '分享文案已复制。',
+  'oauth.sharing.giftCardImageFailed': '图片操作失败，请稍后再试。',
+  'oauth.sharing.giftCardShareText': 'FatiaoAI 礼品卡 {amount}\n兑换码：{code}\n兑换链接：{url}',
+  'oauth.sharing.giftCardShareTextNoAmount': 'FatiaoAI 礼品卡\n兑换码：{code}\n兑换链接：{url}',
   'oauth.chatgpt.downgradeNotice': '已检测到 ChatGPT 降智（请求 {requested} → 实际 {actual}），后台已跳过共享调用并暂停本地使用，恢复后自动恢复。',
   'oauth.chatgpt.downgradeNoticeActual': '已检测到 ChatGPT 降智（实际模型：{actual}），后台已跳过共享调用并暂停本地使用，恢复后自动恢复。',
   'oauth.chatgpt.downgradeNoticeProbe': '已检测到 ChatGPT 降智（主动探测未通过：{requested}），后台已跳过共享调用并暂停本地使用，恢复后自动恢复。',
@@ -3160,6 +3218,35 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.giftCardDeleteFailed': 'Could not delete the gift card. Please try again.',
   'oauth.sharing.giftCardCreateSuccess': 'Gift card created.',
   'oauth.sharing.giftCardLimitReached': 'You have reached the maximum of {max} active gift cards.',
+  'oauth.sharing.giftCardFacePickerLabel': 'Card face',
+  'oauth.sharing.giftCardFaceCrimson': 'Crimson',
+  'oauth.sharing.giftCardFaceObsidian': 'Obsidian',
+  'oauth.sharing.giftCardFaceStarlight': 'Starlight',
+  'oauth.sharing.giftCardFaceEmerald': 'Emerald',
+  'oauth.sharing.giftCardFaceChampagne': 'Champagne',
+  'oauth.sharing.giftCardFaceLantern': 'Lantern',
+  'oauth.sharing.giftCardCanvasBadge': 'Gift Card',
+  'oauth.sharing.giftCardCanvasAmount': 'Amount',
+  'oauth.sharing.giftCardCanvasCode': 'Gift card code',
+  'oauth.sharing.giftCardCanvasRedeemUrl': 'Redeem URL',
+  'oauth.sharing.giftCardCanvasScanCaption': 'Scan to auto-fill & redeem',
+  'oauth.sharing.giftCardDownloadPng': 'Download PNG',
+  'oauth.sharing.giftCardShareImage': 'Share / Copy Image',
+  'oauth.sharing.giftCardCopyRedeemLink': 'Copy Redeem Link',
+  'oauth.sharing.giftCardCopyShareText': 'Copy Share Text',
+  'oauth.sharing.giftCardLargePreview': 'Large Preview',
+  'oauth.sharing.giftCardCardImage': 'Card Image',
+  'oauth.sharing.giftCardHideAmount': 'Hide amount',
+  'oauth.sharing.giftCardMaskCode': 'Mask code',
+  'oauth.sharing.giftCardPreviewTitle': 'Gift Card Preview',
+  'oauth.sharing.giftCardImageSaved': 'Image saved.',
+  'oauth.sharing.giftCardImageSaveCanceled': 'Save canceled.',
+  'oauth.sharing.giftCardImageCopied': 'Image copied.',
+  'oauth.sharing.giftCardRedeemLinkCopied': 'Redeem link copied.',
+  'oauth.sharing.giftCardShareTextCopied': 'Share text copied.',
+  'oauth.sharing.giftCardImageFailed': 'Could not complete the image action. Please try again.',
+  'oauth.sharing.giftCardShareText': 'FatiaoAI Gift Card {amount}\nCode: {code}\nRedeem: {url}',
+  'oauth.sharing.giftCardShareTextNoAmount': 'FatiaoAI Gift Card\nCode: {code}\nRedeem: {url}',
   'oauth.chatgpt.downgradeNotice': 'ChatGPT downgrade detected ({requested} -> {actual}). Sharing requests are skipped in the background and local use is paused until recovered.',
   'oauth.chatgpt.downgradeNoticeActual': 'ChatGPT downgrade detected (actual model: {actual}). Sharing requests are skipped in the background and local use is paused until recovered.',
   'oauth.chatgpt.downgradeNoticeProbe': 'ChatGPT downgrade detected (active probe failed on {requested}). Sharing requests are skipped in the background and local use is paused until recovered.',

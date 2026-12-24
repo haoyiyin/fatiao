@@ -7,6 +7,7 @@
  * All return `{ ok: true, value }` or `{ ok: false, message }`.
  */
 import { ipcMain, type BrowserWindow } from 'electron'
+import { writeFile } from 'node:fs/promises'
 import { isTrustedSenderForEvent } from '../../ipcSender'
 import { z } from 'zod'
 import type { QuotaSnapshot, OAuthProviderStatus } from './types'
@@ -46,11 +47,26 @@ import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
 import { sanitizeOAuthError } from './providers/shared'
 import {
+  saveGiftCardPngImage,
+  copyGiftCardPngImage,
+} from './giftCardImageIpc'
+import {
   fetchFatiaoAiPublicCatalog,
   sendFatiaoAiSteamBindEmailCode,
   toFatiaoAiOAuthModels,
   type FatiaoAiPublicCatalogSnapshot,
 } from './providers/fatiaoai'
+
+// Electron 44's bundled typings describe the newer ClipboardItem surface and omit
+// the legacy `writeImage` method, while the runtime contract for gift card copy
+// uses it. Keep the call typed without weakening the rest of the handler.
+declare global {
+  namespace Electron {
+    interface Clipboard {
+      writeImage(image: NativeImage): void
+    }
+  }
+}
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -536,6 +552,44 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const parsed = z.object({ code: z.string().min(1).max(64) }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await fatiaoAiRedeemGiftCard(parsed.data))
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:sharingSaveGiftCardImage', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        pngBase64: z.string().min(1).max(6_000_000),
+        defaultFileName: z.string().max(128).optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { dialog } = await import('electron')
+      const win = getMainWindow()
+      const result = await saveGiftCardPngImage(parsed.data, {
+        showSaveDialog: async (options) => {
+          if (win && !win.isDestroyed()) return dialog.showSaveDialog(win, options)
+          return dialog.showSaveDialog(options)
+        },
+        writeFile: async (filePath, data) => { await writeFile(filePath, data) },
+      })
+      return success(result)
+    } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
+  })
+  ipcMain.handle('modelAuth:sharingCopyGiftCardImage', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        pngBase64: z.string().min(1).max(6_000_000),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { clipboard, nativeImage } = await import('electron')
+      const result = await copyGiftCardPngImage(parsed.data, {
+        writeClipboardPng: (pngBuffer) => {
+          const image = nativeImage.createFromBuffer(pngBuffer)
+          if (!image || image.isEmpty()) throw new Error('Could not decode gift card PNG image')
+          clipboard.writeImage(image)
+        },
+      })
+      return success(result)
     } catch (err) { return failure(scrubGiftCardCodes(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))) }
   })
 

@@ -146,6 +146,8 @@ let deleteGiftCardHandler = async () => ({
   ok: true,
   value: { status: baseSnapshot() },
 })
+let saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: true } })
+let copyGiftCardImageHandler = async () => ({ ok: true, value: { copied: true } })
 let setPayoutAddressHandler = async (params) => {
   const boundEmail = params.email ?? currentSnapshot.boundEmail ?? 'owner@example.com'
   const emailNewlyBound = !!params.email
@@ -212,6 +214,14 @@ globalThis.window = {
       calls.push({ method: 'modelAuthSharingDeleteGiftCard', params })
       return deleteGiftCardHandler(params)
     },
+    modelAuthSharingSaveGiftCardImage: async (params) => {
+      calls.push({ method: 'modelAuthSharingSaveGiftCardImage', params })
+      return saveGiftCardImageHandler(params)
+    },
+    modelAuthSharingCopyGiftCardImage: async (params) => {
+      calls.push({ method: 'modelAuthSharingCopyGiftCardImage', params })
+      return copyGiftCardImageHandler(params)
+    },
     modelAuthFatiaoAiRedeemGiftCard: async (params) => {
       calls.push({ method: 'modelAuthFatiaoAiRedeemGiftCard', params })
       return { ok: true }
@@ -225,6 +235,13 @@ globalThis.window = {
 
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
 const { isSharingEligibleProvider } = await import('./quotaRingModel.ts')
+const {
+  GIFT_CARD_FACES,
+  buildGiftCardRedeemUrl,
+  buildGiftCardShareText,
+  giftCardFaceGradient,
+  maskGiftCardCode,
+} = await import('./giftCardCanvas.ts')
 const {
   FatiaoSharingModal,
   classifyPayoutStatus,
@@ -1840,6 +1857,419 @@ try {
       return true
     })())
 
+
+  // ── Lane 2: gift card canvas, face picking and image actions ──────────────
+  console.log('\n[18] gift card face picker + post-create inline preview')
+  const makeFakeCanvas = () => {
+    const calls = []
+    const texts = []
+    const ctx = {
+      fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
+      textBaseline: 'alphabetic', globalAlpha: 1, lineCap: 'butt',
+      save() {}, restore() {}, clip() {}, beginPath() {}, closePath() {},
+      moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arc() {}, ellipse() {},
+      translate() {}, rotate() {}, scale() {}, fill() {}, stroke() {},
+      fillRect(...args) { calls.push(['fillRect', ...args]) },
+      drawImage(...args) { calls.push(['drawImage', ...args]) },
+      fillText(text) { texts.push(String(text)) },
+      measureText(text) { return { width: String(text).length * 7.5 } },
+      createLinearGradient() { return { addColorStop() {} } },
+      createRadialGradient() { return { addColorStop() {} } },
+    }
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext(kind) { return kind === '2d' ? ctx : null },
+      toDataURL() { return fakePngDataUrl },
+      __calls: calls,
+      __texts: texts,
+    }
+    return canvas
+  }
+  const fakePngDataUrl = 'data:image/png;base64,' + Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64, 0xab),
+  ]).toString('base64')
+  const fakeCanvases = []
+  const anchorClicks = []
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'canvas') {
+        const canvas = makeFakeCanvas()
+        fakeCanvases.push(canvas)
+        return canvas
+      }
+      if (tag === 'a') {
+        return {
+          href: '', download: '', rel: '',
+          click() { anchorClicks.push({ href: this.href, download: this.download }) },
+        }
+      }
+      return {}
+    },
+  }
+
+  const createdPreviewCode = 'FTGC-PREVIEW-CODE-0001'
+  const previewSnapshot = {
+    ...giftSnapshotBase,
+    earnings: { ...giftSnapshotBase.earnings, activeGiftCardCount: 3 },
+    giftCards: [
+      ...giftSnapshotBase.giftCards,
+      {
+        id: 'gc-preview',
+        code: createdPreviewCode,
+        codePrefix: 'FTGC-PREV',
+        amountUnits: '500000000',
+        amountUsd: '5.00000000',
+        status: 'active',
+        note: 'for carol',
+        createdAt: '2026-02-02T10:00:00.000Z',
+        redeemedAt: null,
+        voidedAt: null,
+      },
+    ],
+  }
+  createGiftCardHandler = async () => ({
+    ok: true,
+    value: {
+      giftCard: previewSnapshot.giftCards.at(-1),
+      status: previewSnapshot,
+    },
+  })
+  currentSnapshot = giftSnapshotBase
+  statusUpdates = []; calls.length = 0; copiedTexts.length = 0; anchorClicks.length = 0
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  const faceButtons = GIFT_CARD_FACES.map((face) => byProp(tree, 'data-ft-sharing-giftcard-face', face.id)[0])
+  check('creation form renders 6 card-face swatches with localized labels and gradient styles',
+    byProp(tree, 'data-ft-sharing-giftcard-face-picker', '1').length === 1 &&
+      faceButtons.length === 6 &&
+      faceButtons.every((btn, idx) =>
+        !!btn &&
+        btn.props['aria-pressed'] === (GIFT_CARD_FACES[idx].id === 'crimson') &&
+        btn.props['aria-label'] === t('en', GIFT_CARD_FACES[idx].labelKey) &&
+        btn.props.title === t('en', GIFT_CARD_FACES[idx].labelKey) &&
+        btn.props.style?.background === giftCardFaceGradient(GIFT_CARD_FACES[idx])),
+    JSON.stringify(faceButtons.map((b) => b?.props)))
+  byProp(tree, 'data-ft-sharing-giftcard-face', 'obsidian')[0].props.onClick()
+  tree = render()
+  check('clicking a creation face swatch updates aria-pressed selection',
+    byProp(tree, 'data-ft-sharing-giftcard-face', 'obsidian')[0]?.props['aria-pressed'] === true &&
+      byProp(tree, 'data-ft-sharing-giftcard-face', 'crimson')[0]?.props['aria-pressed'] === false)
+  byProp(tree, 'data-ft-sharing-giftcard-max', '1')[0].props.onClick()
+  byProp(tree, 'data-ft-sharing-giftcard-note', '1')[0].props.onChange({ target: { value: 'for carol' } })
+  tree = render()
+  byProp(tree, 'data-ft-sharing-giftcard-submit', '1')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? previewSnapshot }))
+  check('post-create banner renders inline 1200x756 canvas and created face switcher',
+    byProp(tree, 'data-ft-sharing-giftcard-created', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-created-canvas', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-created-canvas', '1')[0].props.width === 1200 &&
+      byProp(tree, 'data-ft-sharing-giftcard-created-canvas', '1')[0].props.height === 756 &&
+      GIFT_CARD_FACES.every((face) => byProp(tree, 'data-ft-sharing-giftcard-created-face', face.id).length === 1) &&
+      byProp(tree, 'data-ft-sharing-giftcard-created-face', 'obsidian')[0].props['aria-pressed'] === true,
+    texts(tree).join(' '))
+  for (const attr of ['download', 'share-image', 'copy-link', 'preview']) {
+    check(`created banner renders ${attr} action`, byProp(tree, `data-ft-sharing-giftcard-${attr}`, 'created').length === 1)
+  }
+  check('created banner actions use localized labels',
+    textOf(byProp(tree, 'data-ft-sharing-giftcard-download', 'created')[0]) === t('en', 'oauth.sharing.giftCardDownloadPng') &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-share-image', 'created')[0]) === t('en', 'oauth.sharing.giftCardShareImage') &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-copy-link', 'created')[0]) === t('en', 'oauth.sharing.giftCardCopyRedeemLink') &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-preview', 'created')[0]) === t('en', 'oauth.sharing.giftCardLargePreview'))
+  byProp(tree, 'data-ft-sharing-giftcard-created-face', 'champagne')[0].props.onClick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? previewSnapshot }))
+  check('created face switcher updates selected face to champagne',
+    byProp(tree, 'data-ft-sharing-giftcard-created-face', 'champagne')[0].props['aria-pressed'] === true &&
+      byProp(tree, 'data-ft-sharing-giftcard-created-face', 'obsidian')[0].props['aria-pressed'] === false)
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-copy-link', 'created')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? previewSnapshot }))
+  check('inline Copy Redeem Link copies redeem URL and shows localized notice',
+    copiedTexts.includes(buildGiftCardRedeemUrl(createdPreviewCode, 'en')) &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-created-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardRedeemLinkCopied'),
+    JSON.stringify({ copiedTexts, notice: textOf(byProp(tree, 'data-ft-sharing-giftcard-created-notice', '1')[0]) }))
+  calls.length = 0
+  saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: true } })
+  byProp(tree, 'data-ft-sharing-giftcard-download', 'created')[0].props.onClick()
+  await tick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? previewSnapshot }))
+  const inlineSaveCall = calls.filter((c) => c.method === 'modelAuthSharingSaveGiftCardImage').at(-1)
+  check('inline Download PNG renders 1200x756 canvas and calls preload save IPC with filename',
+    inlineSaveCall?.params?.pngBase64 === fakePngDataUrl &&
+      inlineSaveCall?.params?.defaultFileName === 'fatiaoai-giftcard-champagne.png' &&
+      fakeCanvases.length >= 1 &&
+      fakeCanvases.at(-1)?.width === 1200 && fakeCanvases.at(-1)?.height === 756 &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-created-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageSaved'),
+    JSON.stringify({ params: inlineSaveCall?.params, canvas: fakeCanvases.at(-1) }))
+  byProp(tree, 'data-ft-sharing-giftcard-preview', 'created')[0].props.onClick()
+  tree = render(props({ status: statusUpdates.at(-1) ?? previewSnapshot }))
+  check('Large Preview opens controlled modal with 1200x756 canvas, swatches and toggles',
+    byProp(tree, 'data-ft-sharing-giftcard-preview-modal', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-preview-canvas', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-preview-canvas', '1')[0].props.width === 1200 &&
+      byProp(tree, 'data-ft-sharing-giftcard-preview-canvas', '1')[0].props.height === 756 &&
+      GIFT_CARD_FACES.every((face) => byProp(tree, 'data-ft-sharing-giftcard-modal-face', face.id).length === 1) &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-face', 'champagne')[0].props['aria-pressed'] === true &&
+      byProp(tree, 'data-ft-sharing-giftcard-hide-amount', '1')[0].props.checked === false &&
+      byProp(tree, 'data-ft-sharing-giftcard-mask-code', '1')[0].props.checked === false &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-copy-text', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-copy-link', '1').length === 1 &&
+      elements(tree).some((n) => n.props?.title === t('en', 'oauth.sharing.giftCardPreviewTitle')))
+
+  console.log('\n[19] active-row Card Image, toggles, modal IPC + fallbacks')
+  currentSnapshot = giftSnapshotBase
+  calls.length = 0; copiedTexts.length = 0; statusUpdates = []
+  tree = await mount()
+  byProp(tree, 'data-ft-sharing-tab', 'giftCards')[0].props.onClick()
+  tree = render()
+  const activeCode = 'FTGC-ACTIVE-CODE-0001'
+  check('active row renders Card Image button; redeemed/voided rows render none',
+    byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-active').length === 1 &&
+      byProp(walk(byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-active')[0]), 'data-ft-sharing-giftcard-image', 'gc-redeemed').length === 0 &&
+      byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-redeemed').length === 1 &&
+      byProp(walk(byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-redeemed')[0]), 'data-ft-sharing-giftcard-image', 'gc-redeemed').length === 0 &&
+      byProp(walk(byProp(tree, 'data-ft-sharing-giftcard-row', 'gc-voided')[0]), 'data-ft-sharing-giftcard-image', 'gc-voided').length === 0 &&
+      byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-redeemed').length === 0 &&
+      byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-voided').length === 0 &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-active')[0]) ===
+        t('en', 'oauth.sharing.giftCardCardImage'),
+    JSON.stringify(texts(tree).join(' ')))
+  byProp(tree, 'data-ft-sharing-giftcard-image', 'gc-active')[0].props.onClick()
+  tree = render()
+  check('Card Image opens the preview modal for that active card',
+    byProp(tree, 'data-ft-sharing-giftcard-preview-modal', '1').length === 1 &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-face', 'crimson')[0].props['aria-pressed'] === true)
+  byProp(tree, 'data-ft-sharing-giftcard-modal-face', 'emerald')[0].props.onClick()
+  tree = render()
+  check('modal face swatch switches selected face',
+    byProp(tree, 'data-ft-sharing-giftcard-modal-face', 'emerald')[0].props['aria-pressed'] === true &&
+      byProp(tree, 'data-ft-sharing-giftcard-modal-face', 'crimson')[0].props['aria-pressed'] === false)
+  byProp(tree, 'data-ft-sharing-giftcard-hide-amount', '1')[0].props.onChange({ target: { checked: true } })
+  byProp(tree, 'data-ft-sharing-giftcard-mask-code', '1')[0].props.onChange({ target: { checked: true } })
+  tree = render()
+  check('Hide amount and Mask code checkboxes toggle independently',
+    byProp(tree, 'data-ft-sharing-giftcard-hide-amount', '1')[0].props.checked === true &&
+      byProp(tree, 'data-ft-sharing-giftcard-mask-code', '1')[0].props.checked === true &&
+      texts(tree).includes(t('en', 'oauth.sharing.giftCardHideAmount')) &&
+      texts(tree).includes(t('en', 'oauth.sharing.giftCardMaskCode')))
+
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-modal-copy-text', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const hiddenShareText = buildGiftCardShareText({ amountText: '$2.00', code: activeCode, locale: 'en', hideAmount: true })
+  check('Copy Share Text honors Hide amount and shows confirmation',
+    copiedTexts.includes(hiddenShareText) &&
+      !copiedTexts.at(-1).includes('$2.00') &&
+      copiedTexts.at(-1).includes(activeCode) &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardShareTextCopied'),
+    JSON.stringify(copiedTexts))
+  byProp(tree, 'data-ft-sharing-giftcard-hide-amount', '1')[0].props.onChange({ target: { checked: false } })
+  tree = render()
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-modal-copy-text', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('Copy Share Text includes amount again when Hide amount is off',
+    copiedTexts.includes(buildGiftCardShareText({ amountText: '$2.00', code: activeCode, locale: 'en' })) &&
+      copiedTexts.at(-1).includes('$2.00'))
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-modal-copy-link', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('modal Copy Redeem Link copies exact redeem URL and confirms',
+    copiedTexts.includes(buildGiftCardRedeemUrl(activeCode, 'en')) &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardRedeemLinkCopied'),
+    JSON.stringify(copiedTexts))
+
+  // preload Download PNG: saved / canceled / error
+  calls.length = 0
+  saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: true } })
+  byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  let modalSaveCall = calls.filter((c) => c.method === 'modelAuthSharingSaveGiftCardImage').at(-1)
+  check('modal Download PNG calls preload save IPC with PNG data URL + face filename and shows saved',
+    modalSaveCall?.params?.pngBase64 === fakePngDataUrl &&
+      modalSaveCall?.params?.defaultFileName === 'fatiaoai-giftcard-emerald.png' &&
+      fakeCanvases.at(-1)?.width === 1200 && fakeCanvases.at(-1)?.height === 756 &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageSaved'),
+    JSON.stringify({ call: modalSaveCall?.params, notice: textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) }))
+  saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: false, canceled: true } })
+  byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('modal Download PNG shows canceled notice when save dialog is canceled',
+    textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+      t('en', 'oauth.sharing.giftCardImageSaveCanceled'))
+  saveGiftCardImageHandler = async () => ({ ok: false, message: 'disk write failed' })
+  byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('modal Download PNG shows failure notice on IPC error envelope',
+    textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+      t('en', 'oauth.sharing.giftCardImageFailed'))
+
+  // preload copy image: success / failure
+  calls.length = 0
+  copyGiftCardImageHandler = async () => ({ ok: true, value: { copied: true } })
+  byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  const modalCopyCall = calls.filter((c) => c.method === 'modelAuthSharingCopyGiftCardImage').at(-1)
+  check('modal Share / Copy Image calls preload copy IPC and confirms image copied',
+    modalCopyCall?.params?.pngBase64 === fakePngDataUrl &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageCopied'),
+    JSON.stringify(modalCopyCall?.params))
+  copyGiftCardImageHandler = async () => ({ ok: false, message: 'clipboard denied' })
+  byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('modal Share / Copy Image shows failure notice on IPC error envelope',
+    textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+      t('en', 'oauth.sharing.giftCardImageFailed'))
+
+  // browser fallbacks when preload methods are absent
+  const saveApiFn = window.api.modelAuthSharingSaveGiftCardImage
+  const copyApiFn = window.api.modelAuthSharingCopyGiftCardImage
+  window.api.modelAuthSharingSaveGiftCardImage = undefined
+  saveGiftCardImageHandler = async () => ({ ok: true, value: { saved: true } })
+  anchorClicks.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-modal-download', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('absent save IPC falls back to <a download> with data URL + face filename',
+    anchorClicks.length === 1 &&
+      anchorClicks[0].href === fakePngDataUrl &&
+      anchorClicks[0].download === 'fatiaoai-giftcard-emerald.png' &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageSaved'),
+    JSON.stringify(anchorClicks))
+  window.api.modelAuthSharingSaveGiftCardImage = saveApiFn
+
+  window.api.modelAuthSharingCopyGiftCardImage = undefined
+  const sharedPayloads = []
+  const nav = globalThis.navigator
+  nav.share = async (data) => { sharedPayloads.push(data) }
+  nav.canShare = () => true
+  byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('absent copy IPC falls back to Web Share API and confirms image copied',
+    sharedPayloads.length === 1 &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageCopied'),
+    JSON.stringify({ shared: sharedPayloads.length, notice: textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) }))
+  nav.share = undefined
+  nav.canShare = undefined
+
+  const clipboardImageWrites = []
+  nav.clipboard.write = async (items) => { clipboardImageWrites.push(items) }
+  globalThis.ClipboardItem = class FakeClipboardItem { constructor(items) { this.items = items } }
+  byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('absent copy IPC falls back to navigator.clipboard.write with ClipboardItem',
+    clipboardImageWrites.length === 1 &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardImageCopied'),
+    JSON.stringify({ writes: clipboardImageWrites.length, notice: textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) }))
+  delete nav.clipboard.write
+  delete globalThis.ClipboardItem
+
+  copiedTexts.length = 0
+  byProp(tree, 'data-ft-sharing-giftcard-modal-share-image', '1')[0].props.onClick()
+  await tick()
+  tree = render()
+  check('absent copy IPC finally falls back to copying share text and confirms share text copied',
+    copiedTexts.includes(buildGiftCardShareText({ amountText: '$2.00', code: activeCode, locale: 'en' })) &&
+      textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) ===
+        t('en', 'oauth.sharing.giftCardShareTextCopied'),
+    JSON.stringify({ copied: copiedTexts, notice: textOf(byProp(tree, 'data-ft-sharing-giftcard-modal-notice', '1')[0]) }))
+  window.api.modelAuthSharingCopyGiftCardImage = copyApiFn
+
+  // controlled modal close
+  const openModals = elements(tree).filter((n) => n.props && typeof n.props.open === 'boolean')
+  const previewModalNode = openModals.find((n) => n.props.title === t('en', 'oauth.sharing.giftCardPreviewTitle'))
+  previewModalNode?.props?.onCancel?.()
+  tree = render()
+  check('controlled preview modal closes via onCancel and clears its content',
+    byProp(tree, 'data-ft-sharing-giftcard-preview-modal', '1').length === 0)
+
+  console.log('\n[20] gift card i18n — 9 locale parity, zero emoji, token CSS')
+  const canvasGiftKeys = [
+    'giftCardFacePickerLabel', 'giftCardFaceCrimson', 'giftCardFaceObsidian', 'giftCardFaceStarlight',
+    'giftCardFaceEmerald', 'giftCardFaceChampagne', 'giftCardFaceLantern', 'giftCardCanvasBadge',
+    'giftCardCanvasAmount', 'giftCardCanvasCode', 'giftCardCanvasRedeemUrl', 'giftCardCanvasScanCaption',
+    'giftCardDownloadPng', 'giftCardShareImage', 'giftCardCopyRedeemLink', 'giftCardCopyShareText',
+    'giftCardLargePreview', 'giftCardCardImage', 'giftCardHideAmount', 'giftCardMaskCode',
+    'giftCardPreviewTitle', 'giftCardImageSaved', 'giftCardImageSaveCanceled', 'giftCardImageCopied',
+    'giftCardRedeemLinkCopied', 'giftCardShareTextCopied', 'giftCardImageFailed', 'giftCardShareText',
+    'giftCardShareTextNoAmount',
+  ].map((k) => `oauth.sharing.${k}`)
+  const tokens = (value) => JSON.stringify([...String(value).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+  const localePacks = Object.fromEntries(['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((loc) => [
+    loc, JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'locales', `${loc}.json`), 'utf8')),
+  ]))
+  for (const key of canvasGiftKeys) {
+    const zhVal = t('zh', key)
+    const enVal = t('en', key)
+    check(`${key} exists in zh/en with distinct non-empty copy`,
+      MESSAGE_KEYS.has(key) && !!zhVal && zhVal !== key && !!enVal && enVal !== key && zhVal !== enVal,
+      JSON.stringify({ zhVal, enVal }))
+    for (const [loc, pack] of Object.entries(localePacks)) {
+      const value = pack[key]
+      check(`built-in ${loc} translates ${key} natively with matching placeholders`,
+        typeof value === 'string' && value.length > 0 && value !== enVal && value !== zhVal &&
+          tokens(value) === tokens(zhVal) &&
+          !/fatiao/.test(value) &&
+          (!['ar', 'es', 'ru', 'vi'].includes(loc) || !/[\u3040-\u30ff\u3400-\u9fff]/.test(value)),
+        JSON.stringify({ loc, value, enVal, zhVal }))
+    }
+  }
+  const faceKeys = GIFT_CARD_FACES.map((face) => face.labelKey)
+  check('all 6 face label keys exist across zh/en and all 7 locale packs',
+    faceKeys.every((key) => MESSAGE_KEYS.has(key) && t('zh', key) && t('en', key) &&
+      Object.values(localePacks).every((pack) => typeof pack[key] === 'string' && pack[key].length > 0)))
+
+  const modalSrcForAudit = readFileSync(join(HERE, 'FatiaoSharingModal.tsx'), 'utf8')
+  const canvasSrcForAudit = readFileSync(join(HERE, 'giftCardCanvas.ts'), 'utf8')
+  const qrSrcForAudit = readFileSync(join(HERE, 'giftCardQr.ts'), 'utf8')
+  check('gift card .ts/.tsx sources contain zero Extended_Pictographic emoji',
+    !/\p{Extended_Pictographic}/u.test(modalSrcForAudit) &&
+      !/\p{Extended_Pictographic}/u.test(canvasSrcForAudit) &&
+      !/\p{Extended_Pictographic}/u.test(qrSrcForAudit))
+  check('gift card modal keeps no static Modal.info/confirm and no document keydown listener',
+    !/Modal\.(confirm|info|success|error|warning)\s*\(/.test(modalSrcForAudit) &&
+      !/document\.addEventListener\s*\(\s*['"]keydown/.test(modalSrcForAudit))
+  check('gift card modal has no static binary import and uses controlled preview Modal',
+    !/import\s+[^;\n]*from\s+['"][^'"]+\.(png|jpe?g|gif|svg|webp)['"]/.test(modalSrcForAudit) &&
+      /<Modal\s+open=\{Boolean\(previewCard\)\}/.test(modalSrcForAudit) &&
+      /destroyOnHidden/.test(modalSrcForAudit))
+  const cssBlock = appCssSrc.slice(appCssSrc.indexOf('.ft-sharing-giftcard-count'), appCssSrc.indexOf('/* ── Blocking approval card'))
+  check('gift card CSS block has new preview/swatch classes and zero forbidden literals',
+    cssBlock.includes('.ft-sharing-giftcard-face-swatch') &&
+      cssBlock.includes('.ft-sharing-giftcard-preview-canvas') &&
+      !/box-shadow\s*:/.test(cssBlock) &&
+      !/#[0-9a-fA-F]{3,6}\b/.test(cssBlock) &&
+      !/rgba?\(/.test(cssBlock) &&
+      !/border-radius\s*:\s*[^;]*\d+px/.test(cssBlock),
+    cssBlock.slice(-400))
+  check('mask helper used by canvas matches prototype', maskGiftCardCode(activeCode) === 'FTGC-****-****-****-XXXX')
+
+  delete globalThis.document
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)
 } finally {

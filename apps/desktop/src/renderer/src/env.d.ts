@@ -888,6 +888,8 @@ interface Window {
     modelAuthSharingListGiftCards?: () => Promise<unknown>
     modelAuthSharingCreateGiftCard?: (params: { amountUsd: string; note?: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthSharingDeleteGiftCard?: (params: { id: string }) => Promise<unknown>
+    modelAuthSharingSaveGiftCardImage?: (params: { pngBase64: string; defaultFileName?: string }) => Promise<unknown>
+    modelAuthSharingCopyGiftCardImage?: (params: { pngBase64: string }) => Promise<unknown>
     modelAuthFatiaoAiRedeemGiftCard?: (params: { code: string }) => Promise<unknown>
     modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }) => Promise<unknown>
     modelAuthSharingSetProviderExcludedModels?: (params: { providerId: string; excludedModels: string[] }) => Promise<unknown>
