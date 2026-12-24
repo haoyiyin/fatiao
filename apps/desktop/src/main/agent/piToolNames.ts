@@ -21,7 +21,15 @@ import { MCP_TOOL_NAME_PREFIX } from './toolApproval'
  */
 
 /** Parent-only memory surface (host-owned store and learn hooks). */
-export const MEMORY_TOOL_NAMES = ['memory', 'memory_search', 'session_search'] as const
+const MEMORY_TOOL_NAMES_LITERAL = [
+  'memory',
+  'memory_search',
+  'session_search',
+  'fact_store',
+  'fact_feedback',
+] as const
+
+export const MEMORY_TOOL_NAMES: readonly string[] = MEMORY_TOOL_NAMES_LITERAL
 
 /**
  * External MCP tool names: `mcp__<server>__<tool>`, built at runtime by pi-mcp's

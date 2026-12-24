@@ -72,15 +72,25 @@ export type BotChangeEvent = { kind: 'created' | 'updated' | 'deleted'; botId: s
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 import {
+  addBotFact,
   addBotMemory,
+  forgetBotFact,
+  getBotConsolidationStatus,
+  getBotFactHistory,
   listBotCron,
+  listBotFacts,
   listBotMemory,
   removeBotCron,
   removeBotMemory,
+  resolveBotMemorySuggestion,
+  runBotConsolidation,
   updateBotCron,
+  updateBotFact,
+  updateBotMemory,
   type HostMemorySnapshot,
   type HostMemoryTarget,
 } from './hostMemoryCron'
+import { sanitizeMemoryError } from '../memory/index'
 import type { BotCronJobView } from './botTools'
 import {
   createBotCredential,
@@ -190,6 +200,84 @@ const CronRemoveParamsSchema = z
   .object({ botId: z.string().min(1).max(64), id: z.string().min(1).max(128) })
   .strict()
 
+// Host memory upgrade: inline edit, structured facts, consolidation.
+const MemoryUpdateParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    target: z.enum(['user', 'memory', 'failure']),
+    oldContent: z.string().min(1).max(64_000),
+    content: z.string().min(1).max(64_000),
+  })
+  .strict()
+const optionalEnum = <T extends [string, ...string[]]>(values: T) =>
+  z.preprocess(
+    (value) => (value === '' || value === null ? undefined : value),
+    z.enum(values).optional(),
+  )
+const FactsListParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    query: z.string().max(4000).optional(),
+    search: z.string().max(4000).optional(),
+    status: optionalEnum(['active', 'ended', 'all']),
+    category: optionalEnum(['user_pref', 'project', 'tool', 'general']),
+    origin: optionalEnum(['said', 'confirmed', 'inferred', 'unknown']),
+    limit: z.number().int().min(1).max(500).optional(),
+    offset: z.number().int().min(0).optional(),
+  })
+  .strict()
+const FactInputSchema = z
+  .object({
+    content: z.string().min(1).max(4000),
+    category: z.enum(['user_pref', 'project', 'tool', 'general']).optional(),
+    origin: z.enum(['said', 'confirmed', 'inferred', 'unknown']).optional(),
+    entities: z.array(z.string().max(200)).max(100).optional(),
+    keywords: z.array(z.string().max(200)).max(100).optional(),
+    tags: z.string().max(2000).optional(),
+    validFrom: z.string().max(64).optional(),
+  })
+  .strict()
+const FactsAddParamsSchema = z
+  .object({ botId: z.string().min(1).max(64), input: FactInputSchema })
+  .strict()
+const FactUpdateInputSchema = z
+  .object({
+    mode: z.enum(['correct', 'end', 'change']).optional(),
+    content: z.string().max(4000).optional(),
+    category: z.enum(['user_pref', 'project', 'tool', 'general']).optional(),
+    origin: z.enum(['said', 'confirmed', 'inferred', 'unknown']).optional(),
+    entities: z.array(z.string().max(200)).max(100).optional(),
+    keywords: z.array(z.string().max(200)).max(100).optional(),
+    validFrom: z.string().max(64).optional(),
+    validTo: z.string().max(64).optional(),
+    expectVersion: z.number().int().min(1).optional(),
+  })
+  .strict()
+const FactsUpdateParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    factId: z.number().int().min(1),
+    input: FactUpdateInputSchema,
+  })
+  .strict()
+const FactIdParamsSchema = z
+  .object({ botId: z.string().min(1).max(64), factId: z.number().int().min(1) })
+  .strict()
+const MemorySuggestionResolveParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    suggestionId: z.number().int().min(1),
+    decision: z.enum(['accept', 'dismiss']),
+    opts: z
+      .object({
+        editedContent: z.string().max(64_000).optional(),
+        keepFactId: z.number().int().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
 // Per-bot encrypted credential vault (#120).
 const CredentialAuthSchemeSchema = z.enum(['bearer', 'header', 'basic'])
 const CredentialIdSchema = z.string().min(1).max(128)
@@ -274,6 +362,18 @@ function storeFailure(error: unknown): Err {
 function credentialFailure(error: unknown): Err {
   const message = error instanceof Error ? error.message : String(error)
   return failure(message, 'E_BOT_CREDENTIAL')
+}
+
+function memoryFailure(error: unknown, fallback = 'Memory operation failed'): Err {
+  return failure(sanitizeMemoryError(error, fallback), 'E_BOT_MEMORY')
+}
+
+function mutationFailure(
+  result: { ok?: boolean; error?: string; reason?: string } | null | undefined,
+  fallback: string,
+): Err | null {
+  if (!result || result.ok !== false) return null
+  return memoryFailure(result.error ?? result.reason ?? fallback, fallback)
 }
 
 /** Vault channels are per existing bot (the immutable `default` always counts). */
@@ -618,6 +718,179 @@ export function registerBotsIpc(
       return success(result)
     } catch (error) {
       return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:memoryUpdate', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = MemoryUpdateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      assertSafeBotId(parsed.data.botId)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await updateBotMemory(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.target as HostMemoryTarget,
+        parsed.data.oldContent,
+        parsed.data.content,
+      )
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.memory.update' })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to update memory')
+    }
+  })
+
+  ipcMain.handle('bots:factsList', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = FactsListParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const { botId, query, search, status, category, origin, limit, offset } = parsed.data
+      return success(
+        await listBotFacts(dataRoot, botId, {
+          query: query ?? search,
+          status: status as 'active' | 'ended' | 'all' | undefined,
+          category,
+          origin,
+          limit,
+          offset,
+        }),
+      )
+    } catch (error) {
+      return memoryFailure(error, 'Failed to list facts')
+    }
+  })
+
+  ipcMain.handle('bots:factsAdd', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = FactsAddParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await addBotFact(dataRoot, parsed.data.botId, parsed.data.input)
+      const denied = mutationFailure(result, 'Failed to add fact')
+      if (denied) return denied
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.fact.add' })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to add fact')
+    }
+  })
+
+  ipcMain.handle('bots:factsUpdate', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = FactsUpdateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await updateBotFact(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.factId,
+        parsed.data.input,
+      )
+      const denied = mutationFailure(result, 'Failed to update fact')
+      if (denied) return denied
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.fact.update' })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to update fact')
+    }
+  })
+
+  ipcMain.handle('bots:factsForget', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = FactIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await forgetBotFact(dataRoot, parsed.data.botId, parsed.data.factId)
+      const denied = mutationFailure(result, 'Failed to forget fact')
+      if (denied) return denied
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.fact.forget' })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to forget fact')
+    }
+  })
+
+  ipcMain.handle('bots:factsHistory', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = FactIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(await getBotFactHistory(dataRoot, parsed.data.botId, parsed.data.factId))
+    } catch (error) {
+      return memoryFailure(error, 'Failed to load fact history')
+    }
+  })
+
+  ipcMain.handle('bots:memoryConsolidationStatus', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = BotIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(await getBotConsolidationStatus(dataRoot, parsed.data.botId))
+    } catch (error) {
+      return memoryFailure(error, 'Failed to load consolidation status')
+    }
+  })
+
+  ipcMain.handle('bots:memoryConsolidationRun', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = BotIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await runBotConsolidation(dataRoot, parsed.data.botId)
+      if (!result || result.ok === false) {
+        const reason = result && 'reason' in result ? result.reason : 'consolidation failed'
+        return memoryFailure(reason, 'Consolidation run failed')
+      }
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.memory.consolidate' })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Consolidation run failed')
+    }
+  })
+
+  ipcMain.handle('bots:memorySuggestionResolve', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = MemorySuggestionResolveParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await resolveBotMemorySuggestion(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.suggestionId,
+        parsed.data.decision,
+        parsed.data.opts,
+      )
+      const denied = mutationFailure(result, 'Failed to resolve suggestion')
+      if (denied) return denied
+      emitBotChangeEvent({
+        kind: 'memory',
+        botId: parsed.data.botId,
+        action: 'bot.memory.suggestion.resolve',
+      })
+      return success(result)
+    } catch (error) {
+      return memoryFailure(error, 'Failed to resolve suggestion')
     }
   })
 

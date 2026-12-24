@@ -83,6 +83,9 @@ import { registerBrowserIpc } from './browser/ipc'
 // #248 多 Bot：bots/ 注册表（<dataRoot>/bots/bots.json）+ 有序级联删除。boot 时
 // 先登记 IPC 并物化 `default`（= 老用户的唯一那个 bot，磁盘上什么都不搬）。
 import { registerBotsIpc } from './bots/ipc'
+import { listBots } from './bots/store'
+import { emitBotChangeEvent } from './bots/botTools'
+import { closeMemoryDb, startConsolidationScheduler, stopConsolidationScheduler } from './memory/index'
 // #255 — cross-bot management tools (`bot_list` / `bot_get` / `bot_create` / …):
 // any bot may create, configure and delete OTHER bots during a run, behind the
 // approval gate / quota caps / audit trail in `bots/botTools.ts`.
@@ -1127,6 +1130,27 @@ function bootstrap(): void {
     // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
     // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。
     registerBotsIpc(() => mainWindow, () => dataRoot)
+    // Per-bot daily 03:00 structured consolidation. Best-effort: a bad
+    // registry or missing model must never keep the window from opening.
+    try {
+      startConsolidationScheduler({
+        dataRoot,
+        listBotIds: () => listBots(dataRoot).map((b) => b.id),
+        completeOnce: async (args) => {
+          const res = await callHostService('completeOnce', args, 'memory')
+          return res as {
+            ok?: boolean
+            text?: string
+            value?: string
+            message?: string
+          }
+        },
+        onBotMemoryChanged: (botId) =>
+          emitBotChangeEvent({ kind: 'memory', botId, action: 'bot.memory.consolidate' }),
+      })
+    } catch (err) {
+      console.error('[memoryConsolidation] start failed:', err instanceof Error ? err.message : String(err))
+    }
     // #253 — the A2A bus. Registered right after the bots IPC: an A2A target is
     // a bot, so the bus has nothing to say until the registry (and `default`)
     // exists.
@@ -1305,6 +1329,16 @@ app.on('before-quit', (e) => {
       // listener that races the final re-quit.
       setRunActivityObserver(null)
       releasePowerBlocker()
+      try {
+        stopConsolidationScheduler()
+      } catch {
+        /* best-effort */
+      }
+      try {
+        closeMemoryDb()
+      } catch {
+        /* best-effort */
+      }
       stopHostAutomation()
       const disposeOAuthBounded = (): Promise<void> => {
         try {
@@ -1351,6 +1385,16 @@ app.on('before-quit', (e) => {
   // Second pass (after app.quit() above): flag already set, fall through.
   setRunActivityObserver(null)
   releasePowerBlocker()
+  try {
+    stopConsolidationScheduler()
+  } catch {
+    /* best-effort */
+  }
+  try {
+    closeMemoryDb()
+  } catch {
+    /* best-effort */
+  }
   stopPluginHost()
   destroyTray()
 })

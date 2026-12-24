@@ -1,7 +1,7 @@
 // Host-owned memory runtime barrel.
 // Re-exports the markdown store, content scanner, FTS index, learn loop,
 // session search, extension factory and UI-facing helpers so host callers can
-// drop the `memory` plugin pack entirely in Lane 118-C.
+// drop the `memory` plugin pack entirely.
 
 export * from './contentScanner'
 export * from './correctionDetect'
@@ -12,6 +12,11 @@ export * from './memoryStore'
 export * from './memoryPolicy'
 export * from './memoryLearn'
 export * from './sessionIndex'
+export * from './textEngine'
+export * from './factStore'
+export * from './recallGate'
+export * from './consolidationEngine'
+export * from './consolidationScheduler'
 export * from './extension'
 
 import { join } from 'node:path'
@@ -22,14 +27,49 @@ import {
   removeMemoryEntry,
   replaceMemoryEntry,
   resolveBotId,
+  setMemoryIndexReconciler,
+  setMemoryIndexUpserter,
   type AddMemoryEntryOpts,
   type AddMemoryEntryResult,
   type ListMemoryEntriesResult,
   type MemoryTarget,
 } from './memoryStore'
+import { ensureMemoryDatabaseLoaded } from './memoryDb'
+import { deleteMemory, upsertMemory } from './memoryIndex'
 import { createMemoryOpsExecutor, type MemoryOp, type MemoryOpsExecutor } from './memoryLearn'
 
 const MEMORY_TARGETS: readonly MemoryTarget[] = ['user', 'memory', 'failure']
+
+/**
+ * Make sure the host memory index is wired before any UI/IPC/bot-tool helper
+ * mutates or reads a bot's partition: load better-sqlite3 (soft-fail) and
+ * register both the reconciler (deletes) and upserter (add/replace) against it.
+ */
+export function ensureHostMemoryIndexReady(): boolean {
+  const ready = ensureMemoryDatabaseLoaded()
+  setMemoryIndexReconciler((dir, target, content) => {
+    try {
+      const r = deleteMemory(dir, { target, content })
+      return r.ok ? r.deleted === true : false
+    } catch {
+      return false
+    }
+  })
+  setMemoryIndexUpserter((dir, target, content, oldContent) => {
+    try {
+      let ok = true
+      if (oldContent && oldContent !== content) {
+        const d = deleteMemory(dir, { target, content: oldContent })
+        ok = d.ok ? true : false
+      }
+      const u = upsertMemory(dir, { target, content })
+      return ok && u.ok
+    } catch {
+      return false
+    }
+  })
+  return ready
+}
 
 /** Generic path-leak guard mirrored from the old memory pack backend. */
 export const MEMORY_PATH_LEAK_RE = /[A-Za-z]:\\|[\\/](Users|home|usr|var|tmp|etc|opt)[\\/]/
@@ -64,6 +104,7 @@ export function hostMemoryDirForBot(dataRoot: string, botId?: string | null): st
  * `<dataRoot>/bots/<botId>/memory`.
  */
 export function listHostBotMemory(dataRoot: string, botId?: string | null): ListMemoryEntriesResult {
+  ensureHostMemoryIndexReady()
   return listMemoryEntries(hostMemoryDirForBot(dataRoot, botId))
 }
 
@@ -77,6 +118,7 @@ export function addHostBotMemory(
 ): AddMemoryEntryResult {
   assertMemoryTarget(target)
   assertMemoryContent(content)
+  ensureHostMemoryIndexReady()
   const dir = hostMemoryDirForBot(dataRoot, botId)
   return addMemoryEntry(dir, target, content, {
     metadata: { created: new Date().toISOString() },
@@ -93,6 +135,7 @@ export function removeHostBotMemory(
 ): { removed: boolean; sqliteReconciled: boolean } {
   assertMemoryTarget(target)
   assertMemoryContent(content)
+  ensureHostMemoryIndexReady()
   const dir = hostMemoryDirForBot(dataRoot, botId)
   try {
     return removeMemoryEntry(dir, target, content)
@@ -114,6 +157,7 @@ export function replaceHostBotMemory(
   assertMemoryTarget(target)
   assertMemoryContent(content)
   assertMemoryContent(newText, 'newText')
+  ensureHostMemoryIndexReady()
   const dir = hostMemoryDirForBot(dataRoot, botId)
   try {
     return replaceMemoryEntry(dir, target, content, newText)

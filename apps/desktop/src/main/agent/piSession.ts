@@ -484,7 +484,8 @@ export async function runPiGoal(
       dataRoot,
       botId: opts.botId,
       sessionId,
-      completeOnce: async (args) => callHostService('completeOnce', args, 'memory'),
+      completeOnce: async (args) =>
+        callHostService('completeOnce', { ...args, botId: args.botId ?? opts.botId }, 'memory'),
       log: (...args) => console.warn('[memory]', ...args),
     }),
   )

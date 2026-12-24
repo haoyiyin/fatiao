@@ -6,7 +6,7 @@
 // scanned too, so history written before the rename stays searchable.
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { join, extname, dirname } from 'node:path'
+import { join, extname, dirname, resolve } from 'node:path'
 import { openMemoryDb } from './memoryDb'
 
 function sanitizeFtsQuery(query: string): string {
@@ -27,6 +27,15 @@ export interface ParsedMessage {
   ts?: number
 }
 
+function parseTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value)
+    if (Number.isFinite(ms)) return ms
+  }
+  return undefined
+}
+
 export function parseMessageLine(line: string): ParsedMessage | null {
   if (!line || !line.trim()) return null
   let obj: unknown
@@ -38,15 +47,18 @@ export function parseMessageLine(line: string): ParsedMessage | null {
 
   if (!obj || typeof obj !== 'object') return null
   const rec = obj as Record<string, unknown>
-  if (rec.type === 'message' && typeof rec.role === 'string') {
-    // inner is already good
-  } else if (typeof rec.role === 'string') {
-    // bare { role, content }
-  } else {
-    return null
+
+  // Real Pi SDK transcript shape:
+  //   { type: 'message', message: { role, content, timestamp }, timestamp? }
+  // Legacy flat ({ type:'message', role, content }) and bare ({ role, content })
+  // keep working.
+  let inner: Record<string, unknown> = rec
+  if (rec.type === 'message' && rec.message && typeof rec.message === 'object') {
+    inner = rec.message as Record<string, unknown>
   }
 
-  const inner = rec
+  if (typeof inner.role !== 'string') return null
+
   const role = String(inner.role ?? 'unknown').toLowerCase()
   const content = inner.content
 
@@ -71,10 +83,13 @@ export function parseMessageLine(line: string): ParsedMessage | null {
 
   if (!text || !text.trim()) return null
 
-  let ts: number | undefined
-  if (typeof inner.ts === 'number') ts = inner.ts
-  else if (typeof inner.timestamp === 'number') ts = inner.timestamp
-  else if (typeof inner.created_at === 'number') ts = inner.created_at
+  const ts =
+    parseTimestamp(inner.ts) ??
+    parseTimestamp(inner.timestamp) ??
+    parseTimestamp(inner.created_at) ??
+    parseTimestamp(rec.timestamp) ??
+    parseTimestamp(rec.created_at) ??
+    undefined
 
   return { role, text, ts }
 }
@@ -129,13 +144,11 @@ interface TranscriptFile {
 function collectTranscriptFiles(
   transcriptsDir: string,
   sessionId: string,
-  maxFiles: number,
   results: TranscriptFile[],
 ): void {
   try {
     const files = readdirSync(transcriptsDir)
     for (const file of files) {
-      if (results.length >= maxFiles) return
       const filePath = join(transcriptsDir, file)
       let fileSt
       try {
@@ -173,7 +186,6 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
     // Pass 1: two-level layout — date dirs (YYYYMMDD) → session folders → transcripts/
     const dateDirPattern = /^\d{8}$/
     for (const entry of entries) {
-      if (results.length >= maxFiles) break
       if (!dateDirPattern.test(entry)) continue
       const dateDir = join(sessionsDir, entry)
       let dateSt
@@ -192,7 +204,6 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
       }
 
       for (const folderName of sessionFolders) {
-        if (results.length >= maxFiles) break
         const folderPath = join(dateDir, folderName)
         let folderSt
         try {
@@ -204,7 +215,6 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
 
         const sessionId = `${entry}/${folderName}`
         for (const dir of transcriptDirCandidates(folderPath)) {
-          if (results.length >= maxFiles) break
           let dirSt
           try {
             dirSt = statSync(dir)
@@ -212,14 +222,13 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
             continue
           }
           if (!dirSt.isDirectory()) continue
-          collectTranscriptFiles(dir, sessionId, maxFiles, results)
+          collectTranscriptFiles(dir, sessionId, results)
         }
       }
     }
 
     // Pass 2: legacy one-level layout — only entries that didn't match YYYYMMDD
     for (const entry of entries) {
-      if (results.length >= maxFiles) break
       if (dateDirPattern.test(entry)) continue
 
       const entryPath = join(sessionsDir, entry)
@@ -232,7 +241,6 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
       if (!st.isDirectory()) continue
 
       for (const dir of transcriptDirCandidates(entryPath)) {
-        if (results.length >= maxFiles) break
         let dirSt
         try {
           dirSt = statSync(dir)
@@ -240,14 +248,16 @@ function walkSessionDirs(dataRoot: string, opts: { maxFiles?: number; maxMsgs?: 
           continue
         }
         if (!dirSt.isDirectory()) continue
-        collectTranscriptFiles(dir, entry, maxFiles, results)
+        collectTranscriptFiles(dir, entry, results)
       }
     }
   } catch {
     // Directory walk failed — no sessions indexed
   }
 
-  return results
+  // Never drop recent transcripts just because an older folder sorted first.
+  results.sort((a, b) => b.mtime - a.mtime)
+  return results.slice(0, maxFiles)
 }
 
 interface SessionsFingerprint {
@@ -256,7 +266,30 @@ interface SessionsFingerprint {
 }
 
 let _lastFingerprint: SessionsFingerprint | null = null
+const _lastFingerprints = new Map<string, SessionsFingerprint>()
 let _indexing: unknown = null
+
+function fingerprintKey(dataRoot: string, dir: string): string {
+  return `${resolve(dataRoot)}\0${resolve(dir)}`
+}
+
+function getLastFingerprint(dataRoot: string, dir: string): SessionsFingerprint | null {
+  const key = fingerprintKey(dataRoot, dir)
+  return _lastFingerprints.get(key) ?? null
+}
+
+function setLastFingerprint(dataRoot: string, dir: string, fp: SessionsFingerprint): void {
+  const key = fingerprintKey(dataRoot, dir)
+  // Refresh insertion order for simple LRU eviction.
+  _lastFingerprints.delete(key)
+  _lastFingerprints.set(key, fp)
+  while (_lastFingerprints.size > 128) {
+    const oldest = _lastFingerprints.keys().next().value
+    if (typeof oldest !== 'string') break
+    _lastFingerprints.delete(oldest)
+  }
+  _lastFingerprint = fp
+}
 
 function computeSessionsFingerprint(dataRoot: string, maxFiles: number): SessionsFingerprint | null {
   const sessionsDir = join(dataRoot, 'sessions')
@@ -360,10 +393,13 @@ export function ensureSessionIndex(dataRoot: string, dir: string, opts?: EnsureS
   const maxFiles = opts?.maxFiles ?? 50
   const maxMsgs = opts?.maxMsgs ?? 5000
 
-  if (!opts?.force && _lastFingerprint) {
-    const fp = computeSessionsFingerprint(dataRoot, maxFiles)
-    if (fp && fp.maxMtime === _lastFingerprint.maxMtime && fp.dirCount === _lastFingerprint.dirCount) {
-      return // tree unchanged
+  if (!opts?.force) {
+    const prev = getLastFingerprint(dataRoot, dir)
+    if (prev) {
+      const fp = computeSessionsFingerprint(dataRoot, maxFiles)
+      if (fp && fp.maxMtime === prev.maxMtime && fp.dirCount === prev.dirCount) {
+        return // tree unchanged
+      }
     }
   }
 
@@ -377,6 +413,7 @@ export function ensureSessionIndex(dataRoot: string, dir: string, opts?: EnsureS
   let walkMaxMtime = 0
   let walkDirCount = 0
   const seenDirs = new Set<string>()
+  const clearedSessions = new Set<string>()
 
   for (const { sessionId, filePath, mtime } of sessionFiles) {
     if (totalMsgs >= maxMsgs) break
@@ -390,8 +427,11 @@ export function ensureSessionIndex(dataRoot: string, dir: string, opts?: EnsureS
 
     const ext = extname(filePath).toLowerCase()
 
-    db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId)
-    db.prepare('DELETE FROM message_fts WHERE session_id = ?').run(sessionId)
+    if (!clearedSessions.has(sessionId)) {
+      clearedSessions.add(sessionId)
+      db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId)
+      db.prepare('DELETE FROM message_fts WHERE session_id = ?').run(sessionId)
+    }
 
     db.prepare('INSERT OR REPLACE INTO sessions (id, path, mtime) VALUES (?, ?, ?)').run(
       sessionId,
@@ -431,7 +471,7 @@ export function ensureSessionIndex(dataRoot: string, dir: string, opts?: EnsureS
     }
   }
 
-  _lastFingerprint = { maxMtime: walkMaxMtime, dirCount: walkDirCount }
+  setLastFingerprint(dataRoot, dir, { maxMtime: walkMaxMtime, dirCount: walkDirCount })
 }
 
 export interface SearchSessionsOpts {
@@ -523,5 +563,78 @@ export function isSessionIndexReady(): boolean {
 
 export function resetSessionIndex(): void {
   _lastFingerprint = null
+  _lastFingerprints.clear()
   _indexing = null
+}
+
+// ── Recent human messages (consolidation corroboration / recall) ─────────
+
+export interface RecentHumanMessage {
+  sessionId: string
+  text: string
+  ts: number
+  dateKey: string
+}
+
+export interface ReadRecentHumanMessagesOpts {
+  sinceMs?: number
+  maxFiles?: number
+  maxMessages?: number
+}
+
+function isAutomatedWrapperPrompt(text: string): boolean {
+  const t = text.trim()
+  if (!t) return true
+  if (/^\[(?:cron|automation|subagent)\]/i.test(t)) return true
+  if (t.includes('[OUT-OF-BAND')) return true
+  if (t.includes('<external_system_instructions')) return true
+  if (/^HEARTBEAT\b/i.test(t)) return true
+  return false
+}
+
+function dateKeyOf(ts: number): string {
+  try {
+    return new Date(ts).toISOString().slice(0, 10)
+  } catch {
+    return '1970-01-01'
+  }
+}
+
+/**
+ * Read recent human (`role === 'user'`) messages from ONE bot's session root.
+ * Automated wrapper prompts are filtered so consolidation/corroboration only sees
+ * what the human actually said.
+ */
+export function readRecentHumanMessages(
+  sessionRoot: string,
+  opts?: ReadRecentHumanMessagesOpts,
+): RecentHumanMessage[] {
+  const maxFiles = opts?.maxFiles ?? 80
+  const maxMessages = opts?.maxMessages ?? 200
+  const sinceMs = opts?.sinceMs
+  const files = walkSessionDirs(sessionRoot, { maxFiles })
+  const out: Array<RecentHumanMessage & { seq: number }> = []
+  let seq = 0
+
+  for (const { sessionId, filePath, mtime } of files) {
+    if (out.length >= maxMessages) break
+    const ext = extname(filePath).toLowerCase()
+    let msgs: ParsedMessage[]
+    if (ext === '.jsonl') msgs = parseJsonlFile(filePath)
+    else if (ext === '.json') msgs = parseJsonFile(filePath)
+    else continue
+
+    for (const msg of msgs) {
+      if (out.length >= maxMessages) break
+      if (msg.role !== 'user') continue
+      if (!msg.text.trim()) continue
+      if (isAutomatedWrapperPrompt(msg.text)) continue
+      const ts = msg.ts ?? Math.floor(mtime)
+      if (typeof sinceMs === 'number' && ts < sinceMs) continue
+      out.push({ sessionId, text: msg.text, ts, dateKey: dateKeyOf(ts), seq: seq++ })
+    }
+  }
+
+  out.sort((a, b) => a.ts - b.ts || a.seq - b.seq)
+  return out.slice(-maxMessages).map(({ seq: _seq, ...rest }) => rest)
 }

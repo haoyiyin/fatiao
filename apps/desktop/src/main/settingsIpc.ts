@@ -3,7 +3,6 @@ import { z } from 'zod'
 import {
   getMainSettings,
   setMainSettings,
-  getDataRoot,
   getApprovalSettings,
   setApprovalSettings,
   APPROVAL_PATTERN_MAX_COUNT,
@@ -15,7 +14,6 @@ import {
   type MainSettings,
 } from './settings/store'
 import * as approvalMemory from './agent/approvalMemory'
-import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import { sandboxSupported } from './agent/sandbox/darwin'
 import { isTrustedSenderForEvent, setMainWindowGetter } from './ipcSender'
 import { getMicrophoneAccessState, openMicrophoneSettings, type MediaAccessState } from './permissions'
@@ -52,7 +50,7 @@ function buildSettingsValue(): SettingsValue {
   const s = getMainSettings()
   return {
     agentSandbox: s.agentSandbox,
-    agentMemory: capabilityEnabled(getDataRoot() ?? undefined, 'memory'),
+    agentMemory: true,
     agentSelfImprove: s.agentSelfImprove,
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,

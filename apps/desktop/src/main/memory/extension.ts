@@ -22,10 +22,31 @@ import { upsertMemory, deleteMemory, searchMemories } from './memoryIndex'
 import { searchSessions } from './sessionIndex'
 import { setMemoryDatabase } from './memoryDb'
 import { buildMemoryPolicyAppendix } from './memoryPolicy'
-import { onUserMessage, onAssistantTurnEnd, runEndLearn, resetMemoryLearn, type LearnDeps } from './memoryLearn'
+import { composeMemorySystemPrompt } from './recallGate'
+import {
+  addFact,
+  correctFact,
+  endFact,
+  forgetFact,
+  getFact,
+  getFactHistory,
+  listFacts,
+  mergeFacts,
+  rateFact,
+  searchFacts,
+  type FactCategory,
+  type FactOrigin,
+} from './factStore'
+import { onUserMessage, onAssistantTurnEnd, runEndLearn, type LearnDeps } from './memoryLearn'
 import { enqueueLlmCall, isBusyAfterRetry } from './llmQueue'
 
-export const MEMORY_TOOL_NAMES = ['memory', 'memory_search', 'session_search'] as const
+export const MEMORY_TOOL_NAMES = [
+  'memory',
+  'memory_search',
+  'session_search',
+  'fact_store',
+  'fact_feedback',
+] as const
 
 const VALID_TARGETS = ['user', 'memory', 'failure']
 
@@ -99,6 +120,77 @@ const SESSION_SEARCH_PARAMS = {
   required: ['query'],
 }
 
+const FACT_STORE_PARAMS = {
+  type: 'object',
+  properties: {
+    action: {
+      anyOf: [
+        { const: 'add' },
+        { const: 'search' },
+        { const: 'get' },
+        { const: 'correct' },
+        { const: 'end' },
+        { const: 'forget' },
+        { const: 'merge' },
+        { const: 'rate' },
+        { const: 'list' },
+        { const: 'history' },
+      ],
+    },
+    content: { type: 'string' },
+    category: {
+      anyOf: [
+        { const: 'user_pref' },
+        { const: 'project' },
+        { const: 'tool' },
+        { const: 'general' },
+      ],
+    },
+    origin: {
+      anyOf: [
+        { const: 'said' },
+        { const: 'confirmed' },
+        { const: 'inferred' },
+        { const: 'unknown' },
+      ],
+    },
+    entities: { type: 'array', items: { type: 'string' } },
+    keywords: { type: 'array', items: { type: 'string' } },
+    fact_id: { type: 'number' },
+    keep_id: { type: 'number' },
+    from_ids: { type: 'array', items: { type: 'number' } },
+    accept_loss: { type: 'boolean' },
+    query: { type: 'string' },
+    limit: { type: 'number', minimum: 1, maximum: 50, default: 10 },
+    include_ended: { type: 'boolean' },
+    rating: { anyOf: [{ const: 'helpful' }, { const: 'unhelpful' }, { const: 'confirmed' }] },
+  },
+  required: ['action'],
+}
+
+const FACT_FEEDBACK_PARAMS = {
+  type: 'object',
+  properties: {
+    fact_id: { type: 'number' },
+    fact_ids: { type: 'array', items: { type: 'number' } },
+    rating: {
+      anyOf: [
+        { const: 'helpful' },
+        { const: 'unhelpful' },
+        { const: 'confirmed' },
+      ],
+    },
+    action: {
+      anyOf: [
+        { const: 'helpful' },
+        { const: 'unhelpful' },
+        { const: 'confirmed' },
+      ],
+    },
+  },
+  required: ['rating'],
+}
+
 export interface MemoryToolParams {
   action?: 'add' | 'replace' | 'remove' | string
   target?: string
@@ -120,6 +212,30 @@ export interface SessionSearchParams {
   limit?: number
   role?: string
   snippetChars?: number
+}
+
+export interface FactStoreParams {
+  action?: string
+  content?: string
+  category?: string
+  origin?: string
+  entities?: string[]
+  keywords?: string[]
+  fact_id?: number
+  keep_id?: number
+  from_ids?: number[]
+  accept_loss?: boolean
+  query?: string
+  limit?: number
+  include_ended?: boolean
+  rating?: string
+}
+
+export interface FactFeedbackParams {
+  fact_id?: number
+  fact_ids?: number[]
+  rating?: string
+  action?: string
 }
 
 // ── memory tool ────────────────────────────────────────────────────
@@ -258,6 +374,10 @@ export async function executeMemorySearch(params: MemorySearchParams, dataDir: s
 
   const limit = params.limit ?? 10
 
+  // Core Markdown/FTS hits.
+  let coreLines: string[] = []
+  let coreCount = 0
+  const seenContent = new Set<string>()
   const ftsResult = searchMemories(dataDir, {
     query: params.query,
     target: params.target,
@@ -267,44 +387,256 @@ export async function executeMemorySearch(params: MemorySearchParams, dataDir: s
 
   if (ftsResult.ok) {
     const results = ftsResult.results ?? []
-    if (results.length > 0) {
-      const lines = results.map((r, i) => {
-        const preview = r.content.length > 200 ? r.content.slice(0, 200) + '…' : r.content
-        return `${i + 1}. [${r.target}] ${escapeMd(preview)}`
-      })
-      return textOk(`Found ${results.length} memory entries:\n${lines.join('\n')}`)
+    for (const r of results) {
+      const preview = r.content.length > 200 ? r.content.slice(0, 200) + '…' : r.content
+      seenContent.add(r.content.trim())
+      coreLines.push(`${coreLines.length + 1}. [${r.target}] ${escapeMd(preview)}`)
     }
-    // FTS returned empty — fall through to markdown scan
+    coreCount = results.length
   }
 
+  if (coreCount === 0) {
+    try {
+      const { entries } = listMemoryEntries(dataDir)
+      let filtered = entries
+      if (params.target) filtered = entries.filter((e) => e.target === params.target)
+      const scored = filtered.map((e) => ({
+        entry: e,
+        score: simpleScore(params.query, e.preview),
+      }))
+      scored.sort((a, b) => b.score - a.score)
+      const top = scored.filter((s) => s.score > 0).slice(0, limit)
+      for (const s of top) {
+        seenContent.add(s.entry.content.trim())
+        coreLines.push(`${coreLines.length + 1}. [${s.entry.target}] ${escapeMd(s.entry.preview)}`)
+      }
+      coreCount = top.length
+    } catch (err) {
+      if (coreCount === 0) return textErr(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  // Structured structured fact hits, merged into the same result surface.
+  let factLines: string[] = []
+  let factCount = 0
   try {
-    const { entries } = listMemoryEntries(dataDir)
-
-    let filtered = entries
-    if (params.target) {
-      filtered = entries.filter((e) => e.target === params.target)
-    }
-
-    const scored = filtered.map((e) => ({
-      entry: e,
-      score: simpleScore(params.query, e.preview),
-    }))
-    scored.sort((a, b) => b.score - a.score)
-
-    const top = scored.filter((s) => s.score > 0).slice(0, limit)
-
-    if (top.length === 0) {
-      return textOk('No matching memory entries found')
-    }
-
-    const lines = top.map((s, i) => {
-      const t = s.entry
-      return `${i + 1}. [${t.target}] ${escapeMd(t.preview)}`
+    const hits = searchFacts(dataDir, params.query, {
+      limit,
+      category: params.category,
     })
-    return textOk(`Found ${top.length} memory entries (markdown-scan fallback):\n${lines.join('\n')}`)
-  } catch (err) {
-    return textErr(err instanceof Error ? err.message : String(err))
+    for (const hit of hits) {
+      const fact = hit.fact
+      const trimmed = fact.content.trim()
+      if (seenContent.has(trimmed)) continue
+      seenContent.add(trimmed)
+      const preview = trimmed.length > 220 ? trimmed.slice(0, 220) + '…' : trimmed
+      factLines.push(
+        `${factLines.length + 1}. [#${fact.id}] (${fact.category}, ${fact.origin}) ${escapeMd(preview)}`,
+      )
+    }
+    factCount = factLines.length
+  } catch {
+    factLines = []
+    factCount = 0
   }
+
+  if (coreCount === 0 && factCount === 0) {
+    return textOk('No matching memory entries found')
+  }
+
+  if (factCount === 0) {
+    return textOk(`Found ${coreCount} memory entries:\n${coreLines.join('\n')}`)
+  }
+
+  if (coreCount === 0) {
+    return textOk(`Found ${factCount} facts:\n${factLines.join('\n')}`)
+  }
+
+  return textOk(
+    `Found ${coreCount} memory entries and ${factCount} facts:\n${coreLines.join('\n')}\nFacts:\n${factLines.join('\n')}`,
+  )
+}
+
+// ── fact_store + fact_feedback tools ───────────────────────────────
+
+const FACT_CATEGORIES = new Set<FactCategory>(['user_pref', 'project', 'tool', 'general'])
+const FACT_ORIGINS = new Set<FactOrigin>(['said', 'confirmed', 'inferred', 'unknown'])
+const FACT_RATINGS = new Set(['helpful', 'unhelpful', 'confirmed'])
+
+export async function executeFactStore(
+  params: FactStoreParams,
+  dataDir: string,
+): Promise<ToolTextResult> {
+  if (!dataDir) return textErr('FATIAO_DATA_ROOT is not set')
+  const action = String(params.action ?? '')
+
+  if (action === 'add') {
+    if (!params.content || !params.content.trim()) return textErr('content is required for add')
+    const res = addFact(dataDir, {
+      content: params.content,
+      category:
+        params.category && FACT_CATEGORIES.has(params.category as FactCategory)
+          ? (params.category as FactCategory)
+          : 'general',
+      origin:
+        params.origin && FACT_ORIGINS.has(params.origin as FactOrigin)
+          ? (params.origin as FactOrigin)
+          : 'said',
+      entities: Array.isArray(params.entities) ? params.entities : undefined,
+      keywords: Array.isArray(params.keywords) ? params.keywords : undefined,
+    })
+    if (!res.ok) return textErr(res.error ?? `fact add failed: ${res.reason ?? 'unknown'}`)
+    const fact = res.fact
+    if (!fact) return textOk('Fact stored')
+    return textOk(
+      `${res.added ? 'Fact added' : 'Fact already known'} [#${fact.id}] (${fact.category}, ${fact.origin}) ${escapeMd(fact.content)}`,
+    )
+  }
+
+  if (action === 'search') {
+    const query = params.query ?? params.content ?? ''
+    if (!query.trim()) return textErr('query is required for search')
+    const hits = searchFacts(dataDir, query, {
+      limit: params.limit ?? 10,
+      category:
+        params.category && FACT_CATEGORIES.has(params.category as FactCategory)
+          ? params.category
+          : undefined,
+      includeEnded: params.include_ended === true,
+    })
+    if (hits.length === 0) return textOk('No matching facts found')
+    const lines = hits.map(
+      (h, i) =>
+        `${i + 1}. [#${h.fact.id}] (${h.fact.category}, ${h.fact.origin}, score ${h.score.toFixed(2)}) ${escapeMd(h.fact.content)}`,
+    )
+    return textOk(`Found ${hits.length} facts:\n${lines.join('\n')}`)
+  }
+
+  if (action === 'list') {
+    const facts = listFacts(dataDir, {
+      status: params.include_ended === true ? 'all' : 'active',
+      category:
+        params.category && FACT_CATEGORIES.has(params.category as FactCategory)
+          ? params.category
+          : undefined,
+      limit: params.limit ?? 50,
+    })
+    if (facts.length === 0) return textOk('No facts stored')
+    const lines = facts.map(
+      (f, i) => `${i + 1}. [#${f.id}] (${f.status}, ${f.category}, ${f.origin}) ${escapeMd(f.content)}`,
+    )
+    return textOk(`Facts (${facts.length}):\n${lines.join('\n')}`)
+  }
+
+  const factId = typeof params.fact_id === 'number' ? params.fact_id : undefined
+  if (action === 'get') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    const fact = getFact(dataDir, factId)
+    if (!fact) return textErr('Fact not found')
+    return textOk(
+      `[#${fact.id}] (${fact.status}, ${fact.category}, ${fact.origin}, trust ${fact.trust}) ${fact.content}`,
+    )
+  }
+
+  if (action === 'history') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    const history = getFactHistory(dataDir, factId)
+    if (history.length === 0) return textOk('No fact history found')
+    const lines = history.map(
+      (v) => `v${v.versionId} ${v.action} (${v.origin}) ${escapeMd(v.content)}`,
+    )
+    return textOk(`Fact #${factId} history:\n${lines.join('\n')}`)
+  }
+
+  if (action === 'correct') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    if (!params.content || !params.content.trim()) return textErr('content is required')
+    const res = correctFact(dataDir, factId, {
+      content: params.content,
+      category:
+        params.category && FACT_CATEGORIES.has(params.category as FactCategory)
+          ? (params.category as FactCategory)
+          : undefined,
+      origin:
+        params.origin && FACT_ORIGINS.has(params.origin as FactOrigin)
+          ? (params.origin as FactOrigin)
+          : undefined,
+      entities: Array.isArray(params.entities) ? params.entities : undefined,
+      keywords: Array.isArray(params.keywords) ? params.keywords : undefined,
+    })
+    if (!res.ok) return textErr(res.error ?? `fact correct failed: ${res.reason ?? 'unknown'}`)
+    return textOk(`Fact #${factId} corrected: ${escapeMd(res.fact?.content ?? params.content)}`)
+  }
+
+  if (action === 'end') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    const res = endFact(dataDir, factId)
+    if (!res.ok) return textErr(res.error ?? `fact end failed: ${res.reason ?? 'unknown'}`)
+    return textOk(`Fact #${factId} ended`)
+  }
+
+  if (action === 'forget') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    const res = forgetFact(dataDir, factId)
+    if (!res.ok) return textErr(`fact forget failed: ${res.reason ?? 'unknown'}`)
+    return textOk(`Fact #${factId} forgotten`)
+  }
+
+  if (action === 'merge') {
+    const keepId = typeof params.keep_id === 'number' ? params.keep_id : factId
+    const fromIds = Array.isArray(params.from_ids) ? params.from_ids : []
+    if (keepId === undefined || !Number.isInteger(keepId)) return textErr('keep_id is required')
+    if (fromIds.length === 0) return textErr('from_ids is required')
+    const res = mergeFacts(dataDir, keepId, fromIds, {
+      acceptLoss: params.accept_loss === true,
+    })
+    if (!res.ok) {
+      return textErr(`fact merge failed: ${res.reason ?? 'unknown'}${res.dropped ? ` (${res.dropped.join(', ')})` : ''}`)
+    }
+    return textOk(`Merged ${fromIds.join(', ')} into fact #${keepId}`)
+  }
+
+  if (action === 'rate') {
+    if (factId === undefined || !Number.isInteger(factId)) return textErr('fact_id is required')
+    const rating = String(params.rating ?? '')
+    if (!FACT_RATINGS.has(rating)) return textErr('rating must be helpful|unhelpful|confirmed')
+    const res = rateFact(dataDir, factId, rating as 'helpful' | 'unhelpful' | 'confirmed')
+    if (!res.ok) return textErr(res.error ?? `fact rate failed: ${res.reason ?? 'unknown'}`)
+    return textOk(`Fact #${factId} rated ${rating}`)
+  }
+
+  return textErr(`unknown action: ${action}`)
+}
+
+export async function executeFactFeedback(
+  params: FactFeedbackParams,
+  dataDir: string,
+): Promise<ToolTextResult> {
+  if (!dataDir) return textErr('FATIAO_DATA_ROOT is not set')
+  const rating = String(params.rating ?? params.action ?? '')
+  if (!FACT_RATINGS.has(rating)) return textErr('rating must be helpful|unhelpful|confirmed')
+
+  const ids: number[] = []
+  if (typeof params.fact_id === 'number') ids.push(params.fact_id)
+  if (Array.isArray(params.fact_ids)) {
+    for (const id of params.fact_ids) if (typeof id === 'number') ids.push(id)
+  }
+  const unique = [...new Set(ids.filter((id) => Number.isInteger(id)))]
+  if (unique.length === 0) return textErr('fact_id or fact_ids is required')
+
+  const results: string[] = []
+  let okCount = 0
+  for (const id of unique) {
+    const res = rateFact(dataDir, id, rating as 'helpful' | 'unhelpful' | 'confirmed')
+    if (res.ok) {
+      okCount++
+      results.push(`#${id} ${rating}`)
+    } else {
+      results.push(`#${id} failed: ${res.reason ?? res.error ?? 'unknown'}`)
+    }
+  }
+  if (okCount === 0) return textErr(`Fact feedback failed: ${results.join('; ')}`)
+  return textOk(`Fact feedback recorded: ${results.join('; ')}`)
 }
 
 // ── session_search tool ────────────────────────────────────────────
@@ -373,7 +705,10 @@ function assistantMessageText(msg: unknown): string {
     .join('')
 }
 
-function makeCompleteSimple(api: MemoryExtensionApi): (prompt: string) => Promise<string> {
+function makeCompleteSimple(
+  api: MemoryExtensionApi,
+  botId?: string,
+): (prompt: string) => Promise<string> {
   return async (prompt: string) => {
     try {
       if (typeof api.hostCall !== 'function') {
@@ -384,7 +719,11 @@ function makeCompleteSimple(api: MemoryExtensionApi): (prompt: string) => Promis
       // burst can exceed that. A busy rejection is retried once inside the queue
       // before it counts as a skipped pass.
       const res = (await enqueueLlmCall(() =>
-        api.hostCall!('completeOnce', { system: '', user: String(prompt ?? '') }),
+        api.hostCall!('completeOnce', {
+          system: '',
+          user: String(prompt ?? ''),
+          botId: botId ?? api.botId,
+        }),
       )) as CompleteOnceResult | null | undefined
       const text = typeof res?.text === 'string' ? res.text : typeof res?.value === 'string' ? res.value : null
       if (!res || res.ok !== true || text === null) {
@@ -451,7 +790,7 @@ function depsFor(runtime: MemoryRuntime, ctx: { signal?: AbortSignal } | undefin
     dataRoot: runtime.dataRoot,
     botId: runtime.botId,
     sessionRoot: runtime.sessionRoot,
-    completeSimple: makeCompleteSimple(runtime.api),
+    completeSimple: makeCompleteSimple(runtime.api, runtime.botId),
     signal: ctx?.signal,
   }
 }
@@ -528,6 +867,26 @@ export function memoryToolDefs(runtime: MemoryRuntime): MemoryToolDef[] {
         return executeSessionSearch(params, sessionRoot, dataDir)
       },
     },
+    {
+      name: 'fact_store',
+      label: 'Fact Store',
+      description:
+        'Structured structured fact store for durable, versioned, per-bot facts. Supports add, search, get, history, correct, end, forget, merge, rate and list. Use fact_store instead of ad-hoc notes when you need entities, conflicts, or versioned corrections; never store secrets.',
+      parameters: FACT_STORE_PARAMS,
+      async execute(_id: string, params: FactStoreParams) {
+        return executeFactStore(params, dataDir)
+      },
+    },
+    {
+      name: 'fact_feedback',
+      label: 'Fact Feedback',
+      description:
+        'Rate facts that were recalled into context by their `[#id]` tag. Use helpful, unhelpful, or confirmed so future recall ranks durable facts accurately.',
+      parameters: FACT_FEEDBACK_PARAMS,
+      async execute(_id: string, params: FactFeedbackParams) {
+        return executeFactFeedback(params, dataDir)
+      },
+    },
   ]
 }
 
@@ -547,11 +906,23 @@ export function registerMemoryExtension(agent: MemoryAgentSeat, runtime: MemoryR
 
   agent.on('before_agent_start', (event: { prompt?: unknown; systemPrompt?: unknown }) => {
     const key = sessionKeyOf(runtime.api)
-    resetMemoryLearn(key)
     const prompt = String(event?.prompt ?? '')
+    // Bug #3: never reset the learn state here — assistantTurns must accumulate
+    // across turns of a resident session. Only this run's buffer starts fresh.
     runtime.runs.set(key, { goal: prompt, text: '' })
     onUserMessage(key, prompt)
-    return { systemPrompt: String(event?.systemPrompt ?? '') + buildMemoryPolicyAppendix() }
+    const basePrompt = String(event?.systemPrompt ?? '')
+    const policyAppendix = buildMemoryPolicyAppendix()
+    // Always-on core memory (USER.md + MEMORY.md) stays injected for THIS bot
+    // even on greetings; recallForTurn inside composeMemorySystemPrompt skips
+    // phatic turns for on-demand facts while keeping block markers idempotent.
+    const composed = composeMemorySystemPrompt(basePrompt, {
+      dataDir: runtime.dataDir,
+      sessionKey: key,
+      userPrompt: prompt,
+      policyAppendix,
+    })
+    return { systemPrompt: composed.systemPrompt }
   })
 
   agent.on('message_end', (event: { message?: { role?: string; content?: unknown } }, ctx?: { signal?: AbortSignal }) => {
@@ -659,7 +1030,7 @@ export interface HostMemoryExtensionOpts {
   dataRoot: string
   botId?: string
   sessionId?: string
-  completeOnce?: (args: { system?: string; user: string }) => Promise<{
+  completeOnce?: (args: { system?: string; user: string; botId?: string }) => Promise<{
     ok?: boolean
     value?: string
     text?: string
@@ -669,7 +1040,7 @@ export interface HostMemoryExtensionOpts {
 }
 
 /**
- * Host-friendly factory for Lane 118-C callers. Builds the same runtime as a
+ * Host-friendly factory for host callers. Builds the same runtime as a
  * pack seat would, but resolves dataDir/sessionRoot from dataRoot + botId with
  * zero-migration disk compatibility, and injects completeOnce
  * directly instead of going through the pack host bridge.

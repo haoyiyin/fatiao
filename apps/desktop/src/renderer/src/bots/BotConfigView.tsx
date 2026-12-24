@@ -12,7 +12,7 @@
  * (`default` immutable, custom bot needs confirmation, land on `default`'s main
  * chat afterwards) are the same module, so the view cannot drift from its gate.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
@@ -21,6 +21,7 @@ import { BotAvatar } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import { BotCredentialsTab } from './BotCredentialsTab'
+import { BotMemoryPanel } from './BotMemoryPanel'
 import {
   BOT_CONFIG_TABS,
   BOT_CONFIG_TAB_KEYS,
@@ -48,12 +49,6 @@ function messageOf(raw: unknown): string {
     if (typeof m === 'string' && m) return m
   }
   return ''
-}
-
-interface MemoryRow {
-  target: 'user' | 'memory' | 'failure'
-  content: string
-  preview: string
 }
 
 interface CronRow {
@@ -280,111 +275,6 @@ export function BotConfigView({
       {tab === 'channels' ? <BotChannelsPanel botId={botId} locale={locale} /> : null}
 
       {tab === 'credentials' ? <BotCredentialsTab key={botId} botId={botId} locale={locale} /> : null}
-    </div>
-  )
-}
-
-/* ── Memory tab: the pack owns the store, the host routes the call ───────────── */
-
-function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): JSX.Element {
-  const { message } = App.useApp()
-  const [rows, setRows] = useState<MemoryRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const seqRef = useRef(0)
-  const aliveRef = useRef(true)
-
-  useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-      // Invalidate any in-flight memoryList from this bot/unmount.
-      seqRef.current++
-    }
-  }, [botId])
-
-  const load = useCallback(() => {
-    if (!aliveRef.current) return
-    const seq = ++seqRef.current
-    setLoading(true)
-    void window.api.bots
-      .memoryList(botId)
-      .then((res) => {
-        if (!aliveRef.current || seq !== seqRef.current) return
-        const value = valueOf<{ entries?: MemoryRow[] }>(res)
-        setRows(Array.isArray(value?.entries) ? value.entries : [])
-      })
-      .catch(() => {
-        if (!aliveRef.current || seq !== seqRef.current) return
-        setRows([])
-      })
-      .finally(() => {
-        if (!aliveRef.current || seq !== seqRef.current) return
-        setLoading(false)
-      })
-  }, [botId])
-  useEffect(load, [load])
-
-  const add = async (): Promise<void> => {
-    const content = draft.trim()
-    if (!content) return
-    setBusy(true)
-    try {
-      const res = await window.api.bots.memoryAdd(botId, content)
-      if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.memory.addFailed'))
-        return
-      }
-      setDraft('')
-      load()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const remove = async (row: MemoryRow): Promise<void> => {
-    const res = await window.api.bots.memoryRemove(botId, row.target, row.content)
-    if (!(res as { ok?: boolean })?.ok) {
-      message.error(messageOf(res) || t(locale, 'bot.memory.removeFailed'))
-      return
-    }
-    load()
-  }
-
-  return (
-    <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-memory" aria-labelledby="ft-bot-tab-memory">
-      <div className="ft-bot-memory-add">
-        <Input.TextArea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder={t(locale, 'bot.memory.addPlaceholder')}
-          autoSize={{ minRows: 2, maxRows: 6 }}
-        />
-        <Button type="text" icon={<PlusOutlined />} loading={busy} disabled={!draft.trim()} onClick={() => void add()}>
-          {t(locale, 'bot.memory.add')}
-        </Button>
-      </div>
-      {loading ? <Spin size="small" /> : null}
-      {!loading && rows.length === 0 ? (
-        <div className="ft-empty-line">{t(locale, 'bot.memory.empty')}</div>
-      ) : (
-        <ul className="ft-bot-memory-list">
-          {rows.map((row, idx) => (
-            <li key={`${row.target}:${idx}:${row.content.slice(0, 32)}`} className="ft-bot-memory-row">
-              <Text className="ft-bot-memory-text">{row.preview || row.content}</Text>
-              <Button
-                type="text"
-                size="small"
-                icon={<DeleteOutlined />}
-                aria-label={t(locale, 'bot.memory.remove')}
-                title={t(locale, 'bot.memory.remove')}
-                onClick={() => void remove(row)}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   )
 }

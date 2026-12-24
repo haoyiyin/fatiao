@@ -2876,7 +2876,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Lane 4 splits each tab into a non-nested select <button> + sibling close
+/* Output tabs split each tab into a non-nested select <button> + sibling close
    <button>; reset the native button chrome so the tab keeps its pill look. */
 .ft-output-tab-select {
   display: flex;
@@ -6024,6 +6024,283 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex: 1;
   min-width: 0;
 }
+.ft-bot-memory {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ft-bot-memory-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ft-bot-memory-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12px;
+}
+.ft-bot-memory-schedule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: 0;
+}
+.ft-bot-memory-lastrun {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ft-bot-memory-lastsummary {
+  font-size: 12px;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-bot-memory-pending {
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+  padding: 10px 12px;
+}
+.ft-bot-memory-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.ft-bot-memory-pending-list,
+.ft-bot-memory-facts-list,
+.ft-bot-memory-log-list,
+.ft-bot-memory-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ft-bot-memory-suggestion-card,
+.ft-bot-memory-fact-card,
+.ft-bot-memory-log-row,
+.ft-bot-memory-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg);
+  min-width: 0;
+}
+.ft-bot-memory-suggestion-head,
+.ft-bot-memory-log-head,
+.ft-bot-memory-history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.ft-bot-memory-kind {
+  margin-inline-end: 0;
+}
+.ft-bot-memory-suggestion-title {
+  font-size: 13px;
+}
+.ft-bot-memory-suggestion-summary,
+.ft-bot-memory-log-summary {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ft-bot-memory-suggestion-actions,
+.ft-bot-memory-fact-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.ft-bot-memory-seg {
+  align-self: flex-start;
+}
+.ft-bot-memory-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ft-bot-memory-budget {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-surface);
+}
+.ft-bot-memory-budget-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+.ft-bot-memory-target-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+  flex: 0 0 auto;
+}
+.ft-bot-memory-target-dot--user {
+  background: var(--ft-primary);
+}
+.ft-bot-memory-target-dot--memory {
+  background: var(--ft-accent);
+}
+.ft-bot-memory-target-dot--failure {
+  background: var(--ft-danger);
+}
+.ft-bot-memory-budget-label {
+  font-size: 12px;
+  color: var(--ft-text);
+}
+.ft-bot-memory-budget-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.ft-bot-memory-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  max-width: 720px;
+}
+.ft-bot-memory-target-select {
+  flex: 0 0 128px;
+}
+.ft-bot-memory-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.ft-bot-memory-target-tag {
+  margin-inline-end: 0;
+  flex: 0 0 auto;
+}
+.ft-bot-memory-target-tag--user {
+  color: var(--ft-primary);
+}
+.ft-bot-memory-target-tag--memory {
+  color: var(--ft-accent-text);
+}
+.ft-bot-memory-target-tag--failure {
+  color: var(--ft-danger-text);
+}
+.ft-bot-memory-edit-input {
+  flex: 1;
+  min-width: 0;
+}
+.ft-bot-memory-facts-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-bot-memory-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 360px;
+}
+.ft-bot-memory-facts-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
+}
+.ft-bot-memory-facts-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ft-bot-memory-facts-entities {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.ft-bot-memory-facts-empty {
+  margin: 8px 0;
+}
+.ft-bot-memory-fact-content,
+.ft-bot-memory-history-content {
+  min-width: 0;
+}
+.ft-bot-memory-fact-text,
+.ft-bot-memory-history-content {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ft-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ft-bot-memory-fact-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.ft-bot-memory-fact-tags .ant-tag {
+  margin-inline-end: 0;
+}
+.ft-bot-fact-status--active {
+  color: var(--ft-ok);
+}
+.ft-bot-fact-status--ended,
+.ft-bot-fact-status--merged {
+  color: var(--ft-text-secondary);
+}
+.ft-bot-memory-status--ok {
+  color: var(--ft-ok);
+}
+.ft-bot-memory-status--noop {
+  color: var(--ft-text-secondary);
+}
+.ft-bot-memory-status--error {
+  color: var(--ft-danger-text);
+}
+.ft-bot-memory-file-log-head {
+  margin-top: 4px;
+  font-size: 13px;
+}
+.ft-bot-memory-file-log {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow: auto;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-code);
+  color: var(--ft-text);
+  font-family: var(--ft-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ft-bot-memory-fact-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ft-bot-memory-history-row {
+  gap: 4px;
+}
 .ft-sidebar-avatar-btn,
 .ft-botconfig-avatar-btn {
   -webkit-app-region: no-drag;
@@ -6371,7 +6648,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   border: 1px dashed var(--ft-divider);
   border-radius: var(--ft-radius-md);
   text-align: center;
-  /* Lane 2: an empty state is copy, not a disabled control — `--ft-text-muted`
+  /* An empty state is copy, not a disabled control — `--ft-text-muted`
      on the section surface was unreadable. Secondaries match the subtitle. */
   color: var(--ft-text-secondary);
   font-size: 12px;

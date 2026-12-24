@@ -24,6 +24,7 @@ const read = (...parts) => readFileSync(join(here, ...parts), 'utf8')
 const outputPanel = read('..', 'output', 'OutputPanel.tsx')
 const appShell = read('AppShell.tsx')
 const botConfigView = read('..', 'bots', 'BotConfigView.tsx')
+const botMemoryPanel = read('..', 'bots', 'BotMemoryPanel.tsx')
 
 let count = 0
 function ok(cond, label) {
@@ -80,19 +81,18 @@ function ok(cond, label) {
   ok(/setRightExpanded\(false\)[\s\S]*return/.test(collapseBody.slice(expandAt, openedAt)), 'rightExpanded branch returns after un-maximizing')
 }
 
-// 3. BotConfigView: memory panel remount/stale-load guard and unique row keys.
+// 3. BotConfigView + BotMemoryPanel: remount/stale-load guard and unique row keys.
 {
   ok(/<BotMemoryPanel\b[^>]*\bkey=\{botId\}/.test(botConfigView), 'BotMemoryPanel is keyed by botId')
-  const fnAt = botConfigView.indexOf('function BotMemoryPanel(')
-  ok(fnAt > 0, 'BotMemoryPanel exists')
-  const fnEnd = botConfigView.indexOf('function BotCronPanel(', fnAt)
-  const block = botConfigView.slice(fnAt, fnEnd > fnAt ? fnEnd : fnAt + 5000)
+  const fnAt = botMemoryPanel.indexOf('export function BotMemoryPanel(')
+  ok(fnAt > 0, 'BotMemoryPanel exists in BotMemoryPanel.tsx')
+  const block = botMemoryPanel.slice(fnAt)
   ok(block.includes('const seqRef = useRef(0)'), 'BotMemoryPanel has a monotonic sequence ref')
   ok(block.includes('const aliveRef = useRef(true)'), 'BotMemoryPanel tracks mounted/alive state')
-  ok(/return \(\) => \{\s*aliveRef\.current = false\s*\/\/[^\n]*\n\s*seqRef\.current\+\+/.test(block), 'unmount/bot change invalidates in-flight loads')
+  ok(/return \(\) => \{\s*aliveRef\.current = false\s*(?:\/\/[^\n]*\n\s*)?seqRef\.current\+\+/.test(block), 'unmount/bot change invalidates in-flight loads')
   ok(block.includes('const seq = ++seqRef.current'), 'each load captures a fresh sequence number')
   ok((block.match(/if \(!aliveRef\.current \|\| seq !== seqRef\.current\) return/g) || []).length >= 3, 'then/catch/finally all drop stale or unmounted responses')
-  ok(block.includes('rows.map((row, idx)'), 'memory rows map exposes the row index for stable keys')
+  ok(/\.map\(\(row, idx\)/.test(block), 'memory rows map exposes the row index for stable keys')
   ok(block.includes('key={`${row.target}:${idx}:${row.content.slice(0, 32)}`}'), 'memory row keys include target, index and 32-char prefix (no prefix collision)')
 }
 

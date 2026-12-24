@@ -224,12 +224,12 @@ try {
     const res = await botAExt.tools.get('memory').execute('t1', { action: 'add', target: 'memory', content: 'BOT_A_TOOL_FACT' })
     return toText(res).startsWith('Memory entry added') && memoryOf(dirA, 'BOT_A_TOOL_FACT') && !memoryOf(legacyDir, 'BOT_A_TOOL_FACT')
   })
-  await check('extension: Bot A prompt carries no other bot\'s memory', () => {
+  await check('extension: Bot A prompt carries its own core memory and no other bot\'s memory', () => {
     const [hook] = botAExt.handlers.get('before_agent_start')
     const { systemPrompt } = hook({ prompt: 'hi', systemPrompt: 'BASE' })
     return systemPrompt.includes('## Memory (Auto-Learn)') &&
-      !systemPrompt.includes('BOT_B_FACT') &&
-      !systemPrompt.includes('BOT_A_SECRET_FACT')
+      systemPrompt.includes('BOT_A_SECRET_FACT') &&
+      !systemPrompt.includes('BOT_B_FACT')
   })
 
   const botBExt = await extFor('main_botB')

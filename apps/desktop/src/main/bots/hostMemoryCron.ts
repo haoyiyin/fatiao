@@ -21,6 +21,38 @@ import {
   type BotCronPort,
 } from './botTools'
 import { assertSafeBotId } from './types'
+import { scanMemoryContent } from '../memory/contentScanner'
+import {
+  ensureHostMemoryIndexReady,
+  hostMemoryDirForBot,
+  replaceHostBotMemory,
+} from '../memory/index'
+import {
+  addFact,
+  changeFact,
+  correctFact,
+  endFact,
+  forgetFact,
+  getFactHistory,
+  listFacts,
+  searchFacts,
+  type AddFactInput,
+  type AddFactResult,
+  type CorrectFactInput,
+  type FactCategory,
+  type FactRecord,
+  type FactVersionRecord,
+  type ListFactsOpts,
+  type MutateFactResult,
+} from '../memory/factStore'
+import {
+  getConsolidationStatus,
+  resolveMemorySuggestion,
+  type ConsolidationCycleResult,
+  type ResolveSuggestionOpts,
+  type ResolveSuggestionResult,
+} from '../memory/consolidationEngine'
+import { runBotConsolidationNow } from '../memory/consolidationScheduler'
 
 export type HostMemoryTarget = 'user' | 'memory' | 'failure'
 export type HostCronTargetSession = 'main' | 'new'
@@ -178,4 +210,209 @@ export async function removeBotCron(
   if (!existing) return false
   if (existing.botId !== owner) throw new Error(`job "${jobId}" does not belong to bot "${owner}"`)
   return deps.cron.remove(jobId)
+}
+
+
+// ── Structured facts + consolidation (host seam) ─────────────────────────
+
+export interface BotFactsListOpts extends ListFactsOpts {
+  query?: string
+}
+
+export interface BotFactUpdateInput extends CorrectFactInput {
+  mode?: 'correct' | 'end' | 'change'
+  content?: string
+  validTo?: string
+}
+
+function assertFactId(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error('factId must be a positive integer')
+  }
+  return value
+}
+
+function memoryDirFor(dataRoot: string, botId: string): string {
+  const id = assertSafeBotId(botId)
+  ensureHostMemoryIndexReady()
+  return hostMemoryDirForBot(dataRoot, id)
+}
+
+export async function updateBotMemory(
+  dataRoot: string,
+  botId: string,
+  target: HostMemoryTarget,
+  oldContent: string,
+  content: string,
+): Promise<{ replaced: boolean; sqliteReconciled: boolean }> {
+  const id = assertSafeBotId(botId)
+  const safeTarget = assertMemoryTarget(target)
+  const oldText = assertContent(oldContent)
+  const nextText = assertContent(content)
+  const verdict = scanMemoryContent(nextText)
+  if (!verdict.ok) {
+    throw new Error(`content refused by the memory scanner: ${verdict.reason ?? 'unsafe content'}`)
+  }
+  ensureHostMemoryIndexReady()
+  return replaceHostBotMemory(dataRoot, id, safeTarget, oldText, nextText)
+}
+
+export async function listBotFacts(
+  dataRoot: string,
+  botId: string,
+  opts: BotFactsListOpts = {},
+): Promise<FactRecord[]> {
+  const dir = memoryDirFor(dataRoot, botId)
+  const status = opts?.status ?? 'active'
+  const category = opts?.category
+  const origin = opts?.origin
+  const limit = typeof opts?.limit === 'number' ? opts.limit : 100
+  const query = typeof opts?.query === 'string' ? opts.query.trim() : ''
+  const matches = (fact: FactRecord): boolean => {
+    if (status !== 'all' && fact.status !== status) return false
+    if (category && fact.category !== category) return false
+    if (origin && fact.origin !== origin) return false
+    return true
+  }
+  if (query) {
+    const hits = searchFacts(dir, query, {
+      limit,
+      category: category as FactCategory | undefined,
+      includeEnded: status !== 'active',
+    })
+    return hits.map((hit) => hit.fact).filter(matches).slice(0, limit)
+  }
+  return listFacts(dir, {
+    status,
+    category,
+    origin,
+    limit,
+    offset: opts?.offset,
+    minTrust: opts?.minTrust,
+    asOf: opts?.asOf,
+  }).filter(matches)
+}
+
+export async function addBotFact(
+  dataRoot: string,
+  botId: string,
+  input: AddFactInput,
+): Promise<AddFactResult> {
+  const dir = memoryDirFor(dataRoot, botId)
+  const raw = (input && typeof input === 'object' ? input : {}) as AddFactInput
+  return addFact(dir, {
+    content: raw.content,
+    category: raw.category,
+    origin: raw.origin,
+    entities: raw.entities,
+    keywords: raw.keywords,
+    tags: raw.tags,
+    validFrom: raw.validFrom,
+  })
+}
+
+export async function updateBotFact(
+  dataRoot: string,
+  botId: string,
+  factId: number,
+  input: BotFactUpdateInput,
+): Promise<MutateFactResult> {
+  const dir = memoryDirFor(dataRoot, botId)
+  const id = assertFactId(factId)
+  const raw = (input && typeof input === 'object' ? input : {}) as BotFactUpdateInput
+  if (raw.mode === 'end') {
+    return endFact(dir, id, raw.validTo, raw.expectVersion)
+  }
+  if (raw.mode === 'change') {
+    return changeFact(dir, id, {
+      content: typeof raw.content === 'string' ? raw.content : '',
+      validFrom: raw.validFrom,
+      keywords: raw.keywords,
+      entities: raw.entities,
+      origin: raw.origin,
+      expectVersion: raw.expectVersion,
+    })
+  }
+  return correctFact(dir, id, {
+    content: raw.content,
+    category: raw.category,
+    origin: raw.origin,
+    entities: raw.entities,
+    keywords: raw.keywords,
+    validFrom: raw.validFrom,
+    expectVersion: raw.expectVersion,
+  })
+}
+
+export async function forgetBotFact(
+  dataRoot: string,
+  botId: string,
+  factId: number,
+): Promise<{ ok: boolean; forgotten: boolean; factId: number; reason?: string }> {
+  const dir = memoryDirFor(dataRoot, botId)
+  return forgetFact(dir, assertFactId(factId))
+}
+
+export async function getBotFactHistory(
+  dataRoot: string,
+  botId: string,
+  factId: number,
+): Promise<FactVersionRecord[]> {
+  const dir = memoryDirFor(dataRoot, botId)
+  return getFactHistory(dir, assertFactId(factId))
+}
+
+export async function getBotConsolidationStatus(
+  dataRoot: string,
+  botId: string,
+): Promise<Record<string, unknown>> {
+  const id = assertSafeBotId(botId)
+  ensureHostMemoryIndexReady()
+  return getConsolidationStatus(dataRoot, id)
+}
+
+export async function runBotConsolidation(
+  dataRoot: string,
+  botId: string,
+): Promise<ConsolidationCycleResult | { ok: false; reason: string; botId: string }> {
+  const id = assertSafeBotId(botId)
+  ensureHostMemoryIndexReady()
+  let completeOnce:
+    | ((args: { system?: string; user: string; botId?: string }) => Promise<{
+        ok?: boolean
+        text?: string
+        value?: string
+        message?: string
+      }>)
+    | undefined
+  try {
+    const { makeRefineCompleteSimple } = await import('../agent/refineOnceLlm')
+    const completeSimple = await makeRefineCompleteSimple(undefined, id)
+    if (completeSimple) {
+      completeOnce = async (args) => {
+        const res = await completeSimple(typeof args.system === 'string' ? args.system : '', [args.user])
+        return { ok: true, text: res.text }
+      }
+    }
+  } catch {
+    // No model configured / unavailable: deterministic consolidation still runs.
+  }
+  return runBotConsolidationNow(dataRoot, id, completeOnce ? { completeOnce } : undefined)
+}
+
+export async function resolveBotMemorySuggestion(
+  dataRoot: string,
+  botId: string,
+  suggestionId: number,
+  decision: 'accept' | 'dismiss',
+  opts?: ResolveSuggestionOpts,
+): Promise<ResolveSuggestionResult> {
+  const dir = memoryDirFor(dataRoot, botId)
+  if (typeof suggestionId !== 'number' || !Number.isInteger(suggestionId) || suggestionId <= 0) {
+    throw new Error('suggestionId must be a positive integer')
+  }
+  if (decision !== 'accept' && decision !== 'dismiss') {
+    throw new Error("decision must be 'accept' or 'dismiss'")
+  }
+  return resolveMemorySuggestion(dir, suggestionId, decision, opts)
 }

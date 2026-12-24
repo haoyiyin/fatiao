@@ -485,6 +485,95 @@ export type MessageKey =
   | 'bot.memory.remove'
   | 'bot.memory.removeFailed'
   | 'bot.memory.empty'
+  | 'bot.memory.scheduleAt'
+  | 'bot.memory.lastRun'
+  | 'bot.memory.neverRun'
+  | 'bot.memory.organize'
+  | 'bot.memory.organizeDone'
+  | 'bot.memory.organizeFailed'
+  | 'bot.memory.loadFailed'
+  | 'bot.memory.pendingTitle'
+  | 'bot.memory.accept'
+  | 'bot.memory.dismiss'
+  | 'bot.memory.resolvedAccepted'
+  | 'bot.memory.resolvedDismissed'
+  | 'bot.memory.resolveFailed'
+  | 'bot.memory.tab.core'
+  | 'bot.memory.tab.facts'
+  | 'bot.memory.tab.log'
+  | 'bot.memory.target.user'
+  | 'bot.memory.target.memory'
+  | 'bot.memory.target.failure'
+  | 'bot.memory.budget'
+  | 'bot.memory.addTarget'
+  | 'bot.memory.filterTarget'
+  | 'bot.memory.filter.all'
+  | 'bot.memory.edit'
+  | 'bot.memory.deleteConfirm'
+  | 'bot.memory.save'
+  | 'bot.memory.saveFailed'
+  | 'bot.memory.updated'
+  | 'bot.memory.facts.searchPlaceholder'
+  | 'bot.memory.facts.status.active'
+  | 'bot.memory.facts.status.ended'
+  | 'bot.memory.facts.status.all'
+  | 'bot.memory.facts.status.merged'
+  | 'bot.memory.facts.category.all'
+  | 'bot.memory.facts.category.user_pref'
+  | 'bot.memory.facts.category.project'
+  | 'bot.memory.facts.category.tool'
+  | 'bot.memory.facts.category.general'
+  | 'bot.memory.facts.origin.said'
+  | 'bot.memory.facts.origin.confirmed'
+  | 'bot.memory.facts.origin.inferred'
+  | 'bot.memory.facts.origin.unknown'
+  | 'bot.memory.facts.trust'
+  | 'bot.memory.facts.version'
+  | 'bot.memory.facts.addPlaceholder'
+  | 'bot.memory.facts.add'
+  | 'bot.memory.facts.addFailed'
+  | 'bot.memory.facts.added'
+  | 'bot.memory.facts.empty'
+  | 'bot.memory.facts.loadFailed'
+  | 'bot.memory.facts.entitiesPlaceholder'
+  | 'bot.memory.facts.entitiesLabel'
+  | 'bot.memory.facts.edit'
+  | 'bot.memory.facts.editTitle'
+  | 'bot.memory.facts.modeLabel'
+  | 'bot.memory.facts.mode.correct'
+  | 'bot.memory.facts.mode.change'
+  | 'bot.memory.facts.save'
+  | 'bot.memory.facts.saveFailed'
+  | 'bot.memory.facts.saved'
+  | 'bot.memory.facts.end'
+  | 'bot.memory.facts.endConfirm'
+  | 'bot.memory.facts.endFailed'
+  | 'bot.memory.facts.ended'
+  | 'bot.memory.facts.history'
+  | 'bot.memory.facts.historyTitle'
+  | 'bot.memory.facts.historyEmpty'
+  | 'bot.memory.facts.historyFailed'
+  | 'bot.memory.facts.forget'
+  | 'bot.memory.facts.forgetConfirm'
+  | 'bot.memory.facts.forgetFailed'
+  | 'bot.memory.facts.forgotten'
+  | 'bot.memory.facts.contentLabel'
+  | 'bot.memory.facts.categoryLabel'
+  | 'bot.memory.facts.originLabel'
+  | 'bot.memory.log.trigger.manual'
+  | 'bot.memory.log.trigger.scheduled'
+  | 'bot.memory.log.trigger.catchup'
+  | 'bot.memory.log.status.ok'
+  | 'bot.memory.log.status.noop'
+  | 'bot.memory.log.status.error'
+  | 'bot.memory.log.empty'
+  | 'bot.memory.log.fileTitle'
+  | 'bot.memory.log.fileEmpty'
+  | 'bot.memory.suggestion.kind.confirm_inferred'
+  | 'bot.memory.suggestion.kind.resolve_conflict'
+  | 'bot.memory.suggestion.kind.merge_duplicate'
+  | 'bot.memory.suggestion.kind.prune_stale'
+  | 'bot.memory.suggestion.kind.memory_pressure'
   | 'bot.cron.add'
   | 'bot.cron.addFailed'
   | 'bot.cron.at'
@@ -879,6 +968,8 @@ export type MessageKey =
   | 'toolRow.action.fetchWeb'
   | 'toolRow.action.delegateBot'
   | 'toolRow.action.memory'
+  | 'toolRow.action.factStore'
+  | 'toolRow.action.factFeedback'
   | 'toolRow.approvalNeeded'
   | 'toolRow.approvalDenied'
   | 'chat.toolFail'
@@ -1743,6 +1834,95 @@ const zh: Record<MessageKey, string> = {
   'bot.memory.remove': '删除',
   'bot.memory.removeFailed': '删除失败',
   'bot.memory.empty': '还没有记忆',
+  'bot.memory.scheduleAt': '每日 {time} 自动整理',
+  'bot.memory.lastRun': '上次整理',
+  'bot.memory.neverRun': '尚未整理',
+  'bot.memory.organize': '立即整理',
+  'bot.memory.organizeDone': '整理完成：提取 {extracted} · 合并 {merged} · 待确认 {suggestions}',
+  'bot.memory.organizeFailed': '整理失败',
+  'bot.memory.loadFailed': '加载记忆失败',
+  'bot.memory.pendingTitle': '待确认建议',
+  'bot.memory.accept': '采纳',
+  'bot.memory.dismiss': '忽略',
+  'bot.memory.resolvedAccepted': '已采纳建议',
+  'bot.memory.resolvedDismissed': '已忽略建议',
+  'bot.memory.resolveFailed': '处理建议失败',
+  'bot.memory.tab.core': '常驻核心记忆',
+  'bot.memory.tab.facts': '事实记忆库',
+  'bot.memory.tab.log': '整理记录',
+  'bot.memory.target.user': '用户档案',
+  'bot.memory.target.memory': '长期记忆',
+  'bot.memory.target.failure': '失败教训',
+  'bot.memory.budget': '{used} / {limit} 字',
+  'bot.memory.addTarget': '添加目标',
+  'bot.memory.filterTarget': '筛选目标',
+  'bot.memory.filter.all': '全部',
+  'bot.memory.edit': '编辑',
+  'bot.memory.deleteConfirm': '删除这条记忆？',
+  'bot.memory.save': '保存',
+  'bot.memory.saveFailed': '保存失败',
+  'bot.memory.updated': '已更新',
+  'bot.memory.facts.searchPlaceholder': '搜索事实…',
+  'bot.memory.facts.status.active': '生效中',
+  'bot.memory.facts.status.ended': '已结束',
+  'bot.memory.facts.status.all': '全部状态',
+  'bot.memory.facts.status.merged': '已合并',
+  'bot.memory.facts.category.all': '全部分类',
+  'bot.memory.facts.category.user_pref': '用户偏好',
+  'bot.memory.facts.category.project': '项目',
+  'bot.memory.facts.category.tool': '工具',
+  'bot.memory.facts.category.general': '通用',
+  'bot.memory.facts.origin.said': '对话得知',
+  'bot.memory.facts.origin.confirmed': '已确认',
+  'bot.memory.facts.origin.inferred': '推断',
+  'bot.memory.facts.origin.unknown': '未知来源',
+  'bot.memory.facts.trust': '信任 {value}%',
+  'bot.memory.facts.version': '版本 {version}',
+  'bot.memory.facts.addPlaceholder': '添加一条事实…',
+  'bot.memory.facts.add': '添加事实',
+  'bot.memory.facts.addFailed': '添加事实失败',
+  'bot.memory.facts.added': '已添加事实',
+  'bot.memory.facts.empty': '还没有事实记忆',
+  'bot.memory.facts.loadFailed': '加载事实失败',
+  'bot.memory.facts.entitiesPlaceholder': '实体，用逗号分隔',
+  'bot.memory.facts.entitiesLabel': '实体',
+  'bot.memory.facts.edit': '编辑',
+  'bot.memory.facts.editTitle': '编辑事实',
+  'bot.memory.facts.modeLabel': '更新方式',
+  'bot.memory.facts.mode.correct': '修正内容',
+  'bot.memory.facts.mode.change': '更新信息',
+  'bot.memory.facts.save': '保存',
+  'bot.memory.facts.saveFailed': '保存事实失败',
+  'bot.memory.facts.saved': '事实已更新',
+  'bot.memory.facts.end': '结束',
+  'bot.memory.facts.endConfirm': '结束这条事实？它将保留在历史中。',
+  'bot.memory.facts.endFailed': '结束事实失败',
+  'bot.memory.facts.ended': '已结束',
+  'bot.memory.facts.history': '历史',
+  'bot.memory.facts.historyTitle': '事实历史',
+  'bot.memory.facts.historyEmpty': '没有历史版本',
+  'bot.memory.facts.historyFailed': '加载历史失败',
+  'bot.memory.facts.forget': '彻底遗忘',
+  'bot.memory.facts.forgetConfirm': '彻底遗忘这条事实？该操作不可撤销。',
+  'bot.memory.facts.forgetFailed': '遗忘失败',
+  'bot.memory.facts.forgotten': '已彻底遗忘',
+  'bot.memory.facts.contentLabel': '内容',
+  'bot.memory.facts.categoryLabel': '分类',
+  'bot.memory.facts.originLabel': '来源',
+  'bot.memory.log.trigger.manual': '手动',
+  'bot.memory.log.trigger.scheduled': '定时',
+  'bot.memory.log.trigger.catchup': '补跑',
+  'bot.memory.log.status.ok': '成功',
+  'bot.memory.log.status.noop': '无变更',
+  'bot.memory.log.status.error': '失败',
+  'bot.memory.log.empty': '还没有整理记录',
+  'bot.memory.log.fileTitle': 'CONSOLIDATION.md 日志',
+  'bot.memory.log.fileEmpty': '暂无日志内容',
+  'bot.memory.suggestion.kind.confirm_inferred': '确认推断',
+  'bot.memory.suggestion.kind.resolve_conflict': '解决冲突',
+  'bot.memory.suggestion.kind.merge_duplicate': '合并重复',
+  'bot.memory.suggestion.kind.prune_stale': '清理过期',
+  'bot.memory.suggestion.kind.memory_pressure': '记忆容量',
   'bot.cron.add': '添加任务',
   'bot.cron.addFailed': '添加失败',
   'bot.cron.at': '时间',
@@ -2159,6 +2339,8 @@ const zh: Record<MessageKey, string> = {
   'toolRow.action.fetchWeb': '抓取网页',
   'toolRow.action.delegateBot': '委派 Bot',
   'toolRow.action.memory': '查询记忆',
+  'toolRow.action.factStore': '写入事实',
+  'toolRow.action.factFeedback': '反馈事实',
   'toolRow.approvalNeeded': '需要你的确认',
   'toolRow.approvalDenied': '自动审批已拒绝',
   'chat.toolFail': '失败',
@@ -3015,6 +3197,95 @@ const en: Record<MessageKey, string> = {
   'bot.memory.remove': 'Delete',
   'bot.memory.removeFailed': 'Could not delete',
   'bot.memory.empty': 'No memory yet',
+  'bot.memory.scheduleAt': 'Auto-organize daily at {time}',
+  'bot.memory.lastRun': 'Last organized',
+  'bot.memory.neverRun': 'Not organized yet',
+  'bot.memory.organize': 'Organize now',
+  'bot.memory.organizeDone': 'Organized: {extracted} extracted · {merged} merged · {suggestions} pending',
+  'bot.memory.organizeFailed': 'Could not organize',
+  'bot.memory.loadFailed': 'Could not load memory',
+  'bot.memory.pendingTitle': 'Pending suggestions',
+  'bot.memory.accept': 'Accept',
+  'bot.memory.dismiss': 'Dismiss',
+  'bot.memory.resolvedAccepted': 'Suggestion accepted',
+  'bot.memory.resolvedDismissed': 'Suggestion dismissed',
+  'bot.memory.resolveFailed': 'Could not resolve suggestion',
+  'bot.memory.tab.core': 'Core memory',
+  'bot.memory.tab.facts': 'Fact store',
+  'bot.memory.tab.log': 'Consolidation log',
+  'bot.memory.target.user': 'User profile',
+  'bot.memory.target.memory': 'Long-term memory',
+  'bot.memory.target.failure': 'Failure lessons',
+  'bot.memory.budget': '{used} / {limit} chars',
+  'bot.memory.addTarget': 'Add target',
+  'bot.memory.filterTarget': 'Filter target',
+  'bot.memory.filter.all': 'All',
+  'bot.memory.edit': 'Edit',
+  'bot.memory.deleteConfirm': 'Delete this memory entry?',
+  'bot.memory.save': 'Save',
+  'bot.memory.saveFailed': 'Could not save',
+  'bot.memory.updated': 'Updated',
+  'bot.memory.facts.searchPlaceholder': 'Search facts…',
+  'bot.memory.facts.status.active': 'Active',
+  'bot.memory.facts.status.ended': 'Ended',
+  'bot.memory.facts.status.all': 'All statuses',
+  'bot.memory.facts.status.merged': 'Merged',
+  'bot.memory.facts.category.all': 'All categories',
+  'bot.memory.facts.category.user_pref': 'User preference',
+  'bot.memory.facts.category.project': 'Project',
+  'bot.memory.facts.category.tool': 'Tool',
+  'bot.memory.facts.category.general': 'General',
+  'bot.memory.facts.origin.said': 'Said in chat',
+  'bot.memory.facts.origin.confirmed': 'Confirmed',
+  'bot.memory.facts.origin.inferred': 'Inferred',
+  'bot.memory.facts.origin.unknown': 'Unknown origin',
+  'bot.memory.facts.trust': 'Trust {value}%',
+  'bot.memory.facts.version': 'v{version}',
+  'bot.memory.facts.addPlaceholder': 'Add a fact…',
+  'bot.memory.facts.add': 'Add fact',
+  'bot.memory.facts.addFailed': 'Could not add fact',
+  'bot.memory.facts.added': 'Fact added',
+  'bot.memory.facts.empty': 'No facts yet',
+  'bot.memory.facts.loadFailed': 'Could not load facts',
+  'bot.memory.facts.entitiesPlaceholder': 'Entities, comma-separated',
+  'bot.memory.facts.entitiesLabel': 'Entities',
+  'bot.memory.facts.edit': 'Edit',
+  'bot.memory.facts.editTitle': 'Edit fact',
+  'bot.memory.facts.modeLabel': 'Update mode',
+  'bot.memory.facts.mode.correct': 'Correct content',
+  'bot.memory.facts.mode.change': 'Change info',
+  'bot.memory.facts.save': 'Save',
+  'bot.memory.facts.saveFailed': 'Could not save fact',
+  'bot.memory.facts.saved': 'Fact updated',
+  'bot.memory.facts.end': 'End',
+  'bot.memory.facts.endConfirm': 'End this fact? It will stay in history.',
+  'bot.memory.facts.endFailed': 'Could not end fact',
+  'bot.memory.facts.ended': 'Fact ended',
+  'bot.memory.facts.history': 'History',
+  'bot.memory.facts.historyTitle': 'Fact history',
+  'bot.memory.facts.historyEmpty': 'No history versions',
+  'bot.memory.facts.historyFailed': 'Could not load history',
+  'bot.memory.facts.forget': 'Forget forever',
+  'bot.memory.facts.forgetConfirm': 'Forget this fact forever? This cannot be undone.',
+  'bot.memory.facts.forgetFailed': 'Could not forget fact',
+  'bot.memory.facts.forgotten': 'Fact forgotten forever',
+  'bot.memory.facts.contentLabel': 'Content',
+  'bot.memory.facts.categoryLabel': 'Category',
+  'bot.memory.facts.originLabel': 'Origin',
+  'bot.memory.log.trigger.manual': 'Manual',
+  'bot.memory.log.trigger.scheduled': 'Scheduled',
+  'bot.memory.log.trigger.catchup': 'Catch-up',
+  'bot.memory.log.status.ok': 'OK',
+  'bot.memory.log.status.noop': 'No changes',
+  'bot.memory.log.status.error': 'Error',
+  'bot.memory.log.empty': 'No consolidation runs yet',
+  'bot.memory.log.fileTitle': 'CONSOLIDATION.md log',
+  'bot.memory.log.fileEmpty': 'No log content yet',
+  'bot.memory.suggestion.kind.confirm_inferred': 'Confirm inference',
+  'bot.memory.suggestion.kind.resolve_conflict': 'Resolve conflict',
+  'bot.memory.suggestion.kind.merge_duplicate': 'Merge duplicates',
+  'bot.memory.suggestion.kind.prune_stale': 'Prune stale',
+  'bot.memory.suggestion.kind.memory_pressure': 'Memory pressure',
   'bot.cron.add': 'Add job',
   'bot.cron.addFailed': 'Could not add',
   'bot.cron.at': 'Time',
@@ -3421,6 +3692,8 @@ const en: Record<MessageKey, string> = {
   'toolRow.action.fetchWeb': 'Fetch web',
   'toolRow.action.delegateBot': 'Delegate bot',
   'toolRow.action.memory': 'Query memory',
+  'toolRow.action.factStore': 'Store fact',
+  'toolRow.action.factFeedback': 'Fact feedback',
   'toolRow.approvalNeeded': 'Needs your confirmation',
   'toolRow.approvalDenied': 'Auto-approval denied',
   'chat.toolFail': 'Failed',

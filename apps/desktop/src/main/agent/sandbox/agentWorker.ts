@@ -950,7 +950,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       botId: start.botId,
       sessionId,
       completeOnce: async (args) =>
-        (await memoryHostCall('completeOnce', args)) as {
+        (await memoryHostCall('completeOnce', { ...args, botId: args.botId ?? start.botId })) as {
           ok?: boolean
           value?: string
           text?: string

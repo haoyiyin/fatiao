@@ -172,7 +172,7 @@ async function main(): Promise<number> {
   } catch (e) {
     check('memory.extension', false, e instanceof Error ? e.message : String(e))
   }
-  check('memory.tools', MEMORY_TOOL_NAMES.length === 3 && !MEMORY_TOOL_NAMES.includes('skill_manage' as any), MEMORY_TOOL_NAMES.join(', '))
+  check('memory.tools', MEMORY_TOOL_NAMES.length === 5 && MEMORY_TOOL_NAMES.includes('fact_store') && MEMORY_TOOL_NAMES.includes('fact_feedback') && !MEMORY_TOOL_NAMES.includes('skill_manage' as any), MEMORY_TOOL_NAMES.join(', '))
   const probe = probeBetterSqlite3()
   check('memory.probeBetterSqlite3', typeof probe === 'object' && (probe.ok || typeof probe.message === 'string'), probe.ok ? 'ok' : `soft: ${probe.message.slice(0, 50)}`)
 

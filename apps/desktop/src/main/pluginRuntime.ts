@@ -1030,11 +1030,16 @@ export async function provideHostServices(): Promise<void> {
   // builds a one-shot completion bridge and answers with plain text so any
   // pack can ask `completeOnce({ system, user })`.
   provideHostService('completeOnce', async (args) => {
-    const a = (args && typeof args === 'object' ? args : {}) as { system?: unknown; user?: unknown }
+    const a = (args && typeof args === 'object' ? args : {}) as {
+      system?: unknown
+      user?: unknown
+      botId?: unknown
+    }
     const user = typeof a.user === 'string' ? a.user : ''
     if (!user.trim()) return { ok: false, code: 'E_INVALID', message: 'user prompt required' }
+    const botId = typeof a.botId === 'string' && a.botId.trim() ? a.botId.trim() : undefined
     const { makeRefineCompleteSimple } = await import('./agent/refineOnceLlm')
-    const completeSimple = await makeRefineCompleteSimple()
+    const completeSimple = await makeRefineCompleteSimple(undefined, botId)
     if (!completeSimple) {
       console.warn('[hostBridge] completeOnce: no model available')
       return { ok: false, code: 'E_NOT_WIRED', message: 'no model available' }
