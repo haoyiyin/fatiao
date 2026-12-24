@@ -749,7 +749,7 @@ export default function AppShell(): JSX.Element {
         </Suspense>
       </Layout>
       </Layout>
-      {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
+      {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} bots={bots} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
     </div>
   )
 }

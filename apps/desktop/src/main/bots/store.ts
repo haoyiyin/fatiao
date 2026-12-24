@@ -52,6 +52,7 @@ import {
   type UpdateBotInput,
   assertSafeBotId,
 } from './types'
+import { pickRandomBuiltinAvatar } from './builtinAvatars'
 
 export { DEFAULT_BOT_ID }
 
@@ -352,7 +353,6 @@ export function createBot(dataRoot: string, input: CreateBotInput): BotRecord {
   const name = cleanText(input?.name, 'name', BOT_NAME_MAX_CHARS)
   const botId = input?.id === undefined ? `bot-${randomUUID()}` : cleanId(input.id)
   if (isReservedBotId(botId)) throw new Error(`bots store: "${botId}" is reserved and cannot be created`)
-  const avatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
   const soul = cleanOptional(input.soul, 'soul', BOT_SOUL_MAX_CHARS)
   const defaultModel = cleanModel(input.defaultModel)
 
@@ -360,6 +360,8 @@ export function createBot(dataRoot: string, input: CreateBotInput): BotRecord {
   if (bots.some((b) => b.id === botId)) throw new Error(`bots store: bot "${botId}" already exists`)
   if (bots.length >= MAX_BOTS) throw new Error(`bots store: at most ${MAX_BOTS} bots are supported`)
 
+  const explicitAvatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
+  const avatar = explicitAvatar ?? pickRandomBuiltinAvatar(bots.map((b) => b.avatar))
   const now = Date.now()
   const record: BotRecord = { id: botId, name, defaultModel, createdAt: now, updatedAt: now }
   record.avatar = avatar

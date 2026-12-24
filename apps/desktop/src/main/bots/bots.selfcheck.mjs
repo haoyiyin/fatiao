@@ -38,6 +38,7 @@ installTsHooks()
 const types = await import(pathToFileURL(join(here, 'types.ts')).href)
 const store = await import(pathToFileURL(join(here, 'store.ts')).href)
 const lifecycle = await import(pathToFileURL(join(here, 'lifecycle.ts')).href)
+const builtinAvatars = await import(pathToFileURL(join(here, 'builtinAvatars.ts')).href)
 
 const { DEFAULT_BOT_ID, assertSafeBotId } = types
 const {
@@ -168,11 +169,13 @@ try {
     check('4.1 create returns the record', created.id === 'helper' && created.name === 'Helper')
     check('4.2 create stamps createdAt/updatedAt', created.createdAt > 0 && created.updatedAt >= created.createdAt)
     check('4.3 defaultModel defaults to null', created.defaultModel === null, created.defaultModel)
-    // #264 — createBot always assigns DEFAULT_BOT_AVATAR
-    // #285 — createBot does NOT assign avatar by default; new bots have avatar=undefined
-    check('4.4 avatar defaults to undefined', created.avatar === undefined, String(created.avatar))
+    // #100 — createBot without an explicit avatar assigns a bundled built-in clay avatar
+    check('4.4 avatar defaults to a built-in clay avatar', builtinAvatars.isBuiltinAvatarId(created.avatar), String(created.avatar))
     const noAvatar = createBot(root, { id: 'helper2', name: 'Helper 2' })
-    check('4.4b avatar undefined → default', noAvatar.avatar === undefined, String(noAvatar.avatar))
+    check('4.4a second auto avatar is also a built-in clay avatar', builtinAvatars.isBuiltinAvatarId(noAvatar.avatar), String(noAvatar.avatar))
+    check('4.4b auto-assigned avatars avoid colliding until 100 are used', noAvatar.avatar !== created.avatar, `${created.avatar} vs ${noAvatar.avatar}`)
+    const explicit = createBot(root, { id: 'explicit', name: 'Explicit', avatar: 'builtin:clay-042' })
+    check('4.4c explicit built-in avatar input is respected', explicit.avatar === 'builtin:clay-042', String(explicit.avatar))
     check('4.5 bot dir materialized', existsSync(botDir(root, 'helper')))
 
     const reloadedStore = await import(pathToFileURL(join(here, 'store.ts')).href + '?reload=4')
