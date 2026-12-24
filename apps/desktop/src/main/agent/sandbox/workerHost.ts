@@ -147,6 +147,8 @@ export type RunSandboxedWorkerOpts = {
   hiddenUserTurn?: boolean
   /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
   botId?: string
+  /** External IM channel adapter's prompt appendix (omitted for desktop runs). */
+  channelAppendix?: string
 }
 
 interface RunContext {
@@ -436,7 +438,12 @@ function waitForWarmupReady(
 // warmup path has no skillPaths → the global enabled set (host-level default).
 export async function computeWorkerIdentity(
   dr: string,
-  opts: { kbs?: Array<{ id: string; name: string }>; skillPaths?: string[]; botId?: string },
+  opts: {
+    kbs?: Array<{ id: string; name: string }>
+    skillPaths?: string[]
+    botId?: string
+    channelAppendix?: string
+  },
 ): Promise<string> {
   let enabledSkillPaths: string[] = []
   if (opts.skillPaths !== undefined) {
@@ -467,6 +474,7 @@ export async function computeWorkerIdentity(
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
     botId: opts.botId ?? DEFAULT_BOT_ID,
+    ...(opts.channelAppendix ? { channelAppendix: opts.channelAppendix } : {}),
     authGeneration,
     agentTools: collectAgentSeatTools(dr).map((tool) => {
       const backendPath = join(pluginsRoot(dr), tool.slug, 'backend.js')
@@ -1368,6 +1376,9 @@ function runOnEntry(
       ...(skillPaths !== undefined ? { skillPaths } : {}),
       // #286 — owner bot this run belongs to (drives memory/skills/model resolution).
       ...(opts.botId ? { botId: opts.botId } : {}),
+      // External IM channel appendix — omitted for desktop runs so the frame
+      // stays byte-identical.
+      ...(opts.channelAppendix ? { channelAppendix: opts.channelAppendix } : {}),
       // #117 — per-bot subagent config (presets + concurrency cap) for the
       // worker's host-owned subagent tools.
       subagentConfig: readSubagentConfig(dr, opts.botId ?? DEFAULT_BOT_ID),
@@ -1604,7 +1615,12 @@ export async function runSandboxedWorker(
   // can be reused (15a). Includes the resolved skill set so switching agent /
   // editing a skill dir forces a fresh worker (fresh prompt) instead of a stale
   // resident prompt. #286 — bot identity must be part of the identity hash.
-  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs, skillPaths: skillResolution.paths, botId: opts.botId })
+  const identity = await computeWorkerIdentity(dr, {
+    kbs: opts.kbs,
+    skillPaths: skillResolution.paths,
+    botId: opts.botId,
+    ...(opts.channelAppendix ? { channelAppendix: opts.channelAppendix } : {}),
+  })
 
   try {
     const rt = await getModelAuthRuntime()

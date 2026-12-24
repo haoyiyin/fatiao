@@ -299,6 +299,8 @@ export async function runPiGoal(
     hiddenUserTurn?: boolean
     /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
     botId?: string
+    /** Channel adapter prompt appendix (external IM sessions only; absent for desktop runs). */
+    channelAppendix?: string
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emitRaw = (e: AgentEvent) => opts.onEvent(e)
@@ -575,18 +577,29 @@ export async function runPiGoal(
   // systemPromptOverride (per session reload) and once by the prompt preview
   // event. Pack extensions contribute their own prompt text via
   // `pi.on('before_agent_start')`; the host adds nothing per capability.
-  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, opts.kbs, dataRoot, {}, opts.botId)
+  const channelAppendix =
+    typeof opts.channelAppendix === 'string' && opts.channelAppendix.trim()
+      ? opts.channelAppendix
+      : ''
+  const composeSystemPrompt = (): string => {
+    const base = buildSystemPrompt(shellRuntime, opts.kbs, dataRoot, {}, opts.botId)
+    if (!channelAppendix) return base
+    return base ? `${base}\n${channelAppendix}` : channelAppendix
+  }
 
   // Per-run system-prompt INPUTS (enabled skills + @-KB list). Declared here —
   // before the extension factories — because the pre-send slim hook below keys
   // its composed-prompt memo on it; a resident session reuses the FIRST run's
   // factories, so the fingerprint (not the string) is what identifies a prompt
   // composition. Rebuild-on-change is enforced by the resident cache lookup.
-  const promptInputsFingerprint = computePromptInputsFingerprint({
+  const basePromptInputsFingerprint = computePromptInputsFingerprint({
     skillPaths: runSkillPaths,
     kbs: opts.kbs,
     botId: opts.botId,
   })
+  const promptInputsFingerprint = channelAppendix
+    ? `${basePromptInputsFingerprint}\u0000${channelAppendix}`
+    : basePromptInputsFingerprint
 
   // ── pre-send context slimming (product decision: silent, no jargon) ──────
   // Before each provider request, if the request would not fit the window of
