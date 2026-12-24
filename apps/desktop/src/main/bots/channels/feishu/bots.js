@@ -301,8 +301,13 @@ export function updateBot(dataDir, id, patch) {
   const index = bots.findIndex((b) => b.id === str(id))
   if (index < 0) throw new Error(`找不到 Bot：${id}`)
   // Partial patch: normalizeBot keeps every field the patch does not mention
-  // (including the appSecret when the UI hands the mask back).
-  const next = normalizeBot(patch, bots[index])
+  // (including the appSecret when the UI hands the mask back). An undefined or
+  // empty label keeps the existing label instead of falling back to appId.
+  const incoming = patch && typeof patch === 'object' ? patch : {}
+  const next = normalizeBot(
+    { ...incoming, label: str(incoming.label).trim() || bots[index].label },
+    bots[index],
+  )
   const merged = [...bots]
   merged[index] = { ...next, id: bots[index].id, createdAt: bots[index].createdAt }
   writeStore(dataDir, merged)

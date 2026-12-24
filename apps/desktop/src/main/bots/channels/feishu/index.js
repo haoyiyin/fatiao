@@ -474,7 +474,7 @@ export function createRuntime(deps) {
         // (the scan may now run with no target id at all and add a fresh bot).
         const shell = targetBotId ? getBot(dataDir(), targetBotId) : null
         const creds = {
-          label: pairBotLabel(effective),
+          label: shell && str(shell.label).trim() ? shell.label : pairBotLabel(effective),
           brand: effective,
           appId: clientId,
           appSecret: clientSecret,
@@ -535,7 +535,6 @@ export function createRuntime(deps) {
     const baseUrl = brandHosts(bot.brand).apiBase
     const steps = []
     try {
-      await verifyBot({ baseUrl, appId: bot.secret.appId, appSecret: bot.secret.appSecret })
       const info = await verifyBot({ baseUrl, appId: bot.secret.appId, appSecret: bot.secret.appSecret })
       const who = str(info.appName) || str(info.openId) || 'bot'
       steps.push({ step: 'credentials', ok: true, detail: `Bot「${who}」已就绪（tenant_access_token + bot/v3/info 正常）` })
@@ -646,6 +645,16 @@ export function createRuntime(deps) {
     const bot = updateBot(dataDir(), botId, patch)
     // Secrets, label or enablement may have changed: rebuild that connection.
     await stopBot(bot.id)
+    // Saving credentials on a bound shell is the setup step: turn the channel on
+    // so the updated connection actually starts.
+    if (
+      str(bot?.secret?.appId).trim() &&
+      str(bot?.secret?.appSecret).trim() &&
+      bot.enabled !== false &&
+      !readConfig().enabled
+    ) {
+      writeConfigFile(dataDir(), { enabled: true })
+    }
     await sync()
     return { bot: publicBot(bot), status: status() }
   }

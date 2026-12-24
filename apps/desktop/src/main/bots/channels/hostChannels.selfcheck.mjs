@@ -600,6 +600,480 @@ await check('C4 the renderer service surface is allowlisted and sanitized', asyn
   await manager.shutdownChannelManager()
 })
 
+await check('C5 sanitize preserves safe metadata keys and strips every real secret', () => {
+  for (const safe of ['hasToken', 'hasSecret', 'hasAccount', 'tokenHint', 'appIdHint']) {
+    assert.equal(manager.isSecretKey(safe), false, `${safe} must not be treated as a secret`)
+  }
+  for (const secret of [
+    'token',
+    'botToken',
+    'secret',
+    'appSecret',
+    'password',
+    'credential',
+    'credentials',
+    'cookie',
+    'authorization',
+    'auth',
+    'apiKey',
+    'privateKey',
+    'signature',
+    'nonce',
+    'salt',
+    'ciphertext',
+    'sessionKey',
+    'accessToken',
+    'refresh',
+    'webhook',
+  ]) {
+    assert.equal(manager.isSecretKey(secret), true, `${secret} must be stripped`)
+  }
+  const dirty = {
+    hasToken: true,
+    hasSecret: false,
+    hasAccount: true,
+    tokenHint: '123:••••',
+    appIdHint: 'cli_…12',
+    token: 'SECRET-token',
+    botToken: 'SECRET-botToken',
+    secret: 'SECRET-secret',
+    appSecret: 'SECRET-appSecret',
+    password: 'SECRET-password',
+    credential: 'SECRET-credential',
+    credentials: { value: 'SECRET-credentials' },
+    cookie: 'SECRET-cookie',
+    authorization: 'SECRET-authorization',
+    auth: 'SECRET-auth',
+    apiKey: 'SECRET-apiKey',
+    privateKey: 'SECRET-privateKey',
+    signature: 'SECRET-signature',
+    nonce: 'SECRET-nonce',
+    salt: 'SECRET-salt',
+    ciphertext: 'SECRET-ciphertext',
+    sessionKey: 'SECRET-sessionKey',
+    accessToken: 'SECRET-accessToken',
+    refresh: 'SECRET-refresh',
+    webhook: 'SECRET-webhook',
+    nested: { hasToken: true, tokenHint: 'abc…xyz', token: 'SECRET-nested', keep: 1 },
+  }
+  const clean = manager.sanitize(dirty)
+  assert.deepEqual(clean, {
+    hasToken: true,
+    hasSecret: false,
+    hasAccount: true,
+    tokenHint: '123:••••',
+    appIdHint: 'cli_…12',
+    nested: { hasToken: true, tokenHint: 'abc…xyz', keep: 1 },
+  })
+  assert.equal(JSON.stringify(clean).includes('SECRET'), false, 'a secret value survived sanitize')
+})
+
+await check('C6 channelStatus keeps diagnostics and channelStatusForBot scopes accounts to that bot', async () => {
+  const root = mkDataRoot()
+  const fake = {
+    id: 'demo',
+    label: { zh: 'Demo', en: 'Demo' },
+    caps: { multiAccount: true, bots: true },
+    createRuntime: () => ({
+      async start() {},
+      async stop() {},
+      status: () => ({
+        enabled: true,
+        botCount: 2,
+        totalPeers: 3,
+        bots: [
+          {
+            id: 'acc-a',
+            label: 'A',
+            enabled: true,
+            connected: true,
+            startedAt: 1,
+            queue: 2,
+            state: 'connected',
+            brand: 'demo',
+            agentId: 'bot-a',
+            lastError: 'oops',
+            lastErrorAt: 11,
+            lastInboundAt: 22,
+            hasToken: true,
+            hasSecret: false,
+            hasAccount: true,
+            username: 'user-a',
+            phone: '+1***2',
+            maskedAccount: '+1***2',
+            appIdHint: 'app…id',
+            tokenHint: 'tok…en',
+            dmPolicy: 'allowlist',
+            allowedUserIds: ['peer-1'],
+            denied: { id: 'peer-1', at: 33 },
+            deniedPreview: 'pe***1',
+            setupCheck: { at: 44, ok: false, steps: [{ step: 'credentials', ok: false, detail: 'bad' }], error: 'bad', hint: 'h' },
+            hint: 'hello',
+            token: 'LEAK-A-TOKEN',
+            secret: 'LEAK-A-SECRET',
+            cookie: 'LEAK-A-COOKIE',
+            authorization: 'LEAK-A-AUTH',
+          },
+          {
+            id: 'acc-b',
+            label: 'B',
+            enabled: true,
+            connected: false,
+            startedAt: 2,
+            queue: 0,
+            state: 'idle',
+            brand: 'demo',
+            agentId: 'bot-b',
+            hasToken: true,
+            token: 'LEAK-B-TOKEN',
+          },
+        ],
+      }),
+      service: () => ({ ok: true }),
+    }),
+  }
+  const { ports } = mkPorts()
+  await manager.initChannelManager({
+    dataRoot: root,
+    channelsDir: join(root, '__no_channel_tree__'),
+    staticChannels: { demo: fake },
+    ports,
+    log: () => {},
+    warn: () => {},
+  })
+  await manager.setGatewayEnabled(false)
+
+  const view = manager.channelStatus('demo')
+  assert.equal(view.accounts.length, 2)
+  const a = view.accounts.find((row) => row.id === 'acc-a')
+  assert.ok(a, 'account acc-a missing')
+  assert.equal(a.lastError, 'oops')
+  assert.equal(a.lastErrorAt, 11)
+  assert.equal(a.lastInboundAt, 22)
+  assert.equal(a.hasToken, true)
+  assert.equal(a.hasSecret, false)
+  assert.equal(a.hasAccount, true)
+  assert.equal(a.username, 'user-a')
+  assert.equal(a.phone, '+1***2')
+  assert.equal(a.maskedAccount, '+1***2')
+  assert.equal(a.appIdHint, 'app…id')
+  assert.equal(a.tokenHint, 'tok…en')
+  assert.equal(a.dmPolicy, 'allowlist')
+  assert.deepEqual(a.allowedUserIds, ['peer-1'])
+  assert.deepEqual(a.denied, { id: 'peer-1', at: 33 })
+  assert.equal(a.deniedPreview, 'pe***1')
+  assert.deepEqual(a.setupCheck, { at: 44, ok: false, steps: [{ step: 'credentials', ok: false, detail: 'bad' }], error: 'bad', hint: 'h' })
+  assert.equal(a.hint, 'hello')
+  assert.equal(JSON.stringify(view).includes('LEAK-'), false, 'status leaked a secret')
+
+  const channelsRoot = join(root, 'bots', 'channels')
+  bindingsMod.writeBindings(channelsRoot, [])
+  bindingsMod.bind(channelsRoot, { botId: 'bot-a', channel: 'demo', accountId: 'acc-a' })
+  bindingsMod.bind(channelsRoot, { botId: 'bot-b', channel: 'demo', accountId: 'acc-b' })
+
+  const statusA = manager.channelStatusForBot('bot-a')
+  assert.deepEqual(statusA.accounts.map((row) => row.id), ['acc-a'], 'bot-a saw another bot account')
+  assert.equal(statusA.connected, true)
+  assert.equal(statusA.enabled, true)
+  const statusB = manager.channelStatusForBot('bot-b')
+  assert.deepEqual(statusB.accounts.map((row) => row.id), ['acc-b'], 'bot-b saw another bot account')
+  assert.equal(statusB.connected, false)
+  assert.equal(statusB.enabled, true)
+  await manager.shutdownChannelManager()
+})
+
+await check('C7 bindBotChannel allocates signal/wechat drafts without runtime download or QR login', async () => {
+  const root = mkDataRoot()
+  await boot(root)
+  const signalBot = botStore.createBot(root, { name: 'SignalDraft' })
+  const t0 = Date.now()
+  const boundSignal = await Promise.race([
+    manager.bindBotChannel({ botId: signalBot.id, channel: 'signal' }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('signal bind blocked on pairing/runtime')), 1500)),
+  ])
+  assert.ok(Date.now() - t0 < 1500, 'signal bind must return immediately')
+  const signalStore = readJson(join(root, 'bots', 'channels', 'signal', 'bots.json'))
+  const signalRow = (signalStore?.bots || []).find((row) => row.id === boundSignal.accountId)
+  assert.ok(signalRow, 'signal draft row missing')
+  assert.equal(signalRow.enabled, false, 'signal draft must start disabled')
+  const signalStateFile = join(root, 'bots', 'channels', 'signal', 'accounts', boundSignal.accountId, 'state.json')
+  if (existsSync(signalStateFile)) {
+    const st = readJson(signalStateFile)
+    assert.equal(st?.pair ?? null, null, 'signal bind started a pairing flow')
+    assert.equal(st?.progress ?? null, null, 'signal bind started a runtime download')
+  }
+
+  const wechatBot = botStore.createBot(root, { name: 'WeChatDraft' })
+  const t1 = Date.now()
+  const boundWechat = await Promise.race([
+    manager.bindBotChannel({ botId: wechatBot.id, channel: 'wechat' }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('wechat bind blocked on QR login')), 1500)),
+  ])
+  assert.ok(Date.now() - t1 < 1500, 'wechat bind must return immediately')
+  const wechatStore = readJson(join(root, 'bots', 'channels', 'wechat', 'bots.json'))
+  const wechatRow = (wechatStore?.bots || []).find((row) => row.id === boundWechat.accountId)
+  assert.ok(wechatRow, 'wechat draft row missing')
+  assert.equal(wechatRow.enabled, false, 'wechat draft must start disabled')
+  assert.ok(
+    existsSync(join(root, 'bots', 'channels', 'wechat', 'accounts', boundWechat.accountId, 'config.json')),
+    'wechat draft config.json must be materialized',
+  )
+  const wechatStateFile = join(root, 'bots', 'channels', 'wechat', 'accounts', boundWechat.accountId, 'state.json')
+  if (existsSync(wechatStateFile)) {
+    const st = readJson(wechatStateFile)
+    assert.equal(st?.qr ?? null, null, 'wechat bind started an orphan QR login')
+  }
+  await manager.shutdownChannelManager()
+})
+
+await check('C8 telegram refuses enabled without a token and accepts flat token in botsUpdate', async () => {
+  const tgBots = await import(pathToFileURL(join(HERE, 'telegram', 'bots.js')).href)
+  const tgIndex = await import(pathToFileURL(join(HERE, 'telegram', 'index.js')).href)
+  const root = mkroot('fatiao-tg-bots-')
+  const dir = join(root, 'tel')
+  const token1 = '123456789:AAFakeTokenForSelfcheck1234567890'
+  const token2 = '987654321:BBFakeTokenForSelfcheck9876543210'
+  writeJson(join(dir, 'bots.json'), {
+    version: 1,
+    nextNum: 3,
+    bots: [
+      { id: 'b1', label: 'NoToken', enabled: false, secret: { token: '' }, createdAt: 1, dmPolicy: 'allowlist', allowedUserIds: [] },
+      { id: 'b2', label: 'StillNoToken', enabled: false, secret: { token: '' }, createdAt: 2, dmPolicy: 'allowlist', allowedUserIds: [] },
+    ],
+  })
+  assert.throws(
+    () => tgBots.updateBot(dir, 'b2', { enabled: true }),
+    /\[E_BOT_TOKEN\] 请先填写有效的 Bot 令牌/,
+    'updateBot must refuse enabled:true without a token',
+  )
+  assert.throws(
+    () => tgBots.setBotEnabled(dir, 'b2', true),
+    /\[E_BOT_TOKEN\] 请先填写有效的 Bot 令牌/,
+    'setBotEnabled must refuse enabled:true without a token',
+  )
+  const updated = tgBots.updateBot(dir, 'b1', { token: token1 })
+  assert.equal(updated.secret.token, token1, 'flat token was not adopted by updateBot')
+  assert.equal(updated.secret.token, tgBots.getBot(dir, 'b1').secret.token)
+
+  // Through the runtime service (the renderer path): flat token is accepted.
+  const channelsRoot = join(root, 'bots', 'channels')
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }), hostRequire: async () => { throw new Error('no electron') } },
+    log: () => {},
+    warn: () => {},
+  })
+  const telegramDir = join(channelsRoot, 'telegram')
+  writeJson(join(telegramDir, 'bots.json'), {
+    version: 1,
+    nextNum: 2,
+    bots: [{ id: 'b1', label: 'FlatToken', enabled: false, secret: { token: '' }, createdAt: 1, dmPolicy: 'allowlist', allowedUserIds: [] }],
+  })
+  const runtime = tgIndex.createRuntime(deps)
+  await runtime.service('botsUpdate', { botId: 'b1', token: token2 })
+  assert.equal(tgBots.getBot(telegramDir, 'b1').secret.token, token2, 'botsUpdate did not accept flat token')
+})
+
+await check('C9 feishu botsUpdate flips channel config.json on and keeps the existing label', async () => {
+  const fBots = await import(pathToFileURL(join(HERE, 'feishu', 'bots.js')).href)
+  const fIndex = await import(pathToFileURL(join(HERE, 'feishu', 'index.js')).href)
+  const fHttp = await import(pathToFileURL(join(HERE, 'feishu', 'http.js')).href)
+  const fLark = await import(pathToFileURL(join(HERE, 'feishu', 'lark.js')).href)
+  const dir = mkroot('fatiao-feishu-')
+  fBots.addBot(dir, { id: 'fb1', label: 'Original Label', appId: 'cli_old', appSecret: 'old-secret', enabled: true })
+  const renamed = fBots.updateBot(dir, 'fb1', { appId: 'cli_mid', appSecret: 'mid-secret' })
+  assert.equal(renamed.label, 'Original Label', 'updateBot overwrote the existing label')
+  assert.equal(renamed.label === 'cli_mid', false)
+  writeJson(join(dir, 'config.json'), { enabled: false })
+
+  fHttp.setTransportForTest(async () => {
+    throw new Error('offline selfcheck')
+  })
+  fLark.setSleepForTest(() => new Promise(() => {}))
+  const runtime = fIndex.createRuntime({
+    dataRoot: dir,
+    dataDir: () => dir,
+    log: () => {},
+    warn: () => {},
+    readConfig: () => ({ enabled: true }),
+    hostRequire: async () => {
+      throw new Error('no electron')
+    },
+    resolveAgentForBot: () => null,
+    sessionCount: () => 0,
+    clearSessionContexts: () => {},
+    onInbound: () => {},
+    progressLevelFor: () => 'verbose',
+    sessionContext: () => null,
+    ensureSession: async () => ({}),
+    runAgent: async () => ({ ok: true }),
+    cancelAgent: async () => ({ ok: true }),
+    sessionIdFor: (roomKey, channel) => `${channel}:${roomKey}`,
+    rotateRoom: () => 'rotated',
+  })
+  try {
+    await runtime.service('botsUpdate', { id: 'fb1', patch: { appId: 'cli_new', appSecret: 'new-secret' } })
+    assert.equal(readJson(join(dir, 'config.json')).enabled, true, 'botsUpdate did not enable the channel')
+    const stored = fBots.getBot(dir, 'fb1')
+    assert.equal(stored.label, 'Original Label', 'botsUpdate overwrote the existing label')
+    assert.equal(stored.secret.appId, 'cli_new')
+    assert.equal(stored.secret.appSecret, 'new-secret')
+  } finally {
+    fHttp.setTransportForTest(undefined)
+    await runtime.stop()
+  }
+})
+
+await check('C10 wechat pairCancel honors keepDraft and retires unbound drafts by default', async () => {
+  const wxIndex = await import(pathToFileURL(join(HERE, 'wechat', 'index.js')).href)
+  const wxAccounts = await import(pathToFileURL(join(HERE, 'wechat', 'accounts.js')).href)
+  const root = mkroot('fatiao-wechat-cancel-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  const dir = join(channelsRoot, 'wechat')
+  const draft = wxAccounts.addAccount(dir, { label: 'Kept Draft', enabled: false })
+  writeJson(join(dir, 'accounts', draft.id, 'config.json'), { botToken: '' })
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = wxIndex.createRuntime(deps)
+  try {
+    const kept = await runtime.service('pairCancel', { botId: draft.id, keepDraft: true })
+    assert.equal(kept.ok, true)
+    assert.equal(kept.removed, false)
+    assert.equal(kept.botId, draft.id)
+    assert.ok(wxAccounts.getAccount(dir, draft.id), 'keepDraft removed the host-bound draft record')
+    assert.ok(existsSync(join(dir, 'accounts', draft.id)), 'keepDraft removed the draft account directory')
+    const removed = await runtime.service('pairCancel', { botId: draft.id })
+    assert.equal(removed.removed, true, 'default pairCancel did not retire the unbound draft')
+    assert.equal(wxAccounts.getAccount(dir, draft.id), null)
+    assert.equal(existsSync(join(dir, 'accounts', draft.id)), false)
+  } finally {
+    await runtime.stop()
+  }
+})
+
+await check('C11 signal pairCancel keeps drafts on keepDraft and persists per-account allowlist edits', async () => {
+  const sIndex = await import(pathToFileURL(join(HERE, 'signal', 'index.js')).href)
+  const sBots = await import(pathToFileURL(join(HERE, 'signal', 'bots.js')).href)
+  const root = mkroot('fatiao-signal-cancel-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  const dir = join(channelsRoot, 'signal')
+  const draft = sBots.addBot(dir, { label: 'Signal Draft' })
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = sIndex.createRuntime(deps)
+  try {
+    await runtime.service('pairCancel', { botId: draft.id, keepDraft: true })
+    assert.ok(sBots.getBot(dir, draft.id), 'keepDraft removed the host-bound signal draft record')
+
+    await runtime.service('globalSet', { botId: draft.id, dmPolicy: 'open', allowedUserIds: ['+15550001111'] })
+    const accountCfg = readJson(join(dir, 'accounts', draft.id, 'config.json'))
+    assert.equal(accountCfg.dmPolicy, 'open')
+    assert.equal(accountCfg.allowedUserIds, '+15550001111')
+    const got = runtime.service('globalGet', { botId: draft.id })
+    assert.equal(got.dmPolicy, 'open')
+    assert.equal(got.allowedUserIds, '+15550001111')
+    const row = runtime.status().bots.find((b) => b.id === draft.id)
+    assert.ok(row, 'signal status lost the draft row')
+    assert.equal(row.dmPolicy, 'open')
+    assert.deepEqual(row.allowedUserIds, ['+15550001111'])
+    const text = await runtime.service('allowlistText', { botId: draft.id })
+    assert.equal(text.botId, draft.id)
+    assert.equal(text.dmPolicy, 'open')
+    assert.equal(text.text, '+15550001111')
+
+    await runtime.service('pairCancel', { botId: draft.id })
+    assert.equal(sBots.getBot(dir, draft.id), null, 'default pairCancel did not retire the unbound draft')
+    assert.equal(existsSync(join(dir, 'accounts', draft.id)), false)
+  } finally {
+    runtime.stop()
+  }
+})
+
+await check('C12 qq botsUpdate accepts flat args and enables channel config for a ready bot', async () => {
+  const qIndex = await import(pathToFileURL(join(HERE, 'qq', 'index.js')).href)
+  const qBots = await import(pathToFileURL(join(HERE, 'qq', 'bots.js')).href)
+  const root = mkroot('fatiao-qq-update-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  const dir = join(channelsRoot, 'qq')
+  qBots.addBot(dir, { id: 'q1', label: 'QQ Bot', enabled: false })
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = qIndex.createRuntime(deps)
+  try {
+    await runtime.service('botsUpdate', { id: 'q1', appId: 'app-123', appSecret: 'secret-456', enabled: true })
+    const bot = qBots.findBot(qBots.readBots(dir), 'q1')
+    assert.ok(bot, 'qq bot missing after update')
+    assert.equal(bot.appId, 'app-123')
+    assert.equal(bot.appSecret, 'secret-456')
+    assert.equal(bot.enabled, true)
+    assert.equal(readJson(join(dir, 'config.json')).enabled, true, 'qq botsUpdate did not enable the channel config')
+  } finally {
+    runtime.stop()
+  }
+})
+
+await check('C13 telegram status exposes token metadata and per-account policy without the raw token', async () => {
+  const tIndex = await import(pathToFileURL(join(HERE, 'telegram', 'index.js')).href)
+  const tBots = await import(pathToFileURL(join(HERE, 'telegram', 'bots.js')).href)
+  const root = mkroot('fatiao-telegram-status-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  const dir = join(channelsRoot, 'telegram')
+  const token = '123456789:AAFakeTokenForSelfcheck1234567890'
+  const bot = tBots.addBot(dir, {
+    label: 'TG Status',
+    secret: { token },
+    enabled: false,
+    dmPolicy: 'open',
+    allowedUserIds: ['12345', '@alice'],
+  })
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = tIndex.createRuntime(deps)
+  try {
+    const status = runtime.status()
+    const row = status.bots.find((b) => b.id === bot.id)
+    assert.ok(row, 'telegram status missing the bot row')
+    assert.equal(row.hasToken, true)
+    assert.equal(row.tokenHint, '123456789:••••')
+    assert.equal(row.dmPolicy, 'open')
+    assert.deepEqual(row.allowedUserIds, ['12345', '@alice'])
+    assert.equal(JSON.stringify(status).includes(token), false, 'telegram status leaked the raw token')
+  } finally {
+    await runtime.stop()
+  }
+})
+
 // ════════════════════════════════════════════════════════════════════════════
 // D. legacy `agents` pack adoption
 // ════════════════════════════════════════════════════════════════════════════

@@ -158,16 +158,77 @@ for (const id of CHANNEL_IDS) {
   ok(manager.isRendererChannelMethod('status') === true, 'a listed method passes')
   ok(manager.isRendererChannelMethod('__proto__') === false, 'an unlisted method is refused')
   ok(manager.isRendererChannelMethod('constructor') === false, 'the allowlist is not a prototype lookup')
+  ok(manager.isRendererChannelMethod('botsAddAll') === false, 'botsAddAll is not a real adapter method')
+  ok(manager.isRendererChannelMethod('toString') === false, 'Object.prototype names are refused')
+
+  // Every real PORT A method declared by the five shipped adapters must be
+  // reachable; a missing one turns the matching UI button into a refusal.
+  const expectedMethods = [
+    'status',
+    'config',
+    'configGet',
+    'configSet',
+    'globalGet',
+    'globalSet',
+    'allowlistText',
+    'botsList',
+    'botsAdd',
+    'botsUpdate',
+    'botsRemove',
+    'botsSetEnabled',
+    'botsReconnect',
+    'botsAllowPeer',
+    'botsVerify',
+    'pairStart',
+    'pairPoll',
+    'pairCancel',
+    'pairingResult',
+    'loginStart',
+    'logout',
+    'openLoginUrl',
+    'openBotFather',
+    'openConsole',
+    'openPlatform',
+    'testConnection',
+    'diagnose',
+    'runtimeInstall',
+    'runtimeDelete',
+    'sync',
+    'drainOutbox',
+  ]
+  const missingExpected = expectedMethods.filter((name) => !methods.includes(name))
+  ok(missingExpected.length === 0, 'every required adapter PORT A method is allowlisted', missingExpected.join(', '))
+  const discovered = new Set()
+  for (const id of CHANNEL_IDS) {
+    const source = read(join(CHANNELS, id, 'index.js'))
+    const start = source.indexOf('const services = {')
+    ok(start >= 0, `${id}: services map must exist`)
+    const end = source.indexOf('\n  }', start)
+    const block = source.slice(start, end < 0 ? undefined : end)
+    const names = [...block.matchAll(/^\s{2,6}(?:'([^']+)'|([a-zA-Z][a-zA-Z0-9_]*))\s*:/gm)].map((m) => m[1] ?? m[2])
+    ok(names.length > 0, `${id}: services map must declare methods`)
+    for (const name of names) {
+      discovered.add(name)
+      ok(manager.isRendererChannelMethod(name) === true, `${id}: service '${name}' is allowlisted`)
+    }
+  }
+  ok(discovered.size >= expectedMethods.length, 'adapter services cover the required method set')
+
   // The two guards live next to the allowlist, in ONE place (manager.ts).
   const managerSrc = stripComments(read(join(CHANNELS, 'manager.ts')))
   ok(/if \(!isRendererChannelMethod\(method\)\) throw/.test(managerSrc), 'callChannelService refuses an unlisted method')
   ok(/return sanitize\(result\)/.test(managerSrc), 'callChannelService sanitizes every reply')
   ok(/runtime\.service\(str\(method\)/.test(managerSrc), 'the adapter is reached through one call site')
+  ok(/SAFE_METADATA_KEYS/.test(managerSrc) && /'hasToken'/.test(managerSrc) && /'tokenHint'/.test(managerSrc), 'sanitize keeps safe metadata keys')
   const ipc = stripComments(read(join(CHANNELS, 'ipc.ts')))
   ok(/callChannelService\(/.test(ipc), 'the IPC handler goes through callChannelService (no second path)')
   ok(!/runtime\.service\(/.test(ipc), 'the IPC handler must not call an adapter directly')
+  ok(/hostRequire:\s*async \(id\)/.test(ipc) && /id === 'electron'/.test(ipc) && /\{ shell \}/.test(ipc), 'hostRequire exposes electron.shell for openExternal services')
+  ok(/channels:changed/.test(ipc), 'channel mutations broadcast channels:changed')
+  ok(/MUTATING_CHANNEL_METHODS/.test(ipc) && /'botsUpdate'/.test(ipc) && /'runtimeInstall'/.test(ipc), 'mutating service methods are broadcast')
   const preload = read(join(DESKTOP, 'src', 'preload', 'index.ts'))
   ok(/channels:\s*\{/.test(preload), 'preload exposes a `channels` block')
+  ok(/channels:changed/.test(preload) && /onChanged:/.test(preload), 'preload exposes channels.onChanged on channels:changed')
   ok(
     !/RENDERER_CHANNEL_METHODS/.test(preload),
     'the preload must not mirror the method list (a drift would look allowed)',

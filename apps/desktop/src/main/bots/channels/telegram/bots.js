@@ -259,19 +259,28 @@ export function updateBot(dataDir, botId, patch) {
   const incoming = patch && typeof patch === 'object' ? patch : {}
   const label = incoming.label === undefined ? prev.label : str(incoming.label).trim()
   if (!label) fail('请先给这个 Bot 起个名字', 'E_BOT_LABEL')
+  const incomingSecret = {
+    ...(incoming.secret && typeof incoming.secret === 'object' ? incoming.secret : {}),
+  }
+  if (incomingSecret.token === undefined && incoming.token !== undefined) {
+    incomingSecret.token = incoming.token
+  }
   const merged = normalizeBot(
     {
       ...prev,
       ...incoming,
       id: prev.id,
       label,
-      secret: mergeSecret({ ...prev.secret, ...(incoming.secret || {}) }, prev.secret),
+      secret: mergeSecret({ ...prev.secret, ...incomingSecret }, prev.secret),
       allowedUserIds:
         incoming.allowedUserIds === undefined ? prev.allowedUserIds : parseAllowList(incoming.allowedUserIds),
       lastDenied: 'lastDenied' in incoming ? incoming.lastDenied : prev.lastDenied,
     },
     prev.id,
   )
+  if (merged.enabled === true && !str(merged.secret.token).trim()) {
+    fail('请先填写有效的 Bot 令牌', 'E_BOT_TOKEN')
+  }
   // An empty token is allowed while editing (the UI keeps the old one via MASK);
   // a non-empty one must look like a token and must not duplicate another row.
   if (merged.secret.token && !isTelegramToken(merged.secret.token)) {
@@ -296,6 +305,11 @@ export function removeBot(dataDir, botId) {
 }
 
 export function setBotEnabled(dataDir, botId, enabled) {
+  if (enabled === true) {
+    const bot = getBot(dataDir, botId)
+    if (!bot) fail(`Bot 不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
+    if (!str(bot.secret.token).trim()) fail('请先填写有效的 Bot 令牌', 'E_BOT_TOKEN')
+  }
   return updateBot(dataDir, botId, { enabled: enabled === true })
 }
 
