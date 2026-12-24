@@ -280,6 +280,10 @@ const api = {
     ipcRenderer.invoke('modelAuth:sharingCreateGiftCard', params),
   modelAuthSharingDeleteGiftCard: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:sharingDeleteGiftCard', params),
+  modelAuthSharingSaveGiftCardImage: (params: { pngBase64: string; defaultFileName?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSaveGiftCardImage', params),
+  modelAuthSharingCopyGiftCardImage: (params: { pngBase64: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingCopyGiftCardImage', params),
   modelAuthFatiaoAiRedeemGiftCard: (params: { code: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:fatiaoaiRedeemGiftCard', params),
   modelAuthListModels: (
