@@ -854,8 +854,9 @@ interface Window {
     modelAuthListOAuthProviders: () => Promise<unknown>
     modelAuthOAuthLogin: (
       providerId: string,
-      options?: { region?: string; enterpriseDomain?: string; method?: string; email?: string; password?: string },
+      options?: { region?: string; enterpriseDomain?: string; method?: string; email?: string; password?: string; code?: string },
     ) => Promise<unknown>
+    modelAuthFatiaoAiSendBindEmailCode?: (email: string) => Promise<unknown>
     modelAuthOAuthCancel: (providerId: string) => Promise<unknown>
     modelAuthOAuthLogout: (providerId: string) => Promise<unknown>
     modelAuthOAuthQuotas: (subscribe?: boolean) => Promise<unknown>

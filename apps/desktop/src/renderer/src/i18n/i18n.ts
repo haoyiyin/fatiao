@@ -174,6 +174,10 @@ export type MessageKey =
   | 'oauth.fatiao.confirmEmail'
   | 'oauth.fatiao.password'
   | 'oauth.fatiao.confirmPassword'
+  | 'oauth.fatiao.emailCode'
+  | 'oauth.fatiao.sendCode'
+  | 'oauth.fatiao.resendCodeIn'
+  | 'oauth.fatiao.codeSent'
   | 'oauth.fatiao.bindHint'
   | 'oauth.fatiao.loginHint'
   | 'oauth.fatiao.bindSubmit'
@@ -193,6 +197,7 @@ export type MessageKey =
   | 'oauth.fatiao.error.emailMismatch'
   | 'oauth.fatiao.error.passwordTooShort'
   | 'oauth.fatiao.error.passwordMismatch'
+  | 'oauth.fatiao.error.codeRequired'
   | 'oauth.fatiao.error.passwordRequired'
   | 'oauth.fatiao.error.E_EMAIL_TAKEN'
   | 'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND'
@@ -201,6 +206,10 @@ export type MessageKey =
   | 'oauth.fatiao.error.E_INVALID_CREDENTIALS'
   | 'oauth.fatiao.error.E_REGISTRATION_CLOSED'
   | 'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS'
+  | 'oauth.fatiao.error.E_INVALID_CODE'
+  | 'oauth.fatiao.error.E_CODE_EXPIRED'
+  | 'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED'
+  | 'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED'
   | 'oauth.fatiao.topup.button'
   | 'oauth.fatiao.topup.title'
   | 'oauth.fatiao.topup.balance'
@@ -1528,6 +1537,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.confirmEmail': '确认邮箱',
   'oauth.fatiao.password': '密码',
   'oauth.fatiao.confirmPassword': '确认密码',
+  'oauth.fatiao.emailCode': '邮箱验证码',
+  'oauth.fatiao.sendCode': '发送验证码',
+  'oauth.fatiao.resendCodeIn': '{seconds}s 后重发',
+  'oauth.fatiao.codeSent': '验证码已发送到该邮箱，10 分钟内有效。',
   'oauth.fatiao.bindHint': '把 FatiaoAI 账号绑定到你的 Steam 所有权，即可领取 $5 余额。',
   'oauth.fatiao.loginHint': '使用 FatiaoAI 邮箱和密码登录。',
   'oauth.fatiao.bindSubmit': '绑定并登录',
@@ -1547,6 +1560,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.error.emailMismatch': '两次输入的邮箱不一致',
   'oauth.fatiao.error.passwordTooShort': '密码至少需要 8 位',
   'oauth.fatiao.error.passwordMismatch': '两次输入的密码不一致',
+  'oauth.fatiao.error.codeRequired': '请先输入收到的邮箱验证码。',
   'oauth.fatiao.error.passwordRequired': '请输入密码',
   'oauth.fatiao.error.E_EMAIL_TAKEN': '该邮箱已被注册',
   'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': '该邮箱已绑定其他 Steam 账号',
@@ -1555,6 +1569,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_INVALID_CREDENTIALS': '邮箱或密码不正确',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': '当前未开放注册',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': '尝试次数过多，请稍后再试',
+  'oauth.fatiao.error.E_INVALID_CODE': '验证码不正确或已失效，请检查后重试。',
+  'oauth.fatiao.error.E_CODE_EXPIRED': '验证码已过期，请重新发送。',
+  'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': '验证码邮件发送失败，请稍后重试。',
+  'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': '服务端暂未配置发信服务，请稍后再试。',
   'oauth.fatiao.topup.button': '充值',
   'oauth.fatiao.topup.title': '充值 FatiaoAI 调用余额',
   'oauth.fatiao.topup.balance': '当前调用余额',
@@ -2892,6 +2910,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.confirmEmail': 'Confirm email',
   'oauth.fatiao.password': 'Password',
   'oauth.fatiao.confirmPassword': 'Confirm password',
+  'oauth.fatiao.emailCode': 'Email verification code',
+  'oauth.fatiao.sendCode': 'Send code',
+  'oauth.fatiao.resendCodeIn': 'Resend in {seconds}s',
+  'oauth.fatiao.codeSent': 'Verification code sent to your email (valid for 10 minutes).',
   'oauth.fatiao.bindHint': 'Bind a FatiaoAI account to your Steam ownership to claim the $5 balance.',
   'oauth.fatiao.loginHint': 'Sign in with your FatiaoAI email and password.',
   'oauth.fatiao.bindSubmit': 'Bind and sign in',
@@ -2911,6 +2933,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.error.emailMismatch': 'The two email addresses do not match',
   'oauth.fatiao.error.passwordTooShort': 'Password must be at least 8 characters',
   'oauth.fatiao.error.passwordMismatch': 'The two passwords do not match',
+  'oauth.fatiao.error.codeRequired': 'Please enter the verification code sent to your email.',
   'oauth.fatiao.error.passwordRequired': 'Enter your password',
   'oauth.fatiao.error.E_EMAIL_TAKEN': 'That email is already registered',
   'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': 'That email is already bound to another Steam account',
@@ -2919,6 +2942,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_INVALID_CREDENTIALS': 'Wrong email or password',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': 'Registration is closed right now',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': 'Too many attempts. Try again later.',
+  'oauth.fatiao.error.E_INVALID_CODE': 'That verification code is invalid. Check it and try again.',
+  'oauth.fatiao.error.E_CODE_EXPIRED': 'That verification code has expired. Please request a new one.',
+  'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': 'Failed to send the verification email. Please try again shortly.',
+  'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': 'Email delivery is not configured on the server right now.',
   'oauth.fatiao.topup.button': 'Top Up',
   'oauth.fatiao.topup.title': 'Top up FatiaoAI balance',
   'oauth.fatiao.topup.balance': 'Current calling balance',
