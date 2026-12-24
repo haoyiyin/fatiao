@@ -46,6 +46,7 @@ import { createAuthInteraction } from '../modelAuthInteraction'
 import { sanitizeOAuthError } from './providers/shared'
 import {
   fetchFatiaoAiPublicCatalog,
+  sendFatiaoAiSteamBindEmailCode,
   toFatiaoAiOAuthModels,
   type FatiaoAiPublicCatalogSnapshot,
 } from './providers/fatiaoai'
@@ -93,10 +94,12 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         method: z.string().min(1).max(64).optional(),
         email: z.string().trim().min(1).max(320).optional(),
         password: z.string().min(1).max(256).optional(),
+        code: z.string().trim().min(1).max(32).optional(),
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const { providerId, region, enterpriseDomain, method, email, password } = parsed.data
+      const { providerId, region, enterpriseDomain, method, email, password, code } = parsed.data
       if (typeof password === 'string' && password.length > 0) sensitive.push(password)
+      if (typeof code === 'string' && code.length > 0) sensitive.push(code)
 
       const existing = loginControllers.get(providerId)
       if (existing) {
@@ -135,6 +138,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
           enterpriseDomain,
           email,
           password,
+          ...(code !== undefined ? { code } : {}),
           prompt: interaction.prompt as any,
           notify: (event) => {
             interaction.notify(event)
@@ -319,6 +323,22 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         runtimeChanged,
         fetchedAt: Date.now(),
       })
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:fatiaoaiSendBindEmailCode ──
+  ipcMain.handle('modelAuth:fatiaoaiSendBindEmailCode', async (e, params: unknown): Promise<Result<{ sent: true; cooldownSeconds: number }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ email: z.string().trim().min(1).max(320) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const store = getOAuthCredentialStore()
+      const result = await sendFatiaoAiSteamBindEmailCode(parsed.data.email, {
+        ...(store ? { credentialStore: store } : {}),
+      })
+      return success({ sent: true as const, cooldownSeconds: result.cooldownSeconds })
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }

@@ -145,6 +145,8 @@ export type OAuthLoginContext = {
   /** Credential inputs for `email_password` providers only. Never logged. */
   email?: string
   password?: string
+  /** Verification code for email-binding flows, never logged. */
+  code?: string
   prompt: (p: OAuthLoginPrompt) => Promise<string>
   notify: (ev: OAuthLoginNotifyEvent) => void
   openExternal?: (url: string) => Promise<boolean> | boolean

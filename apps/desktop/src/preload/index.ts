@@ -226,7 +226,7 @@ const api = {
     ipcRenderer.invoke('modelAuth:listProviders', { query }),
   modelAuthListOAuthProviders: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listOAuthProviders'),
-  modelAuthOAuthLogin: (providerId: string, options?: { region?: string; enterpriseDomain?: string; method?: string; email?: string; password?: string }): Promise<unknown> =>
+  modelAuthOAuthLogin: (providerId: string, options?: { region?: string; enterpriseDomain?: string; method?: string; email?: string; password?: string; code?: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthLogin', { providerId, ...(options ?? {}) }),
   modelAuthOAuthCancel: (providerId: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthCancel', { providerId }),
@@ -243,6 +243,8 @@ const api = {
     ipcRenderer.invoke('modelAuth:oauthListModels', { providerId, refresh }),
   modelAuthFatiaoAiPublicCatalog: (opts?: { refresh?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog', opts ?? {}),
+  modelAuthFatiaoAiSendBindEmailCode: (email: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiSendBindEmailCode', { email }),
   modelAuthOAuthAddModel: (
     providerId: string,
     model: { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number },
