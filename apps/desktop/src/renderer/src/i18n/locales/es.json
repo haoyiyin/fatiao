@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "Tarjeta de regalo creada.",
   "oauth.sharing.giftCardLimitReached": "Has alcanzado el máximo de {max} tarjetas de regalo activas.",
   "oauth.sharing.giftCardFacePickerLabel": "Diseño de tarjeta",
+  "oauth.sharing.giftCardDraftPreviewLabel": "Vista previa",
   "oauth.sharing.giftCardFaceCrimson": "Carmesí",
   "oauth.sharing.giftCardFaceObsidian": "Obsidiana",
   "oauth.sharing.giftCardFaceStarlight": "Luz estelar",

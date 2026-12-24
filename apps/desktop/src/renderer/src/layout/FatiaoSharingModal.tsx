@@ -17,6 +17,8 @@ import { t } from '../i18n/i18n'
 import { buildFatiaoWebUrl, isSharingEligibleProvider } from './quotaRingModel'
 import {
   GIFT_CARD_FACES,
+  GIFT_CARD_HEIGHT,
+  GIFT_CARD_WIDTH,
   buildGiftCardRedeemUrl,
   buildGiftCardShareText,
   ensureGiftCardLogoReady,
@@ -683,6 +685,22 @@ function makeIdempotencyKey(prefix: string): string {
   return `${prefix}-${suffix}`
 }
 
+export const GIFT_CARD_DRAFT_PLACEHOLDER_CODE = 'FTGC-XXXX-XXXX-XXXX-XXXX'
+
+function formatGiftCardDraftUnits(units: bigint): string {
+  const cents = (units + 500_000n) / 1_000_000n
+  const whole = cents / 100n
+  const fraction = (cents % 100n).toString().padStart(2, '0')
+  return `${whole.toString()}.${fraction}`
+}
+
+/** Format the draft preview amount to 2 decimals, falling back to the minimum amount. */
+export function formatGiftCardDraftAmount(rawAmount: string, fallbackUnits: bigint): string {
+  const parsed = parseUsdToUnits(rawAmount)
+  if (parsed === null || parsed <= 0n) return `$${formatGiftCardDraftUnits(fallbackUnits)}`
+  return `$${formatGiftCardDraftUnits(parsed)}`
+}
+
 type SharingTab = 'withdraw' | 'transfer' | 'giftCards'
 
 export function FatiaoSharingModal({
@@ -724,6 +742,8 @@ export function FatiaoSharingModal({
   const createdCopyBtnRef = useRef<HTMLButtonElement | null>(null)
   const createdCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const draftCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const faceThumbCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({})
   openRef.current = open
 
   useEffect(() => {
@@ -971,6 +991,76 @@ export function FatiaoSharingModal({
           note: createdCard.note ?? undefined,
         }
       : null
+  const giftCardDraftAmountText = formatGiftCardDraftAmount(giftCardAmount, minGiftCardUnits)
+  const giftCardDraftNote = giftCardNote.trim()
+
+  useEffect(() => {
+    if (!open || tab !== 'giftCards') return
+    const entries = GIFT_CARD_FACES
+      .map((face) => ({ face, canvas: faceThumbCanvasRefs.current[face.id] }))
+      .filter((entry): entry is { face: (typeof GIFT_CARD_FACES)[number]; canvas: HTMLCanvasElement } =>
+        !!entry.canvas && typeof entry.canvas.getContext === 'function')
+    if (entries.length === 0) return
+    let cancelled = false
+    void (async () => {
+      let logo = null
+      try {
+        logo = await ensureGiftCardLogoReady()
+      } catch {
+        logo = null
+      }
+      if (cancelled) return
+      for (const entry of entries) {
+        try {
+          renderGiftCardCanvas(
+            entry.canvas,
+            {
+              code: GIFT_CARD_DRAFT_PLACEHOLDER_CODE,
+              amountText: formatGiftCardDraftAmount('', minGiftCardUnits),
+            },
+            { locale, faceId: entry.face.id, logo },
+          )
+        } catch {
+          /* canvas unavailable in headless environments */
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [open, tab, locale, minGiftCardUnits])
+
+  useEffect(() => {
+    if (!open || tab !== 'giftCards') return
+    const canvas = draftCanvasRef.current
+    if (!canvas || typeof canvas.getContext !== 'function') return
+    let cancelled = false
+    void (async () => {
+      let logo = null
+      try {
+        logo = await ensureGiftCardLogoReady()
+      } catch {
+        logo = null
+      }
+      if (cancelled) return
+      try {
+        renderGiftCardCanvas(
+          canvas,
+          {
+            code: GIFT_CARD_DRAFT_PLACEHOLDER_CODE,
+            amountText: giftCardDraftAmountText,
+            note: giftCardDraftNote,
+          },
+          { locale, faceId: selectedFaceId, logo },
+        )
+      } catch {
+        /* canvas unavailable in headless environments */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [open, tab, selectedFaceId, giftCardDraftAmountText, giftCardDraftNote, locale])
 
   const refreshStatus = useCallback(async (): Promise<FatiaoSharingStatusSnapshot | null> => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
@@ -2021,21 +2111,50 @@ export function FatiaoSharingModal({
               <span className="ft-sharing-giftcard-face-picker-label">
                 {t(locale, 'oauth.sharing.giftCardFacePickerLabel')}
               </span>
-              <div className="ft-sharing-giftcard-face-swatches" role="group" aria-label={t(locale, 'oauth.sharing.giftCardFacePickerLabel')}>
+              <div className="ft-sharing-giftcard-face-grid" role="group" aria-label={t(locale, 'oauth.sharing.giftCardFacePickerLabel')}>
                 {GIFT_CARD_FACES.map((face) => (
                   <button
                     key={face.id}
                     type="button"
-                    className="ft-sharing-giftcard-face-swatch"
+                    className="ft-sharing-giftcard-face-option"
                     data-ft-sharing-giftcard-face={face.id}
                     aria-pressed={selectedFaceId === face.id}
                     aria-label={t(locale, face.labelKey)}
                     title={t(locale, face.labelKey)}
-                    style={{ background: giftCardFaceGradient(face) }}
                     onClick={() => setSelectedFaceId(face.id)}
-                  />
+                  >
+                    <span
+                      className="ft-sharing-giftcard-face-thumb-frame"
+                      data-ft-sharing-giftcard-face-thumb-frame={face.id}
+                      style={{ background: giftCardFaceGradient(face) }}
+                    >
+                      <canvas
+                        ref={(node) => { faceThumbCanvasRefs.current[face.id] = node }}
+                        className="ft-sharing-giftcard-face-thumb-canvas"
+                        data-ft-sharing-giftcard-face-thumb={face.id}
+                        width={GIFT_CARD_WIDTH}
+                        height={GIFT_CARD_HEIGHT}
+                        aria-hidden="true"
+                      />
+                    </span>
+                    <span className="ft-sharing-giftcard-face-option-label">
+                      {t(locale, face.labelKey)}
+                    </span>
+                  </button>
                 ))}
               </div>
+            </div>
+            <div className="ft-sharing-giftcard-draft-preview" data-ft-sharing-giftcard-draft-preview="1">
+              <span className="ft-sharing-giftcard-draft-preview-label">
+                {t(locale, 'oauth.sharing.giftCardDraftPreviewLabel')}
+              </span>
+              <canvas
+                ref={draftCanvasRef}
+                className="ft-sharing-giftcard-canvas ft-sharing-giftcard-draft-canvas"
+                data-ft-sharing-giftcard-draft-canvas="1"
+                width={GIFT_CARD_WIDTH}
+                height={GIFT_CARD_HEIGHT}
+              />
             </div>
             {giftCardLimitReached && (
               <div className="ft-sharing-field-error" data-ft-sharing-giftcard-limit="1">

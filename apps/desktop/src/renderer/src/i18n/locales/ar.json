@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "تم إنشاء بطاقة الهدية.",
   "oauth.sharing.giftCardLimitReached": "لقد بلغت الحد الأقصى البالغ {max} بطاقات هدايا نشطة.",
   "oauth.sharing.giftCardFacePickerLabel": "تصميم البطاقة",
+  "oauth.sharing.giftCardDraftPreviewLabel": "معاينة",
   "oauth.sharing.giftCardFaceCrimson": "قرمزي",
   "oauth.sharing.giftCardFaceObsidian": "أوبسيديان",
   "oauth.sharing.giftCardFaceStarlight": "ضوء النجم",

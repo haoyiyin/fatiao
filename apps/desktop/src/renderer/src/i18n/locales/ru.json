@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "Подарочная карта создана.",
   "oauth.sharing.giftCardLimitReached": "Достигнут максимум активных подарочных карт: {max}.",
   "oauth.sharing.giftCardFacePickerLabel": "Дизайн карты",
+  "oauth.sharing.giftCardDraftPreviewLabel": "Предпросмотр",
   "oauth.sharing.giftCardFaceCrimson": "Алый",
   "oauth.sharing.giftCardFaceObsidian": "Обсидиан",
   "oauth.sharing.giftCardFaceStarlight": "Звёздный свет",

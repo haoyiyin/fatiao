@@ -409,6 +409,7 @@ export type MessageKey =
   | 'oauth.sharing.giftCardCreateSuccess'
   | 'oauth.sharing.giftCardLimitReached'
   | 'oauth.sharing.giftCardFacePickerLabel'
+  | 'oauth.sharing.giftCardDraftPreviewLabel'
   | 'oauth.sharing.giftCardFaceCrimson'
   | 'oauth.sharing.giftCardFaceObsidian'
   | 'oauth.sharing.giftCardFaceStarlight'
@@ -1808,6 +1809,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.giftCardCreateSuccess': '礼品卡创建成功。',
   'oauth.sharing.giftCardLimitReached': '生效中的礼品卡已达上限 {max} 张。',
   'oauth.sharing.giftCardFacePickerLabel': '卡面风格',
+  'oauth.sharing.giftCardDraftPreviewLabel': '预览',
   'oauth.sharing.giftCardFaceCrimson': '圣诞绯红',
   'oauth.sharing.giftCardFaceObsidian': '曜石鎏金',
   'oauth.sharing.giftCardFaceStarlight': '星夜蓝',
@@ -3219,6 +3221,7 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.giftCardCreateSuccess': 'Gift card created.',
   'oauth.sharing.giftCardLimitReached': 'You have reached the maximum of {max} active gift cards.',
   'oauth.sharing.giftCardFacePickerLabel': 'Card face',
+  'oauth.sharing.giftCardDraftPreviewLabel': 'Preview',
   'oauth.sharing.giftCardFaceCrimson': 'Crimson',
   'oauth.sharing.giftCardFaceObsidian': 'Obsidian',
   'oauth.sharing.giftCardFaceStarlight': 'Starlight',

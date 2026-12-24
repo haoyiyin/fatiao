@@ -1178,6 +1178,7 @@
   "oauth.sharing.giftCardCreateSuccess": "기프트 카드가 생성되었습니다.",
   "oauth.sharing.giftCardLimitReached": "활성 기프트 카드 최대 {max}장에 도달했습니다.",
   "oauth.sharing.giftCardFacePickerLabel": "카드 디자인",
+  "oauth.sharing.giftCardDraftPreviewLabel": "미리보기",
   "oauth.sharing.giftCardFaceCrimson": "크림슨",
   "oauth.sharing.giftCardFaceObsidian": "옵시디언",
   "oauth.sharing.giftCardFaceStarlight": "스타라이트",
