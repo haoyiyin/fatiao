@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   createFatiaoAiOAuthAdapter,
+  sendFatiaoAiSteamBindEmailCode,
   fatiaoAiOAuthAdapter,
   getFreshFatiaoAiAccessToken,
   redeemFatiaoAiGiftCard,
@@ -254,7 +255,7 @@ try {
   // login — steam_bind + direct OAuth session (no consumer keys)
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('login steam_bind: sends ticket/email/password, persists credential, never mints a consumer key', async () => {
+  await test('login steam_bind: sends ticket/email/password/code, persists credential, never mints a consumer key', async () => {
     const state = { keyCalls: 0 }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
@@ -288,7 +289,7 @@ try {
     })
     const before = Date.now()
     await adapter.login(
-      loginContext({ method: 'steam_bind', email: ' player@example.com ', password: 'supersecret' }),
+      loginContext({ method: 'steam_bind', email: ' player@example.com ', password: 'supersecret', code: ' 123456 ' }),
     )
     const after = Date.now()
 
@@ -296,6 +297,7 @@ try {
       ticket: 'deadbeefcafe',
       email: 'player@example.com',
       password: 'supersecret',
+      code: '123456',
     })
     assert.match(state.bindHeaders['content-type'], /application\/json/)
     assert.equal(state.keyCalls, 0, 'steam_bind must not call /v2/account/keys')
@@ -328,12 +330,20 @@ try {
       getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
     })
     await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'no-at-sign', password: 'supersecret' })),
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'no-at-sign', password: 'supersecret', code: '123456' })),
       /E_INVALID_BODY: Valid email is required/,
     )
     await assert.rejects(
-      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'short' })),
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'short', code: '123456' })),
       /E_INVALID_BODY: Password must be at least 8 characters/,
+    )
+    await assert.rejects(
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' })),
+      /E_INVALID_CODE: Verification code is required/,
+    )
+    await assert.rejects(
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: ' 12 ' })),
+      /E_INVALID_CODE: Verification code is required/,
     )
     await assert.rejects(
       () => adapter.login(loginContext({ method: 'email_login', email: 'a@b.c', password: '' })),
@@ -365,7 +375,7 @@ try {
       })
       let thrown
       try {
-        await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' }))
+        await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '123456' }))
       } catch (err) {
         thrown = err
       }
@@ -390,13 +400,151 @@ try {
     })
     let thrown
     try {
-      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' }))
+      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '123456' }))
     } catch (err) {
       thrown = err
     }
     assert.ok(thrown)
     assert.match(thrown.message, /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-ticket\)/)
     assert.equal(thrown.message.includes('supersecret'), false)
+    assert.equal(calls, 0)
+  })
+
+  await test('login steam_bind: verification code is redacted from error responses', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 400, { error: { code: 'E_INVALID_CODE', message: 'wrong code 654321 for ticket deadbeef' } })
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
+    })
+    let thrown
+    try {
+      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret', code: '654321' }))
+    } catch (err) {
+      thrown = err
+    }
+    assert.ok(thrown)
+    assert.match(thrown.message, /^E_INVALID_CODE:/)
+    assert.equal(thrown.message.includes('654321'), false, 'verification code must not leak')
+    assert.equal(thrown.message.includes('deadbeef'), false, 'Steam ticket must not leak')
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+  })
+
+  await test('sendFatiaoAiSteamBindEmailCode: posts email+ticket with existing Bearer and parses cooldown', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/steam/bind-email/code') {
+        state.method = req.method
+        state.body = JSON.parse(body)
+        state.auth = req.headers.authorization
+        state.contentType = req.headers['content-type']
+        sendJson(res, 200, { ok: true, sent: true, cooldownSeconds: 45 })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore({
+      'fatiaoai-oauth': oauthCred({ access: 'existing-steam-access', extra: { origin: mock.origin } }),
+    })
+    let ticketCalls = 0
+    const result = await sendFatiaoAiSteamBindEmailCode('  Bind@Example.com ', {
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => {
+        ticketCalls++
+        return { ok: true, ticketHex: 'bind-ticket-hex' }
+      },
+    })
+    assert.deepEqual(result, { sent: true, cooldownSeconds: 45 })
+    assert.equal(state.method, 'POST')
+    assert.match(state.contentType, /application\/json/)
+    assert.equal(state.auth, 'Bearer existing-steam-access')
+    assert.deepEqual(state.body, { email: 'Bind@Example.com', ticket: 'bind-ticket-hex' })
+    assert.equal(ticketCalls, 1)
+  })
+
+  await test('sendFatiaoAiSteamBindEmailCode: defaults cooldown to 60 when omitted/invalid', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 200, { ok: true, sent: true, cooldownSeconds: 'soon' })
+    })
+    const result = await sendFatiaoAiSteamBindEmailCode('a@b.c', {
+      origin: mock.origin,
+      credentialStore: makeStore(),
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-default' }),
+    })
+    assert.deepEqual(result, { sent: true, cooldownSeconds: 60 })
+  })
+
+  await test('sendFatiaoAiSteamBindEmailCode: preserves error codes and scrubs ticket/access secrets', async () => {
+    const cases = [
+      [409, 'E_EMAIL_TAKEN', 'email taken ticket ticket-secret'],
+      [429, 'E_TOO_MANY_ATTEMPTS', 'slow down access-secret'],
+    ]
+    for (const [status, code, message] of cases) {
+      const mock = await startServer(async (req, res) => {
+        if (req.method === 'POST') await readBody(req)
+        sendJson(res, status, { error: { code, message } })
+      })
+      const store = makeStore({
+        'fatiaoai-oauth': oauthCred({ access: 'access-secret', extra: { origin: mock.origin } }),
+      })
+      await assert.rejects(
+        () =>
+          sendFatiaoAiSteamBindEmailCode('a@b.c', {
+            origin: mock.origin,
+            credentialStore: store,
+            getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-secret' }),
+          }),
+        (err) =>
+          err instanceof Error &&
+          err.message.startsWith(`${code}:`) &&
+          !err.message.includes('ticket-secret') &&
+          !err.message.includes('access-secret') &&
+          err.message.includes('***'),
+      )
+    }
+  })
+
+  await test('sendFatiaoAiSteamBindEmailCode: ticket/email failures map before network', async () => {
+    let calls = 0
+    const mock = await startServer(async (_req, res) => {
+      calls++
+      sendJson(res, 500, {})
+    })
+    const store = makeStore()
+    await assert.rejects(
+      () =>
+        sendFatiaoAiSteamBindEmailCode('a@b.c', {
+          origin: mock.origin,
+          credentialStore: store,
+          getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
+        }),
+      /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-steam\)/,
+    )
+    await assert.rejects(
+      () =>
+        sendFatiaoAiSteamBindEmailCode('a@b.c', {
+          origin: mock.origin,
+          credentialStore: store,
+          getSteamAuthTicket: async () => {
+            throw new Error('steam offline')
+          },
+        }),
+      /E_STEAM_TICKET_UNAVAILABLE:/,
+    )
+    await assert.rejects(
+      () =>
+        sendFatiaoAiSteamBindEmailCode('not-an-email', {
+          origin: mock.origin,
+          credentialStore: store,
+          getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'x' }),
+        }),
+      /E_INVALID_BODY: Valid email is required/,
+    )
     assert.equal(calls, 0)
   })
 
@@ -2040,9 +2188,9 @@ try {
       credentialStore: store,
       getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'tickethex789' }),
     })
-    await adapter.login(loginContext({ method: 'steam_bind', email: 'bound@example.com', password: 'supersecret' }))
+    await adapter.login(loginContext({ method: 'steam_bind', email: 'bound@example.com', password: 'supersecret', code: '123456' }))
     assert.equal(state.bindAuth, 'Bearer existing-steam-access')
-    assert.deepEqual(state.bindBody, { email: 'bound@example.com', password: 'supersecret', ticket: 'tickethex789' })
+    assert.deepEqual(state.bindBody, { email: 'bound@example.com', password: 'supersecret', code: '123456', ticket: 'tickethex789' })
     assert.equal(state.keyCalls, 0, 'steam_bind must not mint a consumer key')
     const cred = store.data.get('fatiaoai-oauth')
     assert.equal(cred.access, 'bound-access')
