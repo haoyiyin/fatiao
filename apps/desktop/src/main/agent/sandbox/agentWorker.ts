@@ -968,7 +968,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Slice 2A: single source of truth for the composed system prompt (mirrors
   // piSession). Declared after every input above is assigned; consumed by
   // systemPromptOverride and once by the bounded preview event.
-  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, start.kbs, dataRoot, {}, start.botId)
+  const channelAppendix =
+    typeof start.channelAppendix === 'string' && start.channelAppendix.trim()
+      ? start.channelAppendix
+      : ''
+  const composeSystemPrompt = (): string => {
+    const base = buildSystemPrompt(shellRuntime, start.kbs, dataRoot, {}, start.botId)
+    if (!channelAppendix) return base
+    return base ? `${base}\n${channelAppendix}` : channelAppendix
+  }
 
   // ── pre-send context slimming (mirror of piSession; same host-owned module) ─
   // The sandbox seat needs it for the same reason the in-process seat does: a
@@ -983,7 +991,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // `buildSystemPrompt` reads the plugin manifests/templates from disk, so the
   // hook must not re-compose it before every provider request.
   const contextPromptKey = (): string =>
-    `${sessionCwd}\u0000${enabledSkillPaths.join('|')}\u0000${JSON.stringify(start.kbs ?? null)}`
+    `${sessionCwd}\u0000${enabledSkillPaths.join('|')}\u0000${JSON.stringify(start.kbs ?? null)}${
+      channelAppendix ? `\u0000${channelAppendix}` : ''
+    }`
   factories.push(
     createContextSlimExtension({
       model: (ctx) => liveModelFromContext(ctx) ?? { id: model.id, contextWindow: model.contextWindow },

@@ -98,6 +98,7 @@ import { registerA2aTools } from './bots/a2a'
 import { registerA2aIpc } from './bots/a2aIpc'
 // #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
 import { registerChannelsIpc } from './bots/channels/ipc'
+import { registerChannelTools } from './bots/channels/agentBridge'
 import { shutdownChannelManager } from './bots/channels/manager'
 import {
   registerDesktopViewIpc,
@@ -1004,6 +1005,8 @@ function bootstrap(): void {
     // allowlisted (Tier-1); every write goes through the approval gate, and
     // destructive actions fail closed on unattended runs.
     registerBotTools()
+    // #253 — external IM channel outbound file tool (`channel.send_file`).
+    registerChannelTools()
     // #256 — virtual desktop host tool registration (idempotent)
     registerDesktopTools()
     // #8 — `chat.react`: agent → user tapbacks (registry tool, so both the

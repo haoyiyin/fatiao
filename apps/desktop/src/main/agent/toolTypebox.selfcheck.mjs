@@ -135,6 +135,7 @@ async function run() {
   const automationTools = await import('../automation/tools.ts')
   const a2aTools = await import('../bots/a2a.ts')
   const botTools = await import('../bots/botTools.ts')
+  const channelTools = await import('../bots/channels/agentBridge.ts')
   const customModelTools = await import('./customModels/tools.ts')
 
   const loaders = [
@@ -148,6 +149,7 @@ async function run() {
     ['automationTools', () => automationTools.registerAutomationTools()],
     ['a2aTools', () => a2aTools.registerA2aTools()],
     ['botTools', () => botTools.registerBotTools()],
+    ['channelTools', () => channelTools.registerChannelTools()],
     ['customModelTools', () => customModelTools.registerCustomModelTools()],
   ]
 

@@ -56,6 +56,7 @@ import { clearHiddenRun, registerHiddenRun, withHiddenTurn } from './agent/hidde
 import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
+import { createChannelRunObserver } from './bots/channels/agentBridge'
 // Session-state snapshot names. The todo/subagent PACKS own and write these
 // files (persistState on every change); the host only READS them to rehydrate
 // the dock/panel on re-subscribe.
@@ -452,6 +453,22 @@ export function registerAgentIpc(
     } catch {
       // never block the run on index recovery
     }
+    // Channel runs (Feishu/Lark, QQ, Signal, Telegram, WeChat) need their
+    // adapter hooks to observe this run and deliver the final reply/progress/
+    // files. Resolve the owning runtime once per run; non-channel sessions get
+    // an inert observer. The cwd is best-effort so a missing session dir never
+    // blocks the run.
+    let channelCwd: string | undefined
+    try {
+      channelCwd = resolveSessionCwd(sessionId, resolveLlmDataRoot())
+    } catch {
+      channelCwd = undefined
+    }
+    const channelRun = createChannelRunObserver({
+      sessionId,
+      botId: runBotId,
+      ...(channelCwd ? { cwd: channelCwd } : {}),
+    })
     // KB scope: none. A conversation's KBs are carried by the conversation
     // itself (history) — there is no mount state to resolve, and the knowledge
     // pack's `ask` only requires the requested KB to exist.
@@ -678,6 +695,9 @@ export function registerAgentIpc(
         return
       }
       if (!runRegistry.pushEvent(sessionId, event)) return
+      // Channel adapters observe the same live event stream (synchronously
+      // enqueued onto the run's serialized hook chain).
+      channelRun.onEvent(event)
       // Terminal events deliberately do NOT touch todo-state.json: the todo pack
       // owns that file (writes it on every tool call, re-reads it with its own
       // ts/mtime freshness rule). The old host-owned "wipe at run end" here
@@ -896,6 +916,10 @@ export function registerAgentIpc(
             // below (inproc: piSession's extension load; sandbox: buildStart), so
             // wait here — bounded and never rejecting — before either does.
             await whenMcpReady()
+            // Channel run start hook (beforeAgentStart) must precede the seat
+            // invocation so the adapter's per-run state is fresh. Inert no-op
+            // for desktop sessions.
+            await channelRun.onBeforeStart()
             // Sandboxed-worker forwards worker terminal events via onEvent;
             // inproc runPiGoal emits done/error/cancelled itself. Both already
             // attach sessionId + runId, so pass emit straight through.
@@ -916,6 +940,7 @@ export function registerAgentIpc(
                 ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
                 // #286 — owner bot this run belongs to.
                 ...(runBotId ? { botId: runBotId } : {}),
+                ...(channelRun.promptAppendix ? { channelAppendix: channelRun.promptAppendix } : {}),
               })
             } else {
               const { runPiGoal } = await import('./agent/piSession')
@@ -931,8 +956,14 @@ export function registerAgentIpc(
                 ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
                 // #286 — owner bot this run belongs to.
                 ...(runBotId ? { botId: runBotId } : {}),
+                ...(channelRun.promptAppendix ? { channelAppendix: channelRun.promptAppendix } : {}),
               })
             }
+
+            // Flush the channel's final reply / files as soon as the seat
+            // returns (the finally block repeats this idempotently for error
+            // paths).
+            await channelRun.onSettled()
 
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
@@ -1036,6 +1067,9 @@ export function registerAgentIpc(
       runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
+      // Idempotent: normal completion already settled above; this covers
+      // thrown errors / cancelled paths so a channel never loses its reply.
+      await channelRun.onSettled()
       clearRun(sessionId, handle.runId);
       clearHiddenRun(sessionId, handle.runId)
       // No KB cleanup here: the pack-owned mount set has to outlive the run that
