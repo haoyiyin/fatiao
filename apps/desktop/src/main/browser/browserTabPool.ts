@@ -90,6 +90,8 @@ export interface ProbeHostWindow {
   /** win32 only: the probe is shown (inactive) so it keeps painting. */
   setIgnoreMouseEvents?: (ignore: boolean) => void
   showInactive?: () => void
+  /** #139: grow the off-screen host when a mirrored panel needs more room. */
+  setBounds?: (rect: BrowserBounds) => void
 }
 
 /** Anything that can hold native child views: the app window or the hidden probe host. */
@@ -127,7 +129,11 @@ const wiredPartitions = new Set<string>()
 // mutated by the probe path again. Removing/adding that hidden window's children
 // cannot flash the app window: it is a different native window.
 
-const PROBE_HOST_RECT = { x: -32000, y: -32000, width: 1280, height: 800 } as const
+export const PROBE_HOST_RECT = { x: -32000, y: -32000, width: 1280, height: 800 } as const
+/** #139: default viewport of an off-screen probe tab (never 1x1/2x2). */
+export const DEFAULT_PROBE_RECT = { x: 0, y: 0, width: 1280, height: 800 } as const
+
+const probeHostSizes = new WeakMap<ProbeHostWindow, { width: number; height: number }>()
 
 let probeHostFactory: (() => ProbeHostWindow | null) | null = null
 let probeHost: ProbeHostWindow | null = null
@@ -191,6 +197,7 @@ function ensureProbeHost(): ProbeHostWindow | null {
   if (probeHost && !probeHost.isDestroyed()) return probeHost
   probeHost = null
   probeHost = probeHostFactory ? probeHostFactory() : createDefaultProbeHost()
+  if (probeHost) probeHostSizes.set(probeHost, { width: PROBE_HOST_RECT.width, height: PROBE_HOST_RECT.height })
   return probeHost
 }
 
@@ -880,10 +887,11 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
  * the window reports `innerWidth/innerHeight = 0`, `visibilityState:'hidden'`, its
  * `Page.captureScreenshot` never settles and `Input.dispatch*` hit-tests nothing
  * (measured, Electron 44). Adding it at the window's content bounds "fixed" that by
- * covering the whole app — the #269 full-window takeover. A 1x1 probe keeps the
- * surface live; the emulated viewport (`Emulation.setDeviceMetricsOverride`, set by
- * `browserViewHost`) gives the page its real size, so screenshots/input are correct
- * without a single pixel of the chat being covered.
+ * covering the whole app — the #269 full-window takeover. #139: the probe now gets
+ * a REAL non-trivial viewport (`>= 800x600`, never 1x1/2x2) inside the off-screen
+ * host; the emulated viewport (`Emulation.setDeviceMetricsOverride`, set by
+ * `browserViewHost`) stays in lockstep, so screenshots/input are correct without a
+ * single pixel of the chat being covered.
  *
  * Deliberately does NOT touch `visibleTabId`/`activeTabId`: a probe is a paint
  * surface, not the tab the user asked to see. Claiming visibility would blank the
@@ -911,6 +919,43 @@ export function attachProbe(tabId: string, rect: BrowserBounds): BrowserState {
   entry.probe = true
   entry.probeHost = host
   broadcast(tabId)
+  return getState(tabId)
+}
+
+/**
+ * #139: resize an off-screen probe view to keep its native paint surface and the
+ * emulated CSS viewport in lockstep. Strictly probe-only — never touches the visible
+ * app window (nor a real/visible tab's native bounds).
+ */
+export function resizeProbeTab(tabId: string, width: number, height: number): BrowserState {
+  const entry = tabs.get(tabId)
+  if (!entry || entry.probe !== true) return getState(tabId)
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return getState(tabId)
+  const w = Math.max(1, Math.round(width))
+  const h = Math.max(1, Math.round(height))
+  try {
+    entry.view.setBounds({ x: 0, y: 0, width: w, height: h })
+  } catch {
+    return getState(tabId)
+  }
+  const host = entry.probeHost ?? probeHost
+  if (host && !host.isDestroyed()) {
+    const size = probeHostSizes.get(host) ?? { width: PROBE_HOST_RECT.width, height: PROBE_HOST_RECT.height }
+    if ((w > size.width || h > size.height) && typeof host.setBounds === 'function') {
+      const next = {
+        x: PROBE_HOST_RECT.x,
+        y: PROBE_HOST_RECT.y,
+        width: Math.max(size.width, w),
+        height: Math.max(size.height, h),
+      }
+      try {
+        host.setBounds(next)
+        probeHostSizes.set(host, { width: next.width, height: next.height })
+      } catch {
+        // Host may be tearing down; the probe view bounds above are still applied.
+      }
+    }
+  }
   return getState(tabId)
 }
 
