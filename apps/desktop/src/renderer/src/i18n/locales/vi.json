@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "Tạo thẻ quà tặng sẽ khấu trừ ngay từ thu nhập chia sẻ khả dụng; thẻ chưa đổi có thể xóa bất cứ lúc nào để hoàn tiền toàn bộ; thẻ đã đổi được cộng 1:1 vào số dư sử dụng của người nhận (không rút được).",
   "oauth.sharing.giftCardsActiveCount": "Đang hoạt động {count} / {max}",
   "oauth.sharing.giftCardAmountLabel": "Số tiền thẻ quà tặng (USD)",
+  "oauth.sharing.giftCardMinAmount": "Số tiền tạo thẻ quà tặng tối thiểu {amount}",
   "oauth.sharing.giftCardNoteLabel": "Ghi chú (tùy chọn)",
   "oauth.sharing.giftCardNotePlaceholder": "Thêm ghi chú",
   "oauth.sharing.giftCardSubmit": "Tạo thẻ quà tặng",

@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
-import { SharingManager, DesktopSyncError, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
+import { SharingManager, DesktopSyncError, usdDecimalToUnits, unitsToUsd8, fatiaoWsUrlFromOrigin, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
 
@@ -205,6 +205,14 @@ eq(usdDecimalToUnits('1.999999999'), '200000000') // rounds half-up at 9th digit
 eq(usdDecimalToUnits('-1'), null)
 eq(usdDecimalToUnits('abc'), null)
 eq(usdDecimalToUnits(''), null)
+eq(DEFAULT_MIN_GIFT_CARD_UNITS, 500_000_000n)
+eq(DEFAULT_MIN_GIFT_CARD_USD, '5.00000000')
+eq(unitsToUsd8('500000000'), '5.00000000')
+eq(unitsToUsd8('1000000'), '0.01000000')
+eq(unitsToUsd8('0'), '0.00000000')
+eq(unitsToUsd8('123456789'), '1.23456789')
+eq(unitsToUsd8('bad'), null)
+eq(unitsToUsd8('-1'), null)
 eq(fatiaoWsUrlFromOrigin('https://fatiaoai.com'), 'wss://fatiaoai.com/v2/provider/connect')
 eq(fatiaoWsUrlFromOrigin('http://127.0.0.1:9'), 'ws://127.0.0.1:9/v2/provider/connect')
 
@@ -275,9 +283,12 @@ let boundEmailState = 'owner@example.com'
 let emailBoundState = true
 let emailNewlyBoundState = false
 let giftCardCreateBody = null
+let giftCardCreateCalls = 0
 let giftCardDeletePath = null
 let giftCardListCalls = 0
 let giftCardStatus = 'active'
+let statusGiftCardLimits = { minGiftCardUnits: '500000000', minGiftCardUsd: '5.00000000' }
+let listGiftCardLimits = { minAmountUnits: '500000000', minAmountUsd: '5.00000000', maxActive: 50 }
 const giftCardId = '123e4567-e89b-12d3-a456-426614174000'
 const giftCardCode = 'FTGC-AAAA-BBBB-CCCC-DDDD'
 const giftCardItem = () => ({ id: giftCardId, code: giftCardStatus === 'active' ? giftCardCode : null, codePrefix: 'FTGC-AAAA', amountUnits: '1000000', amountUsd: '0.01000000', status: giftCardStatus, note: null, createdAt: '2026-01-01T00:00:00Z', redeemedAt: null, voidedAt: giftCardStatus === 'voided' ? '2026-01-02T00:00:00Z' : null })
@@ -296,15 +307,18 @@ const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (url.pathname === '/v2/provider/desktop/status') {
       statusUrls.push(req.url)
-      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true, minGiftCardUnits: '1000000', minGiftCardUsd: '0.01000000', maxActiveGiftCards: 50, activeGiftCardCount: giftCardStatus === 'active' ? 1 : 0 }, giftCards: [giftCardItem()], transfers: [] })
+      return json({ sharableModels: SHARABLE, shareBps: 8000, earnings: { availableUsd: '12.5', minPayoutUsd: '1', settledUsd: '20', committedUsd: '0', bscPayoutsEnabled: true, ...statusGiftCardLimits, maxActiveGiftCards: 50, activeGiftCardCount: giftCardStatus === 'active' ? 1 : 0 }, giftCards: [giftCardItem()], transfers: [] })
     }
     if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') {
       giftCardListCalls++
-      return json({ giftCards: [giftCardItem()], activeCount: giftCardStatus === 'active' ? 1 : 0, maxActive: 50, minAmountUnits: '1000000', minAmountUsd: '0.01000000' })
+      return json({ giftCards: [giftCardItem()], activeCount: giftCardStatus === 'active' ? 1 : 0, ...listGiftCardLimits })
     }
     if (url.pathname === '/v2/provider/gift-cards' && req.method === 'POST') {
+      giftCardCreateCalls++
       giftCardCreateBody = JSON.parse(body)
-      return json({ giftCard: giftCardItem(), replayed: false, earnings: { settledUsd: '20', committedUsd: '0', availableUsd: '12.49', availableUnits: '1249000000' } }, 201)
+      const amountUnits = String(giftCardCreateBody.amountUnits ?? giftCardItem().amountUnits)
+      const amountUsd = unitsToUsd8(amountUnits) ?? giftCardItem().amountUsd
+      return json({ giftCard: { ...giftCardItem(), amountUnits, amountUsd }, replayed: false, earnings: { settledUsd: '20', committedUsd: '0', availableUsd: '12.49', availableUnits: '1249000000' } }, 201)
     }
     if (url.pathname.startsWith('/v2/provider/gift-cards/') && req.method === 'DELETE') {
       giftCardDeletePath = url.pathname
@@ -455,21 +469,98 @@ try {
   const st0 = await mgr.getStatus()
   eq(st0.state, 'paused'); eq(st0.providers.length, 7)
   ok(st0.giftCards?.[0]?.code === giftCardCode, 'active gift card code is preserved')
-  eq(st0.earnings?.minGiftCardUnits, '1000000')
+  eq(st0.earnings?.minGiftCardUnits, '500000000')
+  eq(st0.earnings?.minGiftCardUsd, '5.00000000')
   eq(st0.earnings?.maxActiveGiftCards, 50)
   eq(st0.earnings?.activeGiftCardCount, 1)
   const listed = await mgr.listGiftCards()
   eq(listed.activeCount, 1)
-  eq(listed.minAmountUnits, '1000000')
+  eq(listed.minAmountUnits, '500000000')
+  eq(listed.minAmountUsd, '5.00000000')
+  eq(listed.maxActive, 50)
+  eq(listed.status.earnings?.minGiftCardUnits, '500000000')
+  eq(listed.status.earnings?.minGiftCardUsd, '5.00000000')
   ok(giftCardListCalls >= 1)
-  const created = await mgr.createGiftCard({ amountUsd: '0.01', note: ' hello ', idempotencyKey: 'gift-idem' })
-  deep(giftCardCreateBody, { amountUnits: '1000000', idempotencyKey: 'gift-idem', note: 'hello' })
+  const postCallsBeforeCreate = giftCardCreateCalls
+  const created = await mgr.createGiftCard({ amountUsd: '5.00', note: ' hello ', idempotencyKey: 'gift-idem' })
+  deep(giftCardCreateBody, { amountUnits: '500000000', idempotencyKey: 'gift-idem', note: 'hello' })
+  eq(giftCardCreateCalls, postCallsBeforeCreate + 1)
   eq(created.giftCard.id, giftCardId)
-  await assert.rejects(() => mgr.createGiftCard({ amountUsd: '0.00999999' }), /Invalid gift card amount/)
+  eq(created.giftCard.amountUnits, '500000000')
+  eq(created.giftCard.amountUsd, '5.00000000')
+  const postCallsAfterCreate = giftCardCreateCalls
+  await assert.rejects(() => mgr.createGiftCard({ amountUsd: '4.99' }), /Invalid gift card amount/)
+  eq(giftCardCreateCalls, postCallsAfterCreate, 'below-minimum amount is rejected before any POST')
+
+  // 1) Omitted status/gift-card limit fields fall back to the $5.00 defaults
+  statusGiftCardLimits = {}
+  listGiftCardLimits = {}
+  const omittedTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-gift-default-'))
+  try {
+    const omittedMgr = new SharingManager({
+      dataRoot: omittedTmp,
+      credentialStore: {
+        read: async () => undefined,
+        modify: async (_id, fn) => { const next = await fn(undefined); return next },
+        delete: async () => {},
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken, origin }),
+      listProviders: async () => PROVIDERS,
+      listAdapterModels: async (id) => MODELS[id] ?? [],
+      getCredential: async () => ({ access: 'tok' }),
+      getSettings: () => settings,
+      setSettings: (p) => { settings = { ...settings, ...p }; return settings },
+      backoffMs: [10, 20, 30],
+    })
+    const stOmitted = await omittedMgr.getStatus()
+    eq(stOmitted.earnings?.minGiftCardUnits, undefined)
+    eq(stOmitted.earnings?.minGiftCardUsd, undefined)
+    const listOmitted = await omittedMgr.listGiftCards()
+    eq(listOmitted.minAmountUnits, '500000000')
+    eq(listOmitted.minAmountUsd, '5.00000000')
+    eq(listOmitted.status.earnings?.minGiftCardUnits, '500000000')
+    eq(listOmitted.status.earnings?.minGiftCardUsd, '5.00000000')
+    const omittedPostCalls = giftCardCreateCalls
+    await assert.rejects(() => omittedMgr.createGiftCard({ amountUsd: '4.99' }), /Invalid gift card amount/)
+    eq(giftCardCreateCalls, omittedPostCalls, 'omitted-limit fallback still rejects $4.99 before POST')
+  } finally {
+    rmSync(omittedTmp, { recursive: true, force: true })
+  }
+  statusGiftCardLimits = { minGiftCardUnits: '500000000', minGiftCardUsd: '5.00000000' }
+  listGiftCardLimits = { minAmountUnits: '500000000', minAmountUsd: '5.00000000', maxActive: 50 }
+
+  // 2) Dynamic gift-card list limits propagate into cached earnings and create floor
+  listGiftCardLimits = { minAmountUnits: '750000000', minAmountUsd: '7.50000000', maxActive: 25 }
+  const listedDynamic = await mgr.listGiftCards()
+  eq(listedDynamic.minAmountUnits, '750000000')
+  eq(listedDynamic.minAmountUsd, '7.50000000')
+  eq(listedDynamic.maxActive, 25)
+  eq(listedDynamic.status.earnings?.minGiftCardUnits, '750000000')
+  eq(listedDynamic.status.earnings?.minGiftCardUsd, '7.50000000')
+  eq(listedDynamic.status.earnings?.maxActiveGiftCards, 25)
+  const dynamicPostCalls = giftCardCreateCalls
+  await assert.rejects(() => mgr.createGiftCard({ amountUsd: '7.49' }), /Invalid gift card amount/)
+  eq(giftCardCreateCalls, dynamicPostCalls, 'dynamic floor rejects $7.49 before POST')
+  const createdDynamic = await mgr.createGiftCard({ amountUsd: '7.50', idempotencyKey: 'gift-dyn' })
+  eq(giftCardCreateBody.amountUnits, '750000000')
+  eq(createdDynamic.giftCard.amountUnits, '750000000')
+  eq(createdDynamic.giftCard.amountUsd, '7.50000000')
+  listGiftCardLimits = { minAmountUnits: '500000000', minAmountUsd: '5.00000000', maxActive: 50 }
+  statusGiftCardLimits = { minGiftCardUnits: '500000000', minGiftCardUsd: '5.00000000' }
+  await mgr.listGiftCards()
+
+  // 3) Pre-existing historical < $5.00 gift cards remain deletable/refundable
+  giftCardStatus = 'active'
+  eq(giftCardItem().amountUnits, '1000000')
+  eq(giftCardItem().amountUsd, '0.01000000')
   const deleted = await mgr.deleteGiftCard({ id: giftCardId })
   eq(giftCardDeletePath, `/v2/provider/gift-cards/${giftCardId}`)
+  eq(deleted.giftCard.status, 'voided')
   eq(deleted.refundedUnits, '1000000')
+  eq(deleted.refundedUsd, '0.01000000')
   ok(deleted.status.giftCards?.[0]?.code == null, 'voided card does not expose plaintext code')
+  giftCardStatus = 'active'
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
   for (const providerId of ELIGIBLE_PROVIDER_IDS) {
     const limits = mgr.getProviderLimits(providerId)

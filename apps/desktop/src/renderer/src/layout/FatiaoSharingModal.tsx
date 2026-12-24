@@ -401,6 +401,7 @@ export function isValidBscAddress(address: string): boolean {
 }
 
 const USD_UNITS = 100_000_000n
+const DEFAULT_MIN_GIFT_CARD_UNITS = 500_000_000n
 
 /** Parse a USD string (up to 8 decimals) into exact 1e-8 integer units. */
 export function parseUsdToUnits(value: string): bigint | null {
@@ -690,7 +691,7 @@ export function FatiaoSharingModal({
     const configured =
       parseUnitsString(earnings?.minGiftCardUnits) ??
       parseUsdToUnits(earnings?.minGiftCardUsd ?? '')
-    return configured !== null && configured > 1_000_000n ? configured : 1_000_000n
+    return configured !== null && configured > 0n ? configured : DEFAULT_MIN_GIFT_CARD_UNITS
   })()
   const giftCardAmountUnits = parseUsdToUnits(giftCardAmount)
   const giftCardLimitReached = activeGiftCardCount >= maxActiveGiftCards
@@ -1473,6 +1474,11 @@ export function FatiaoSharingModal({
 
             <div className="ft-sharing-hint" data-ft-sharing-giftcard-hint="1">
               {t(locale, 'oauth.sharing.giftCardsHint')}
+            </div>
+            <div className="ft-sharing-hint" data-ft-sharing-giftcard-min="1">
+              {t(locale, 'oauth.sharing.giftCardMinAmount', {
+                amount: formatUsdFromUnits(minGiftCardUnits),
+              })}
             </div>
             <div className="ft-sharing-giftcard-count" data-ft-sharing-giftcard-active-count="1">
               {t(locale, 'oauth.sharing.giftCardsActiveCount', {

@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "إنشاء بطاقة هدية يخصم فورًا من أرباح المشاركة المتاحة؛ يمكن حذف البطاقات غير المستبدلة في أي وقت لاسترداد كامل؛ البطاقات المستبدلة تُضاف بنسبة 1:1 إلى رصيد الاستخدام للمستلم (غير قابلة للسحب).",
   "oauth.sharing.giftCardsActiveCount": "{count} / {max} نشطة",
   "oauth.sharing.giftCardAmountLabel": "مبلغ بطاقة الهدية (USD)",
+  "oauth.sharing.giftCardMinAmount": "الحد الأدنى لقيمة بطاقة الهدايا {amount}",
   "oauth.sharing.giftCardNoteLabel": "ملاحظة (اختياري)",
   "oauth.sharing.giftCardNotePlaceholder": "أضف ملاحظة",
   "oauth.sharing.giftCardSubmit": "إنشاء بطاقة هدية",

@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "建立禮品卡會立即從可用共享收益中扣除；未兌換的禮品卡可隨時刪除並全額退回；已兌換的禮品卡按 1:1 計入接收方的呼叫餘額（不可提現）。",
   "oauth.sharing.giftCardsActiveCount": "生效中 {count} / {max}",
   "oauth.sharing.giftCardAmountLabel": "禮品卡金額 (USD)",
+  "oauth.sharing.giftCardMinAmount": "最低建立金額 {amount}",
   "oauth.sharing.giftCardNoteLabel": "備註（選填）",
   "oauth.sharing.giftCardNotePlaceholder": "新增備註",
   "oauth.sharing.giftCardSubmit": "建立禮品卡",

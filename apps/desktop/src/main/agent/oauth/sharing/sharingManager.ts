@@ -180,6 +180,23 @@ function mappingMatchesFamily(mapping: SharableModelMapping, family: string): bo
 const WS_PATH = '/v2/provider/connect'
 const BACKOFF_MS = [1000, 2000, 5000, 15000, 30000]
 
+export const DEFAULT_MIN_GIFT_CARD_UNITS = 500_000_000n
+export const DEFAULT_MIN_GIFT_CARD_USD = '5.00000000'
+
+export function unitsToUsd8(units: string): string | null {
+  const text = typeof units === 'string' ? units.trim() : ''
+  if (!/^\d+$/.test(text)) return null
+  let value: bigint
+  try {
+    value = BigInt(text)
+  } catch {
+    return null
+  }
+  const whole = value / 100000000n
+  const frac = (value % 100000000n).toString().padStart(8, '0')
+  return `${whole.toString()}.${frac}`
+}
+
 export function usdDecimalToUnits(raw: string): string | null {
   if (typeof raw !== 'string') return null
   const s = raw.trim()
@@ -2795,14 +2812,22 @@ export class SharingManager {
     const giftCards = parseGiftCardList(src.giftCards !== undefined || src.gift_cards !== undefined ? src : payload)
     const activeCount =
       optNum(src.activeCount ?? src.active_count) ?? giftCards.filter((g) => g.status === 'active').length
-    const maxActive = optNum(src.maxActive ?? src.max_active) ?? 50
-    const minAmountUsd =
-      str(src.minAmountUsd ?? src.min_amount_usd) ?? this.cached?.earnings?.minGiftCardUsd ?? '0.01000000'
+    const maxActive = optNum(src.maxActive ?? src.max_active) ?? this.cached?.earnings?.maxActiveGiftCards ?? 50
+    const srcMinUsd = str(src.minAmountUsd ?? src.min_amount_usd)
+    const srcMinUnits = str(src.minAmountUnits ?? src.min_amount_units)
     const minAmountUnits =
-      str(src.minAmountUnits ?? src.min_amount_units) ??
+      srcMinUnits ??
+      (srcMinUsd ? usdDecimalToUnits(srcMinUsd) ?? undefined : undefined) ??
       this.cached?.earnings?.minGiftCardUnits ??
-      usdDecimalToUnits(minAmountUsd) ??
-      '1000000'
+      (this.cached?.earnings?.minGiftCardUsd
+        ? usdDecimalToUnits(this.cached.earnings.minGiftCardUsd) ?? undefined
+        : undefined) ??
+      DEFAULT_MIN_GIFT_CARD_UNITS.toString()
+    const minAmountUsd =
+      srcMinUsd ??
+      (srcMinUnits ? unitsToUsd8(srcMinUnits) ?? undefined : undefined) ??
+      this.cached?.earnings?.minGiftCardUsd ??
+      DEFAULT_MIN_GIFT_CARD_USD
     const base: CachedStatus = this.cached ?? {
       sharableModels: [],
       earnings: null,
@@ -2811,10 +2836,33 @@ export class SharingManager {
       giftCards: [],
     }
     const earnings = base.earnings
-      ? { ...base.earnings, activeGiftCardCount: activeCount }
+      ? {
+          ...base.earnings,
+          activeGiftCardCount: activeCount,
+          minGiftCardUnits: minAmountUnits,
+          minGiftCardUsd: minAmountUsd,
+          maxActiveGiftCards: maxActive,
+        }
       : base.earnings
     this.cached = { ...base, giftCards, earnings }
     return { giftCards, activeCount, maxActive, minAmountUnits, minAmountUsd }
+  }
+
+  private resolveMinGiftCardUnits(): bigint {
+    const cachedUnits = this.cached?.earnings?.minGiftCardUnits?.trim()
+    if (cachedUnits && /^\d+$/.test(cachedUnits)) {
+      const parsed = BigInt(cachedUnits)
+      if (parsed > 0n) return parsed
+    }
+    const cachedUsd = this.cached?.earnings?.minGiftCardUsd
+    if (cachedUsd) {
+      const parsedUsd = usdDecimalToUnits(cachedUsd)
+      if (parsedUsd !== null) {
+        const parsed = BigInt(parsedUsd)
+        if (parsed > 0n) return parsed
+      }
+    }
+    return DEFAULT_MIN_GIFT_CARD_UNITS
   }
 
   async listGiftCards(): Promise<{
@@ -2840,7 +2888,8 @@ export class SharingManager {
     idempotencyKey?: string
   }): Promise<{ giftCard: FatiaoSharingGiftCardItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
     const units = usdDecimalToUnits(params.amountUsd)
-    if (!units || BigInt(units) < 1000000n) throw new Error('Invalid gift card amount')
+    const minUnits = this.resolveMinGiftCardUnits()
+    if (!units || BigInt(units) < minUnits) throw new Error('Invalid gift card amount')
     const trimmedNote = (params.note ?? '').trim()
     if (trimmedNote.length > 120) throw new Error('Gift card note must be 120 characters or fewer')
     const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()

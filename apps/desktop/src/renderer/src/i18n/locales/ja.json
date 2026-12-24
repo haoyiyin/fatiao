@@ -1043,6 +1043,7 @@
   "oauth.sharing.giftCardsHint": "ギフトカードを作成すると利用可能な共有収益から即座に差し引かれます。未交換のカードはいつでも削除して全額返金できます。交換済みのカードは受取人の利用残高に 1:1 で加算されます（出金不可）。",
   "oauth.sharing.giftCardsActiveCount": "有効 {count} / {max}",
   "oauth.sharing.giftCardAmountLabel": "ギフトカード金額 (USD)",
+  "oauth.sharing.giftCardMinAmount": "ギフトカードの最低作成金額 {amount}",
   "oauth.sharing.giftCardNoteLabel": "メモ（任意）",
   "oauth.sharing.giftCardNotePlaceholder": "メモを追加",
   "oauth.sharing.giftCardSubmit": "ギフトカードを作成",
