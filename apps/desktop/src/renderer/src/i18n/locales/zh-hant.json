@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "使用者名稱為必填項",
   "vault.prompt.validation.headerName": "自訂標頭需要填寫標頭名稱",
   "vault.prompt.validation.envVar": "請使用大寫字母、數字與底線，並以字母或底線開頭",
-  "vault.prompt.validation.secret": "密鑰為必填項"
+  "vault.prompt.validation.secret": "密鑰為必填項",
+  "bot.memory.log.runStats": "掃描 {scanned} 則新訊息 · 擷取 {extracted} · 晉升 {promoted} · 合併 {merged} · 待確認 {suggestions}"
 }

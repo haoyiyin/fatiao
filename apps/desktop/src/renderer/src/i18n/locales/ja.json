@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "ユーザー名は必須です",
   "vault.prompt.validation.headerName": "カスタムヘッダーにはヘッダー名が必要です",
   "vault.prompt.validation.envVar": "大文字・数字・アンダースコアを使用し、英字またはアンダースコアで始めてください",
-  "vault.prompt.validation.secret": "シークレットは必須です"
+  "vault.prompt.validation.secret": "シークレットは必須です",
+  "bot.memory.log.runStats": "新規 {scanned} 件 · 抽出 {extracted} · 昇格 {promoted} · 統合 {merged} · 要確認 {suggestions}"
 }

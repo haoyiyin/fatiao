@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "اسم المستخدم مطلوب",
   "vault.prompt.validation.headerName": "اسم الترويسة مطلوب للترويسة المخصصة",
   "vault.prompt.validation.envVar": "استخدم أحرفاً كبيرة وأرقاماً وشرطات سفلية؛ وابدأ بحرف أو شرطة سفلية",
-  "vault.prompt.validation.secret": "السر مطلوب"
+  "vault.prompt.validation.secret": "السر مطلوب",
+  "bot.memory.log.runStats": "{scanned} جديد · استخراج {extracted} · ترقية {promoted} · دمج {merged} · بانتظار التأكيد {suggestions}"
 }

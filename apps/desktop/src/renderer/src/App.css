@@ -6198,7 +6198,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-primary);
 }
 .ft-bot-memory-target-tag--memory {
-  color: var(--ft-accent-text);
+  color: var(--ft-text);
 }
 .ft-bot-memory-target-tag--failure {
   color: var(--ft-danger-text);

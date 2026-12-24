@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "El usuario es obligatorio",
   "vault.prompt.validation.headerName": "Se requiere un nombre de cabecera para una cabecera personalizada",
   "vault.prompt.validation.envVar": "Usa letras mayúsculas, dígitos y guiones bajos; empieza por letra o guion bajo",
-  "vault.prompt.validation.secret": "El secreto es obligatorio"
+  "vault.prompt.validation.secret": "El secreto es obligatorio",
+  "bot.memory.log.runStats": "{scanned} nuevos · {extracted} extraídos · {promoted} promovidos · {merged} fusionados · {suggestions} pendientes"
 }

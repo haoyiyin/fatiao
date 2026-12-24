@@ -20,6 +20,7 @@ const viewSrc = read('bots', 'BotConfigView.tsx')
 let panelSrc = read('bots', 'BotMemoryPanel.tsx')
 const toolDisplaySrc = read('chat', 'toolDisplay.ts')
 const i18nSrc = read('i18n', 'i18n.ts')
+const appCss = readFileSync(join(rendererRoot, 'App.css'), 'utf8')
 
 if (MUT === 'inline-svg') {
   panelSrc += '\nconst __mutSvg = <svg viewBox="0 0 1 1" />\n'
@@ -89,6 +90,26 @@ check('BotMemoryPanel is bot-scoped: stale-load guard + memory-only onChanged', 
   assert.match(panelSrc, /payload\.botId !== botId/)
   // Cleanup invalidates in-flight work on bot switch / unmount.
   assert.match(panelSrc, /aliveRef\.current = false[\s\S]*?seqRef\.current\+\+/)
+})
+
+check('memory target tag uses readable text token, never accent-text', () => {
+  const match = appCss.match(/\.ft-bot-memory-target-tag--memory\s*\{([^}]*)\}/)
+  assert.ok(match, 'missing .ft-bot-memory-target-tag--memory rule')
+  assert.match(match[1], /color:\s*var\(--ft-text\)/, 'memory tag must use var(--ft-text)')
+  assert.doesNotMatch(match[1], /--ft-accent-text/, 'memory tag must not use var(--ft-accent-text)')
+})
+
+check('run summary uses localized formatRunSummary and runStats key everywhere', () => {
+  assert.match(panelSrc, /function\s+formatRunSummary\s*\(/)
+  assert.match(panelSrc, /formatRunSummary\(locale,\s*status\.lastRun\)/)
+  assert.match(panelSrc, /formatRunSummary\(locale,\s*run\)/)
+  assert.match(panelSrc, /'bot\.memory\.log\.runStats'/)
+  const hits = i18nSrc.split("'bot.memory.log.runStats'").length - 1
+  assert.ok(hits >= 3, `runStats expected union + zh + en, found ${hits}`)
+  for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+    const dict = JSON.parse(read('i18n', 'locales', `${code}.json`))
+    assert.ok(typeof dict['bot.memory.log.runStats'] === 'string' && dict['bot.memory.log.runStats'].length > 0, `${code} missing bot.memory.log.runStats`)
+  }
 })
 
 const DYNAMIC_KEYS = [

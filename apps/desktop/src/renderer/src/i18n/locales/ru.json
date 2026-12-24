@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "Укажите имя пользователя",
   "vault.prompt.validation.headerName": "Для своего заголовка укажите имя заголовка",
   "vault.prompt.validation.envVar": "Используйте заглавные буквы, цифры и подчёркивания; начинается с буквы или подчёркивания",
-  "vault.prompt.validation.secret": "Укажите секрет"
+  "vault.prompt.validation.secret": "Укажите секрет",
+  "bot.memory.log.runStats": "Новых {scanned} · извлечено {extracted} · закреплено {promoted} · объединено {merged} · на проверку {suggestions}"
 }

@@ -111,6 +111,30 @@ function memoryConsolidationStatusLabel(locale: string, status: string): string 
   return status
 }
 
+function num(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function formatRunSummary(locale: string, run: BotConsolidationRun): string {
+  if (run.status === 'noop') return t(locale, 'bot.memory.log.status.noop')
+  const s = run.stats && typeof run.stats === 'object' ? (run.stats as Record<string, unknown>) : null
+  if (
+    s &&
+    (typeof s.newMessages === 'number' ||
+      typeof s.extracted === 'number' ||
+      typeof s.promoted === 'number')
+  ) {
+    return t(locale, 'bot.memory.log.runStats', {
+      scanned: String(num(s.newMessages)),
+      extracted: String(num(s.extracted)),
+      promoted: String(num(s.promoted)),
+      merged: String(num(s.merged)),
+      suggestions: String(num(s.suggestionsCreated ?? s.pendingSuggestions)),
+    })
+  }
+  return run.summary || ''
+}
+
 export function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): JSX.Element {
   const { message } = App.useApp()
   const aliveRef = useRef(true)
@@ -595,9 +619,9 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
               ? `${t(locale, 'bot.memory.lastRun')} ${formatWhen(locale, status.lastRun.finishedAt || status.lastRun.startedAt)}`
               : t(locale, 'bot.memory.neverRun')}
           </Text>
-          {status?.lastRun?.summary ? (
+          {status?.lastRun && formatRunSummary(locale, status.lastRun) ? (
             <Text type="secondary" className="ft-bot-memory-lastsummary">
-              {status.lastRun.summary}
+              {formatRunSummary(locale, status.lastRun)}
             </Text>
           ) : null}
         </div>
@@ -947,22 +971,25 @@ export function BotMemoryPanel({ botId, locale }: { botId: string; locale: strin
             <div className="ft-empty-line">{t(locale, 'bot.memory.log.empty')}</div>
           ) : (
             <ul className="ft-bot-memory-log-list">
-              {memoryConsolidationRuns.map((run) => (
-                <li key={run.id} className="ft-bot-memory-log-row">
-                  <div className="ft-bot-memory-log-head">
-                    <Text strong>{formatWhen(locale, run.finishedAt || run.startedAt)}</Text>
-                    <Tag>{triggerLabel(locale, run.trigger)}</Tag>
-                    <Tag className={`ft-bot-memory-status ft-bot-memory-status--${run.status}`}>
-                      {memoryConsolidationStatusLabel(locale, run.status)}
-                    </Tag>
-                  </div>
-                  {run.summary ? (
-                    <Text type="secondary" className="ft-bot-memory-log-summary">
-                      {run.summary}
-                    </Text>
-                  ) : null}
-                </li>
-              ))}
+              {memoryConsolidationRuns.map((run) => {
+                const summary = formatRunSummary(locale, run)
+                return (
+                  <li key={run.id} className="ft-bot-memory-log-row">
+                    <div className="ft-bot-memory-log-head">
+                      <Text strong>{formatWhen(locale, run.finishedAt || run.startedAt)}</Text>
+                      <Tag>{triggerLabel(locale, run.trigger)}</Tag>
+                      <Tag className={`ft-bot-memory-status ft-bot-memory-status--${run.status}`}>
+                        {memoryConsolidationStatusLabel(locale, run.status)}
+                      </Tag>
+                    </div>
+                    {summary ? (
+                      <Text type="secondary" className="ft-bot-memory-log-summary">
+                        {summary}
+                      </Text>
+                    ) : null}
+                  </li>
+                )
+              })}
             </ul>
           )}
           <div className="ft-bot-memory-file-log-head">

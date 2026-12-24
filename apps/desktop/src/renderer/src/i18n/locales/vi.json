@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "Tên người dùng là bắt buộc",
   "vault.prompt.validation.headerName": "Tiêu đề tùy chỉnh cần có tên tiêu đề",
   "vault.prompt.validation.envVar": "Dùng chữ in hoa, số và dấu gạch dưới; bắt đầu bằng chữ cái hoặc dấu gạch dưới",
-  "vault.prompt.validation.secret": "Bí mật là bắt buộc"
+  "vault.prompt.validation.secret": "Bí mật là bắt buộc",
+  "bot.memory.log.runStats": "{scanned} tin mới · trích xuất {extracted} · nâng cấp {promoted} · gộp {merged} · chờ xác nhận {suggestions}"
 }

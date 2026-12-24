@@ -569,6 +569,7 @@ export type MessageKey =
   | 'bot.memory.log.empty'
   | 'bot.memory.log.fileTitle'
   | 'bot.memory.log.fileEmpty'
+  | 'bot.memory.log.runStats'
   | 'bot.memory.suggestion.kind.confirm_inferred'
   | 'bot.memory.suggestion.kind.resolve_conflict'
   | 'bot.memory.suggestion.kind.merge_duplicate'
@@ -1918,6 +1919,7 @@ const zh: Record<MessageKey, string> = {
   'bot.memory.log.empty': '还没有整理记录',
   'bot.memory.log.fileTitle': 'CONSOLIDATION.md 日志',
   'bot.memory.log.fileEmpty': '暂无日志内容',
+  'bot.memory.log.runStats': '扫描 {scanned} 条新消息 · 提取 {extracted} · 晋升 {promoted} · 合并 {merged} · 待确认 {suggestions}',
   'bot.memory.suggestion.kind.confirm_inferred': '确认推断',
   'bot.memory.suggestion.kind.resolve_conflict': '解决冲突',
   'bot.memory.suggestion.kind.merge_duplicate': '合并重复',
@@ -3281,6 +3283,7 @@ const en: Record<MessageKey, string> = {
   'bot.memory.log.empty': 'No consolidation runs yet',
   'bot.memory.log.fileTitle': 'CONSOLIDATION.md log',
   'bot.memory.log.fileEmpty': 'No log content yet',
+  'bot.memory.log.runStats': '{scanned} new · {extracted} extracted · {promoted} promoted · {merged} merged · {suggestions} pending',
   'bot.memory.suggestion.kind.confirm_inferred': 'Confirm inference',
   'bot.memory.suggestion.kind.resolve_conflict': 'Resolve conflict',
   'bot.memory.suggestion.kind.merge_duplicate': 'Merge duplicates',

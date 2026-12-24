@@ -1313,5 +1313,6 @@
   "vault.prompt.validation.username": "사용자 이름은 필수입니다",
   "vault.prompt.validation.headerName": "사용자 지정 헤더에는 헤더 이름이 필요합니다",
   "vault.prompt.validation.envVar": "대문자, 숫자, 밑줄을 사용하며 문자 또는 밑줄로 시작해야 합니다",
-  "vault.prompt.validation.secret": "비밀 값은 필수입니다"
+  "vault.prompt.validation.secret": "비밀 값은 필수입니다",
+  "bot.memory.log.runStats": "새 메시지 {scanned} · 추출 {extracted} · 승격 {promoted} · 병합 {merged} · 확인 대기 {suggestions}"
 }
