@@ -13,7 +13,11 @@ import { getTool } from '../tools/registry'
 const cache = new Map<string, TSchema>()
 
 function zodToPiParameters(schema: z.ZodType<unknown>): TSchema {
-  const json = z.toJSONSchema(schema) as Record<string, unknown>
+  // Model-facing parameters describe the *input* shape: in Zod v4 default
+  // `io: 'output'` puts `.default()` / `.optional().default()` fields into
+  // `required` (issue #138). Use `io: 'input'` so callers may omit them while
+  // `default`/bounds/description metadata stays on the property schema.
+  const json = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>
   // pi-ai / OpenAI-ish validators ignore $schema; drop noise
   const { $schema: _drop, ...rest } = json
   return rest as TSchema
