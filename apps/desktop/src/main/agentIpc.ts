@@ -56,7 +56,11 @@ import { clearHiddenRun, registerHiddenRun, withHiddenTurn } from './agent/hidde
 import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
-import { createChannelRunObserver } from './bots/channels/agentBridge'
+import {
+  createChannelRunObserver,
+  beginActiveChannelContext,
+  endActiveChannelContext,
+} from './bots/channels/agentBridge'
 // Session-state snapshot names. The todo/subagent PACKS own and write these
 // files (persistState on every change); the host only READS them to rehydrate
 // the dock/panel on re-subscribe.
@@ -422,10 +426,16 @@ export function registerAgentIpc(
     mentions?: Array<{ botId: string; name?: string }>,
     /** Generic opt-in for silent-reply handling (e.g. proactive, reaction). */
     allowSilentReply?: boolean,
+    /** Run-scoped channel context (channel-originated runs only). */
+    channelContext?: Record<string, unknown>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; warnings?: string[] }> {
     // #249 — the run's bot, resolved once here: explicit → session index → id shape
     // → `default`. Everything below (session materialization, beginRun, the cascade)
     // then speaks about one bot, never a guess.
+    const effectiveChannelContext =
+      channelContext && typeof channelContext === 'object'
+        ? channelContext
+        : pendingSubmitChannelContexts.get(sessionId)
     const runBotId = resolveBotId(botId, sessionBotId(sessionId), sessionId)
     if (!attachmentsRelPathsValid(sessionId, attachments)) {
       return { ok: false, message: 'Invalid attachment path', fatiaoCode: 'E_INVALID_ATTACHMENT_PATH' }
@@ -464,10 +474,15 @@ export function registerAgentIpc(
     } catch {
       channelCwd = undefined
     }
+    const channelCtxToken = effectiveChannelContext
+      ? beginActiveChannelContext(sessionId, effectiveChannelContext)
+      : null
+    try {
     const channelRun = createChannelRunObserver({
       sessionId,
       botId: runBotId,
       ...(channelCwd ? { cwd: channelCwd } : {}),
+      ...(effectiveChannelContext ? { channelContext: effectiveChannelContext } : {}),
     })
     // KB scope: none. A conversation's KBs are carried by the conversation
     // itself (history) — there is no mount state to resolve, and the knowledge
@@ -1070,11 +1085,15 @@ export function registerAgentIpc(
       // Idempotent: normal completion already settled above; this covers
       // thrown errors / cancelled paths so a channel never loses its reply.
       await channelRun.onSettled()
+      if (channelCtxToken) endActiveChannelContext(sessionId, channelCtxToken)
       clearRun(sessionId, handle.runId);
       clearHiddenRun(sessionId, handle.runId)
       // No KB cleanup here: the pack-owned mount set has to outlive the run that
       // created it (the whole entry is dropped on session deletion instead).
       forgetRun(handle.runId);
+    }
+    } finally {
+      if (channelCtxToken) endActiveChannelContext(sessionId, channelCtxToken)
     }
   }
 
@@ -1086,6 +1105,9 @@ export function registerAgentIpc(
   // to start.
   const drainingSessions = new Set<string>()
   const submitChains = new Map<string, Promise<void>>()
+  // Synchronous handoff for submitGoal's direct executeGoal call (keeps the
+  // pinned verbatim call signature while still scoping channelContext).
+  const pendingSubmitChannelContexts = new Map<string, Record<string, unknown>>()
   // Last sessionId seen by agent:subscribe (reattach) — diff = session switch.
   let lastPluginSessionId: string | null = null
   async function tryDrainQueue(sessionId: string): Promise<void> {
@@ -1102,7 +1124,9 @@ export function registerAgentIpc(
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId, item.mentions, item.allowSilentReply)
+          const queuedChannelContext = (item as { channelContext?: Record<string, unknown> })
+            .channelContext
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId, item.mentions, item.allowSilentReply, queuedChannelContext)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -1141,6 +1165,8 @@ export function registerAgentIpc(
     mentions?: Array<{ botId: string; name?: string }>,
     /** Generic opt-in for silent-reply handling. */
     allowSilentReply?: boolean,
+    /** Run-scoped channel context (channel-originated runs only). */
+    channelContext?: Record<string, unknown>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
     // #249 — a bot mid-cascade refuses NEW work before anything is queued or run.
     // `assertBotAcceptingRuns` is the same guard the cascade raises for the whole
@@ -1167,7 +1193,9 @@ export function registerAgentIpc(
       runId?: string
     }> =>
       new Promise((resolve) => {
-        const enqResult = runRegistry.enqueue(sessionId, {
+        const queued: Parameters<typeof runRegistry.enqueue>[1] & {
+          channelContext?: Record<string, unknown>
+        } = {
           goal: goalStr,
           steps: steps as { name: string; args?: unknown }[] | undefined,
           modelOverride,
@@ -1181,12 +1209,14 @@ export function registerAgentIpc(
           botId: runBotId,
           ...(mentions !== undefined ? { mentions } : {}),
           ...(allowSilentReply === true ? { allowSilentReply } : {}),
+          ...(channelContext && typeof channelContext === 'object' ? { channelContext } : {}),
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
             resolve({ ok: false, message: err.message })
           },
-        })
+        }
+        const enqResult = runRegistry.enqueue(sessionId, queued)
         if (!enqResult.ok) {
           // Forward the code, not only the zh message: without this the mirror-queue
           // cap notice (runRegistry E_QUEUE_FULL) reaches the renderer as a bare
@@ -1393,7 +1423,17 @@ export function registerAgentIpc(
         ts: Date.now(),
       })
     } else {
-      const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions, allowSilentReply)
+      let result
+      if (channelContext && typeof channelContext === 'object') {
+        pendingSubmitChannelContexts.set(sessionId, channelContext)
+        try {
+          result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions, allowSilentReply)
+        } finally {
+          pendingSubmitChannelContexts.delete(sessionId)
+        }
+      } else {
+        result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions, allowSilentReply)
+      }
       if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
         deferredPending = enqueueAwait()
       } else {
@@ -1415,7 +1455,7 @@ export function registerAgentIpc(
     return { ok: false, message: 'submit did not produce a result' }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId, allowSilentReply }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId, allowSilentReply, channelContext }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -1435,6 +1475,7 @@ export function registerAgentIpc(
       botId,
       undefined,
       allowSilentReply,
+      channelContext,
     )
   })
 

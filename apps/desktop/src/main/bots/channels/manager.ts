@@ -104,6 +104,8 @@ export interface ChannelHostPorts {
     botId: string
     permissionMode?: { approvals: 'auto' | 'skip' }
     attachments?: Array<{ name: string; relPath: string; size?: number }>
+    /** In-memory channel context for this channel-originated run (never persisted). */
+    channelContext?: Record<string, unknown>
   }) => Promise<{ ok?: boolean; message?: string; value?: unknown }>
   cancelAgent?: (sessionId: string) => Promise<unknown> | unknown
   ensureSession?: (args: {

@@ -222,6 +222,9 @@ function hostPorts(): ChannelHostPorts {
         ...(Array.isArray(args.attachments) && args.attachments.length > 0
           ? { attachments: args.attachments }
           : {}),
+        ...(args.channelContext && typeof args.channelContext === 'object'
+          ? { channelContext: args.channelContext }
+          : {}),
       })
       return result
     },

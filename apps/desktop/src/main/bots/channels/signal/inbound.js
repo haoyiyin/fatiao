@@ -54,6 +54,7 @@ import {
   sendTyping as realSendTyping,
 } from './outbound.js'
 import { truncateReason } from './store.js'
+import { isMainChatId } from '../registry.js'
 
 /** The link target of the account that existed before multi-account (D2). */
 export const BOT_ID = 'default'
@@ -427,6 +428,10 @@ export function createInbound({ deps, store, getRpc, outbound, warn, recordError
       })
 
     if (cmd === '/new' || cmd === '/reset') {
+      if (isMainChatId(sessionIdFor(roomKey))) {
+        await sayLine('当前渠道与桌面端共用主会话，不会新建独立会话。')
+        return true
+      }
       deps.rotateRoom(roomKey, CHANNEL)
       await sayLine('已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。')
       return true

@@ -351,6 +351,17 @@ export function spawnSandboxedWorker(opts: {
     // root (settings.json, credentials, plugin code live there too). Protected
     // host paths are additionally deny-listed by the profile itself.
     const dataRoot = childEnv['FATIAO_DATA_ROOT']
+    // Belt-and-braces for direct callers: the sandboxed worker's memory store
+    // lives under <dataRoot>/agent/plugins/memory/data. Seatbelt permits writes
+    // inside that path but denies creating <dataRoot>/agent/plugins itself, so
+    // the host must materialise the leaf before the sandboxed process boots.
+    if (dataRoot) {
+      try {
+        mkdirSync(join(dataRoot, 'agent', 'plugins', 'memory', 'data'), { recursive: true })
+      } catch {
+        /* best-effort: the worker still fails closed if the path cannot exist */
+      }
+    }
     const writableRoots = [
       cwd,
       privateTmp,

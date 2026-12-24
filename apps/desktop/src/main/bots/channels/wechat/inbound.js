@@ -18,6 +18,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { CDN_BASE_URL, DedupeWindow, ITEM_FILE, ITEM_IMAGE, ITEM_TEXT, ITEM_VIDEO, ITEM_VOICE } from './protocol.js'
 import { downloadAndDecryptMedia } from './ilink.js'
 import { readSession, writeSession } from './sessionmap.js'
+import { isMainChatId } from '../registry.js'
 
 export const DELIVERED_MAX = 500
 
@@ -420,6 +421,31 @@ export function createInboundPipeline(deps) {
     const roomKey = agent ? roomKeyFor(agent.id, channel, botId, peer) : null
 
     // Pack-level slash commands never reach the agent (and never touch media).
+    const cmdText = String(text).trim().toLowerCase().split(/\s+/)[0]
+    if (agent && roomKey && (cmdText === '/new' || cmdText === '/reset')) {
+      const cmdSessionId = sessionIdFor(roomKey, channel)
+      if (isMainChatId(cmdSessionId)) {
+        // Shared with the desktop surface: do not rotate or claim a new session.
+        try {
+          const session = readSession(deps.dataDir, cmdSessionId)
+          if (cfg.enabled && cfg.botToken && typeof sendText === 'function') {
+            await sendText({
+              baseUrl: cfg.baseUrl,
+              token: cfg.botToken,
+              peer,
+              contextToken: String(session?.lastContextToken || '') || undefined,
+              text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+              chunkChars: cfg.chunkChars,
+              chunkDelayMs: cfg.chunkDelayMs,
+              botAgent: cfg.botAgent || undefined,
+            })
+          }
+        } catch (e) {
+          warn(`command reply failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+        return
+      }
+    }
     if (String(text).trim().startsWith('/')) {
       const handled = await handleCommand({ cfg, peer, text, agent, roomKey })
       if (handled) return
@@ -454,29 +480,6 @@ export function createInboundPipeline(deps) {
       download: deps.downloadMedia,
     })
 
-    const now = Date.now()
-    // Written BEFORE the run: the extension reads this record to learn which
-    // peer/context token the session belongs to.
-    const prevRecord = readSession(deps.dataDir, runSessionId)
-    writeSession(deps.dataDir, runSessionId, {
-      sessionId: runSessionId,
-      peerId: peer,
-      accountId: cfg.accountId,
-      chatType: 'direct',
-      lastContextToken: contextTokenOf(msg) || String(prevRecord?.lastContextToken || ''),
-      lastInboundAt: now,
-    })
-    rememberSession({
-      sessionId: runSessionId,
-      roomKey,
-      agentId: agent.id,
-      channel,
-      botId,
-      peerKey: peer,
-      chatId: peer,
-      chatType: 'direct',
-      lastInboundAt: now,
-    })
     noteInbound(peer)
     onInbound({ channel, kind: 'inbound', botId, peerKey: peer, sessionId: runSessionId })
 
@@ -489,8 +492,32 @@ export function createInboundPipeline(deps) {
 
     const stopTyping = startTyping({ cfg, sessionId: runSessionId, peer })
     try {
-      const res = await runSerialized(runSessionId, () =>
-        runAgent({
+      const res = await runSerialized(runSessionId, async () => {
+        // Written inside the serialized section right before the run: peers
+        // sharing the Bot's main session must not clobber each other's reply
+        // metadata / context token mid-run.
+        const now = Date.now()
+        const prevRecord = readSession(deps.dataDir, runSessionId)
+        writeSession(deps.dataDir, runSessionId, {
+          sessionId: runSessionId,
+          peerId: peer,
+          accountId: cfg.accountId,
+          chatType: 'direct',
+          lastContextToken: contextTokenOf(msg) || String(prevRecord?.lastContextToken || ''),
+          lastInboundAt: now,
+        })
+        rememberSession({
+          sessionId: runSessionId,
+          roomKey,
+          agentId: agent.id,
+          channel,
+          botId,
+          peerKey: peer,
+          chatId: peer,
+          chatType: 'direct',
+          lastInboundAt: now,
+        })
+        return runAgent({
           sessionId: runSessionId,
           goal,
           attachments,
@@ -504,8 +531,8 @@ export function createInboundPipeline(deps) {
             chatId: peer,
             chatType: 'direct',
           },
-        }),
-      )
+        })
+      })
       if (res && res.ok === false) {
         // Tell the user instead of failing silently in the fatiao UI only.
         await replyFailure(cfg, peer, new Error(String(res.message || 'agent run failed')))

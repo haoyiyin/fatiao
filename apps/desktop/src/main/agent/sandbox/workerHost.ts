@@ -2006,18 +2006,32 @@ async function spawnFreshWorker(args: {
   mkdirSync(privateTmp, { recursive: true })
   const resolvedBotId = resolveBotId(args.botId, sessionBotId(sessionId), sessionId)
   const customBotMemDir = resolveBotMemorySandboxDir(dr, resolvedBotId)
+  const agentDirPath = join(dr, 'agent')
+  const customSkillsDir = join(agentDirPath, 'skills', 'custom')
+  const agentSessionsDir = join(agentDirPath, 'sessions')
+  const v8CompileCacheDir = join(dr, 'cache', 'v8-compile-cache')
+  // Low-IL write allowance for the pack stores the sandboxed worker writes.
+  // Filesystem-level only: a pack store the worker writes must be listed here.
+  // The whole agent/plugins tree also holds GB-scale pack payloads (knowledge venv,
+  // whisper/OCR models), so label just the data dirs instead of recursing into all.
+  const packDataDirs = [
+    join(agentDirPath, 'plugins', 'memory', 'data'),
+  ]
+  // Pre-create EVERY runtime directory on ALL platforms (darwin/linux/win32)
+  // BEFORE spawning the worker. macOS Seatbelt denies writes to
+  // <dataRoot>/agent/plugins while allowing <dataRoot>/agent/plugins/<slug>/data/**,
+  // so on a fresh data root the sandboxed worker's own mkdirSync(...) would fail
+  // closed with FATAL EPERM and break every model call. The host owns creation.
+  mkdirSync(agentDirPath, { recursive: true })
+  mkdirSync(customSkillsDir, { recursive: true })
+  mkdirSync(agentSessionsDir, { recursive: true })
+  mkdirSync(v8CompileCacheDir, { recursive: true })
+  for (const dir of packDataDirs) mkdirSync(dir, { recursive: true })
+  if (customBotMemDir) mkdirSync(customBotMemDir, { recursive: true })
+  mkdirSync(sessionCwd, { recursive: true })
+  mkdirSync(transcriptDir, { recursive: true })
 
   if (process.platform === 'win32') {
-    const agentDirPath = join(dr, 'agent')
-    const customSkillsDir = join(agentDirPath, 'skills', 'custom')
-    const agentSessionsDir = join(agentDirPath, 'sessions')
-    // Low-IL write allowance for the pack stores the sandboxed worker writes.
-    // Filesystem-level only: a pack store the worker writes must be listed here.
-    // The whole agent/plugins tree also holds GB-scale pack payloads (knowledge venv,
-    // whisper/OCR models), so label just the data dirs instead of recursing into all.
-    const packDataDirs = [
-      join(agentDirPath, 'plugins', 'memory', 'data'),
-    ]
     const globalStampDirs = [
       agentDirPath,
       customSkillsDir,
@@ -2026,7 +2040,7 @@ async function spawnFreshWorker(args: {
       // cannot create/write it if only the host ever labeled it — a cold worker
       // then silently falls back to compiling on every boot. Labeling the dir
       // here is what makes the cache actually persist for the sandboxed seat.
-      join(dr, 'cache', 'v8-compile-cache'),
+      v8CompileCacheDir,
       ...packDataDirs,
     ]
     for (const dir of [...globalStampDirs, sessionCwd, transcriptDir]) mkdirSync(dir, { recursive: true })

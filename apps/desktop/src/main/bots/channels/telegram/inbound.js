@@ -27,6 +27,7 @@ import {
   textOf,
 } from './protocol.js'
 import { downloadFile as defaultDownloadFile, getFile as defaultGetFile } from './outbound.js'
+import { isMainChatId } from '../registry.js'
 
 export const DELIVERED_MAX = 500
 
@@ -342,6 +343,30 @@ export function createInboundPipeline(deps) {
     // Pack-level slash commands never reach the agent (and never touch media).
     const parsed = parseCommand(clean)
     if (parsed) {
+      if (parsed.command === '/new' || parsed.command === '/reset') {
+        const cmdSessionId = sessionIdFor(roomKey, channel)
+        if (isMainChatId(cmdSessionId)) {
+          // Shared with the desktop surface: do not rotate or claim a new session.
+          const cfg = readConfig()
+          if (cfg.enabled && bot.secret?.token && typeof sendText === 'function') {
+            try {
+              await sendText({
+                baseUrl: cfg.baseUrl,
+                token: bot.secret.token,
+                chatId: room.chatId,
+                messageThreadId: room.messageThreadId,
+                text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+                replyToMessageId: Number(msg?.message_id) || 0,
+                chunkChars: bot.chunkChars,
+                chunkDelayMs: bot.chunkDelayMs,
+              })
+            } catch (e) {
+              warn(`command reply failed: ${e instanceof Error ? e.message : String(e)}`)
+            }
+          }
+          return
+        }
+      }
       await deps.handleCommand(bot, room, parsed, msg, agent, roomKey)
       return
     }
@@ -374,20 +399,6 @@ export function createInboundPipeline(deps) {
     })
 
     const now = Date.now()
-    // Written BEFORE the run: the extension reads this record to learn which
-    // agent + bot own the session.
-    rememberSession({
-      sessionId: runSessionId,
-      roomKey,
-      agentId: agent.id,
-      channel,
-      botId: bot.id,
-      peerKey: room.peerKey,
-      chatId: room.chatId,
-      messageThreadId: room.messageThreadId,
-      chatType: room.chatType,
-      lastInboundAt: now,
-    })
     if (runner) runner.lastInboundAt = now
     patchBotRuntime(bot.id, { lastInboundAt: now })
     onInbound({ channel, kind: 'inbound', botId: bot.id, peerKey: room.peerKey, sessionId: runSessionId })
@@ -395,8 +406,23 @@ export function createInboundPipeline(deps) {
     const stopTyping = startTyping(bot, room)
     try {
       const goal = buildGoal({ text: clean, media, attachments, failed, mediaLabel: mediaGoalLabel(media) })
-      const res = await runSerialized(runSessionId, () =>
-        runAgent({
+      const res = await runSerialized(runSessionId, async () => {
+        // Written inside the serialized section right before the run: peers
+        // sharing the Bot's main session must not clobber each other's reply
+        // metadata mid-run.
+        rememberSession({
+          sessionId: runSessionId,
+          roomKey,
+          agentId: agent.id,
+          channel,
+          botId: bot.id,
+          peerKey: room.peerKey,
+          chatId: room.chatId,
+          messageThreadId: room.messageThreadId,
+          chatType: room.chatType,
+          lastInboundAt: now,
+        })
+        return runAgent({
           sessionId: runSessionId,
           goal,
           attachments,
@@ -411,8 +437,8 @@ export function createInboundPipeline(deps) {
             messageThreadId: room.messageThreadId,
             chatType: room.chatType,
           },
-        }),
-      )
+        })
+      })
       if (res && res.ok === false) {
         // Tell the user instead of failing silently in the fatiao UI only.
         await replyFailure(bot, room, new Error(String(res.message || 'agent run failed')))

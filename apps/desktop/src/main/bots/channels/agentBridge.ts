@@ -20,6 +20,7 @@ import { z } from 'zod'
 import type { AgentEvent } from '../../agent/types'
 import { getCurrentAgentSessionId } from '../../agent/runContext'
 import { getTool, register } from '../../tools/registry'
+import { isMainChatId } from '../../session/paths'
 import {
   channelOnboardingState,
   currentManager,
@@ -77,18 +78,68 @@ function onboardingGuidance(view: OnboardingGuidanceView): string {
   return lines.join('\n')
 }
 
+// ── Run-scoped active channel context ───────────────────────────────────────
+//
+// Channel conversations now share the Bot's main chat (`main` / `main_<botId>`)
+// with the desktop UI. A persisted channel record in `sessions.json` for that
+// id must NEVER activate channel hooks / prompt appendix / send_file for a
+// desktop run. The context is therefore scoped to the live channel run through
+// this in-memory map, while legacy non-main sessions keep their persisted
+// fallback.
+const activeChannelContexts = new Map<
+  string,
+  { token: symbol; ctx: Record<string, unknown> }
+>()
+
+export function beginActiveChannelContext(
+  sessionId: string,
+  ctx: Record<string, unknown>,
+): symbol {
+  const token = Symbol('activeChannelContext')
+  activeChannelContexts.set(sessionId, { token, ctx })
+  return token
+}
+
+export function endActiveChannelContext(sessionId: string, token: symbol): void {
+  const active = activeChannelContexts.get(sessionId)
+  if (active && active.token === token) activeChannelContexts.delete(sessionId)
+}
+
+function resolveSessionContext(
+  sessionId: string,
+  explicitContext?: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (explicitContext && typeof explicitContext === 'object') return explicitContext
+  const active = activeChannelContexts.get(sessionId)
+  if (active) return active.ctx
+  // Shared Bot main chat: desktop runs must never inherit a persisted channel
+  // record left behind by an earlier channel conversation.
+  if (isMainChatId(sessionId)) return null
+  try {
+    const mgr = currentManager()
+    const ctx = mgr?.deps?.sessionContext?.(sessionId)
+    return ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * The channel system-prompt appendix for one session, or '' for a non-channel
  * session / an uninitialised manager. Pending onboarding guidance is appended
  * while the bot is mid-onboarding. Fail-soft: never throws.
  */
-export function channelPromptAppendixForSession(sessionId: string, botId?: string): string {
+export function channelPromptAppendixForSession(
+  sessionId: string,
+  botId?: string,
+  explicitContext?: Record<string, unknown>,
+): string {
   try {
     const mgr = currentManager()
     if (!mgr) return ''
-    const sessionCtx = mgr.deps?.sessionContext?.(sessionId)
-    if (!sessionCtx || typeof sessionCtx !== 'object') return ''
-    const ctx = sessionCtx as Record<string, unknown>
+    const sessionCtx = resolveSessionContext(sessionId, explicitContext)
+    if (!sessionCtx) return ''
+    const ctx = sessionCtx
     const channel = typeof ctx.channel === 'string' ? ctx.channel : ''
     const mod = channel ? mgr.modules?.get(channel) : undefined
     const parts: string[] = []
@@ -132,11 +183,12 @@ export function createChannelRunObserver(opts: {
   sessionId: string
   botId?: string
   cwd?: string
+  channelContext?: Record<string, unknown>
 }): ChannelRunObserver {
   try {
     const mgr = currentManager()
     if (!mgr) return noOpObserver()
-    const sessionCtxRaw = mgr.deps?.sessionContext?.(opts.sessionId)
+    const sessionCtxRaw = resolveSessionContext(opts.sessionId, opts.channelContext)
     if (!sessionCtxRaw || typeof sessionCtxRaw !== 'object') return noOpObserver()
     const sessionCtx = sessionCtxRaw as Record<string, unknown>
     const channel = typeof sessionCtx.channel === 'string' ? sessionCtx.channel : ''
@@ -193,7 +245,11 @@ export function createChannelRunObserver(opts: {
       return next
     }
 
-    const channelAppendix = channelPromptAppendixForSession(opts.sessionId, opts.botId)
+    const channelAppendix = channelPromptAppendixForSession(
+      opts.sessionId,
+      opts.botId,
+      opts.channelContext,
+    )
     let turnText = ''
     let settled: Promise<void> | null = null
     // Original tool args keyed by toolCallId. `tool_end` may omit `call.args`,
@@ -331,13 +387,7 @@ export function registerChannelTools(): void {
       if (!sessionId) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
       const mgr = currentManager()
       if (!mgr) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
-      let sessionCtx: Record<string, unknown> | null = null
-      try {
-        const ctx = mgr.deps?.sessionContext?.(sessionId)
-        sessionCtx = ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>) : null
-      } catch {
-        sessionCtx = null
-      }
+      const sessionCtx = resolveSessionContext(sessionId)
       const channel = typeof sessionCtx?.channel === 'string' ? sessionCtx.channel : ''
       if (!sessionCtx || !channel) return { ok: false as const, message: NOT_CHANNEL_MESSAGE }
       const runtime = mgr.runtimes?.get(channel) as ChannelRuntimeWithHooks | undefined

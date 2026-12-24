@@ -412,6 +412,104 @@ const ports = {
       assert.equal(refused.message, '当前会话不是外部渠道会话，无法通过渠道发送文件')
       assert.deepEqual(order, ['send-file'])
     })
+
+    await check('A8 desktop run on main never inherits a persisted channel context', async () => {
+      // Simulate an earlier channel conversation persisting a `main` record in
+      // sessions.json. The desktop run on that same main session must stay inert.
+      deps.rememberSession({
+        sessionId: 'main',
+        roomKey: `${BOT_ID}|fakechan|acc1|peer-main`,
+        agentId: BOT_ID,
+        channel: 'fakechan',
+        botId: 'acc1',
+        peerKey: 'peer-main',
+        chatId: 'chat-main',
+        messageThreadId: 0,
+        chatType: 'c2c',
+        lastInboundAt: Date.now(),
+      })
+      assert.equal(
+        bridge.channelPromptAppendixForSession('main', BOT_ID),
+        '',
+        'desktop main session must not get a channel prompt appendix',
+      )
+      const desktopObs = bridge.createChannelRunObserver({ sessionId: 'main', botId: BOT_ID })
+      assert.equal(desktopObs.active, false, 'desktop main observer must be inert')
+      const def = getTool('channel.send_file')
+      assert.ok(def, 'channel.send_file not registered')
+      const refused = await withAgentSessionId('main', () => def.fn({ path: '/tmp/desktop.txt' }))
+      assert.equal(refused.ok, false, 'desktop main run must not send via channel.send_file')
+      assert.equal(refused.message, '当前会话不是外部渠道会话，无法通过渠道发送文件')
+    })
+
+    await check('A9 channel run on main is active only while its context token lives', async () => {
+      const channelCtx = {
+        roomKey: `${BOT_ID}|fakechan|acc1|peer-main`,
+        agentId: BOT_ID,
+        channel: 'fakechan',
+        botId: 'acc1',
+        peerKey: 'peer-main',
+        chatId: 'chat-main',
+        messageThreadId: 0,
+        chatType: 'c2c',
+        sessionId: 'main',
+        lastInboundAt: Date.now(),
+      }
+      const token = bridge.beginActiveChannelContext('main', channelCtx)
+      let mainObserver
+      try {
+        assert.ok(
+          bridge
+            .channelPromptAppendixForSession('main', BOT_ID)
+            .startsWith('FAKE_CHANNEL_APPENDIX'),
+          'active channel context must activate the prompt appendix on main',
+        )
+        order.length = 0
+        calls.length = 0
+        const obs = bridge.createChannelRunObserver({
+          sessionId: 'main',
+          botId: BOT_ID,
+          cwd: root,
+          channelContext: channelCtx,
+        })
+        mainObserver = obs
+        assert.equal(obs.active, true)
+        assert.equal(obs.channel, 'fakechan')
+        assert.ok(obs.promptAppendix.startsWith('FAKE_CHANNEL_APPENDIX'))
+        await obs.onBeforeStart()
+        obs.onEvent({
+          sessionId: 'main',
+          runId: 'r-main',
+          kind: 'assistant_text',
+          text: 'MAIN_CHANNEL_REPLY',
+          ts: 1,
+        })
+        await obs.onSettled()
+        assert.ok(
+          calls.some(
+            (c) =>
+              c.hook === 'messageEnd' &&
+              JSON.stringify(c.ctx.event.message.content).includes('MAIN_CHANNEL_REPLY'),
+          ),
+          'channel run on main must deliver its reply to the hooks',
+        )
+        const def = getTool('channel.send_file')
+        assert.ok(def, 'channel.send_file not registered')
+        const routed = await withAgentSessionId('main', () => def.fn({ path: '/tmp/main.txt' }))
+        assert.equal(routed.ok, true, 'channel run on main must allow channel.send_file')
+        assert.deepEqual(routed.value.ctx, { sessionId: 'main' })
+      } finally {
+        bridge.endActiveChannelContext('main', token)
+      }
+      // After the token ends the shared main session is a desktop session again.
+      assert.equal(bridge.channelPromptAppendixForSession('main', BOT_ID), '')
+      const after = bridge.createChannelRunObserver({ sessionId: 'main', botId: BOT_ID })
+      assert.equal(after.active, false)
+      const def = getTool('channel.send_file')
+      const refusedAfter = await withAgentSessionId('main', () => def.fn({ path: '/tmp/main-after.txt' }))
+      assert.equal(refusedAfter.ok, false, 'channel.send_file must be refused after context cleanup')
+      assert.ok(mainObserver, 'channel observer should have run')
+    })
   } finally {
     unregister('channel.send_file')
     await manager.shutdownChannelManager()

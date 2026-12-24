@@ -44,6 +44,7 @@ import {
   sanitizeFileName,
 } from './protocol.js'
 import { brandHosts } from './brands.js'
+import { isMainChatId } from '../registry.js'
 import { readOutbox, writeOutbox } from './outbox.js'
 import { readSession, writeSession, clearSessionsForBot } from './sessionmap.js'
 import * as defaultOutbound from './outbound.js'
@@ -257,8 +258,13 @@ export function createInbound(spec) {
     const at = msg.chatType === CHAT_TYPE_GROUP ? msg.sender.openId : ''
     let reply = ''
     if (cmd === '/new' || cmd === '/reset') {
-      core.rotateRoom(roomKey, channel)
-      reply = '已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。'
+      const cmdSessionId = core.sessionIdFor(roomKey, channel)
+      if (isMainChatId(cmdSessionId)) {
+        reply = '当前渠道与桌面端共用主会话，不会新建独立会话。'
+      } else {
+        core.rotateRoom(roomKey, channel)
+        reply = '已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。'
+      }
     } else if (cmd === '/status') {
       const live = readSession(dir(), core.sessionIdFor(roomKey, channel))
       reply = [
@@ -495,30 +501,32 @@ export function createInbound(spec) {
       }
     }
 
-    const prev = readSession(dir(), runSessionId)
-    const at = now()
-    // The channel's own record: which chat/thread this session is and who asked
-    // last (group replies @ them). Not routing: the pack core owns that.
-    writeSession(dir(), runSessionId, {
-      sessionId: runSessionId,
-      roomKey,
-      botId: bot.id,
-      peerId: peerKey,
-      chatId: msg.chatId,
-      chatType: msg.chatType,
-      lastSenderOpenId: msg.sender.openId,
-      lastInboundAt: at,
-      firstInboundAt: Number(prev?.firstInboundAt) || at,
-    })
-
     const failed = media.filter((m) => m.failed)
     let goal = str(msg.text)
     if (!goal && media.length > 0 && attachments.length === 0) goal = mediaGoal(media)
     if (failed.length > 0) goal += `\n（附件下载失败：${failed.map((m) => m.name).join('、')}）`
 
     onInbound({ channel, kind: 'inbound', botId: bot.id, peerKey, sessionId: runSessionId, at: now() })
-    const res = await runSerialized(runSessionId, () =>
-      core.runAgent({
+    const res = await runSerialized(runSessionId, async () => {
+      // Written inside the per-session serialized section, right before the
+      // run: peers sharing the Bot's main session must not overwrite each
+      // other's reply metadata mid-run.
+      const prev = readSession(dir(), runSessionId)
+      const at = now()
+      // The channel's own record: which chat/thread this session is and who
+      // asked last (group replies @ them). Not routing: the pack core owns that.
+      writeSession(dir(), runSessionId, {
+        sessionId: runSessionId,
+        roomKey,
+        botId: bot.id,
+        peerId: peerKey,
+        chatId: msg.chatId,
+        chatType: msg.chatType,
+        lastSenderOpenId: msg.sender.openId,
+        lastInboundAt: at,
+        firstInboundAt: Number(prev?.firstInboundAt) || at,
+      })
+      return core.runAgent({
         sessionId: runSessionId,
         goal,
         attachments,
@@ -532,8 +540,8 @@ export function createInbound(spec) {
           chatId: msg.chatId,
           chatType: msg.chatType,
         },
-      }),
-    )
+      })
+    })
     if (res && res.ok === false) {
       const err = new Error(str(res.message) || 'agent run failed')
       onInbound({ channel, kind: 'run-failed', reason: 'run-failed', botId: bot.id, peerKey, sessionId: runSessionId, detail: errText(err), at: now() })

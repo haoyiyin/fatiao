@@ -532,6 +532,10 @@ await check('C1 an inbound channel message runs the host bot with `botId` (not t
   // Per-bot skill resolution is the host's job now (`reuseFatiaoSkills` is gone):
   // forwarding a skillPaths override would silently defeat it.
   assert.equal('skillPaths' in args, false, 'the channel run must not override the skill set')
+  assert.ok(args.channelContext && typeof args.channelContext === 'object', 'channelContext must be forwarded')
+  assert.equal(args.channelContext.channel, 'telegram')
+  assert.equal(args.channelContext.sessionId, 'main_' + bot.id)
+  assert.equal(args.channelContext.agentId, bot.id)
   await manager.shutdownChannelManager()
 })
 
@@ -562,15 +566,33 @@ await check('C3 the session the channel creates belongs to the bot', async () =>
   const agent = deps.resolveAgentForBot('telegram', 'acc1')
   const roomKey = deps.roomKeyFor(bot.id, 'telegram', 'acc1', 'peer-1')
   const sessionId = deps.sessionIdFor(roomKey, 'telegram')
-  assert.match(sessionId, /^plugin_sess_bot_[0-9a-f]{16}$/, `unexpected session id: ${sessionId}`)
+  assert.equal(sessionId, 'main_' + bot.id, `channel room must route to Bot main chat (got ${sessionId})`)
   // Byte-compatible with the pack era (agentId|channel|botId|peerKey there,
   // botId|channel|accountId|peerKey here): a migrated agent keeps its rooms.
   assert.equal(roomKey, `${bot.id}|telegram|acc1|peer-1`)
+  // All five adapters build `<botId>|...`; parse the leading bug id into main.
+  assert.equal(deps.sessionIdFor('default|qq|acc1|u:1', 'qq'), 'main')
+  assert.equal(deps.sessionIdFor('bot-1|wechat|w1|u:2', 'wechat'), 'main_bot-1')
+  assert.equal(registry.mainChatIdForBot('default'), 'main')
+  assert.equal(registry.mainChatIdForBot(''), 'main')
+  assert.equal(registry.mainChatIdForBot('bot-1'), 'main_bot-1')
+  assert.equal(registry.isMainChatId('main'), true)
+  assert.equal(registry.isMainChatId('main_bot-1'), true)
+  assert.equal(registry.isMainChatId('plugin_sess_bot_abc'), false)
+  // Opaque test roomKey without a bot prefix keeps the legacy sticky fallback.
+  assert.match(deps.sessionIdFor('opaque-room', 'telegram'), /^plugin_sess_bot_[0-9a-f]{16}$/)
   await deps.ensureSession(sessionId, 'first message', { agent, channel: 'telegram', botId: 'acc1' })
   assert.equal(calls.ensureSession.length, 1, 'ensureSession must be called')
   assert.equal(calls.ensureSession[0].sessionId, sessionId)
-  assert.equal(calls.ensureSession[0].firstMessage, 'first message')
+  assert.equal(calls.ensureSession[0].firstMessage, undefined, 'main chat must not be titled from inbound text')
   assert.equal(calls.ensureSession[0].botId, bot.id, 'the session must be created for the HOST bot')
+  // Same rule for the default bot's `main` chat.
+  await deps.ensureSession('main', 'also-not-a-title', { agent, channel: 'telegram', botId: 'acc1' })
+  assert.equal(calls.ensureSession.length, 2)
+  assert.equal(calls.ensureSession[1].sessionId, 'main')
+  assert.equal(calls.ensureSession[1].firstMessage, undefined)
+  await new Promise((r) => setTimeout(r, 100))
+  assert.equal(calls.titles.length, 0, 'ensureSession on main/main_<bot> must never call setSessionTitle')
   await manager.shutdownChannelManager()
 })
 

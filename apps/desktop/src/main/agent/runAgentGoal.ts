@@ -52,6 +52,11 @@ export type RunAgentGoalOpts = {
    * work for another bot passes it explicitly; nothing else has to.
    */
   botId?: string
+  /**
+   * External IM channel context scoped to THIS run only (never persisted as a
+   * desktop-chat routing hint). Main chat desktop runs never carry it.
+   */
+  channelContext?: Record<string, unknown>
 }
 
 export type RunAgentGoalResult = {
