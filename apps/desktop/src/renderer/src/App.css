@@ -7158,6 +7158,29 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-color: var(--ft-focus);
   outline: none;
 }
+.ft-oauth-fatiao-code-field {
+  grid-column: 1 / -1;
+}
+.ft-oauth-fatiao-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ft-oauth-fatiao-code-row .ft-oauth-fatiao-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ft-oauth-fatiao-code-row .ft-oauth-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.ft-oauth-fatiao-code-notice {
+  padding: 6px 10px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-ok-bg);
+  color: var(--ft-ok);
+  font-size: 11px;
+}
 .ft-oauth-fatiao-hint {
   font-size: 11px;
   color: var(--ft-text-secondary);

@@ -474,6 +474,7 @@ export function formatUsdAmount(value: number | string | null | undefined): stri
 export type FatiaoCredValidationError =
   | 'emailInvalid'
   | 'emailMismatch'
+  | 'codeRequired'
   | 'passwordTooShort'
   | 'passwordMismatch'
   | 'passwordRequired'
@@ -486,11 +487,13 @@ export function validateFatiaoCredentialForm(input: {
   confirmEmail?: string
   password: string
   confirmPassword?: string
+  code?: string
 }): FatiaoCredValidationError | null {
   const email = String(input.email ?? '').trim()
   if (!EMAIL_PATTERN.test(email)) return 'emailInvalid'
   if (input.mode === 'steam_bind') {
     if (email.toLowerCase() !== String(input.confirmEmail ?? '').trim().toLowerCase()) return 'emailMismatch'
+    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
     if (String(input.password ?? '').length < 8) return 'passwordTooShort'
     if (input.password !== input.confirmPassword) return 'passwordMismatch'
     return null
@@ -508,6 +511,10 @@ export const FATIAO_AUTH_ERROR_CODES = [
   'E_INVALID_CREDENTIALS',
   'E_REGISTRATION_CLOSED',
   'E_TOO_MANY_ATTEMPTS',
+  'E_INVALID_CODE',
+  'E_CODE_EXPIRED',
+  'E_MAIL_DELIVERY_FAILED',
+  'E_MAIL_NOT_CONFIGURED',
 ] as const
 
 export function parseFatiaoAuthErrorCode(raw: string): string | null {
