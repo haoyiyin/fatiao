@@ -34,21 +34,9 @@ const localesPath = join(
 
 const client = readFileSync(clientPath, 'utf8')
 const locales = JSON.parse(readFileSync(localesPath, 'utf8'))
-// R4: both packs that pin a sidebar entry render it through
-// t('plugin.<slug>.nav.label') (knowledge/ui/client.js, automation/ui/client.js),
-// so both need the same 7-locale coverage.
-const automationLocalesPath = join(
-  here,
-  '..',
-  '..',
-  '..',
-  '..',
-  'resources',
-  'plugins',
-  'automation',
-  'locales.json',
-)
-const automationLocales = JSON.parse(readFileSync(automationLocalesPath, 'utf8'))
+// R4: the shipped pack that pins a sidebar entry renders it through
+// t('plugin.<slug>.nav.label') (knowledge/ui/client.js), so it needs the same
+// 7-locale coverage.
 
 // The non-zh/en locales the host ships a locale pack for. t() (src/renderer/src/
 // i18n/i18n.ts) asks overlay(locale) BEFORE the en base dict, so a pack that
@@ -91,13 +79,10 @@ check(
   typeof locales?.en?.['nav.label'] === 'string' && locales.en['nav.label'].length > 0,
 )
 
-// 4) R4 : nav.label covered for all 7 non-zh/en locales, in both packs.
+// 4) R4 : nav.label covered for all 7 non-zh/en locales in the shipped pack.
 //    A missing/blank value, or one copied verbatim from en (fake translation),
 //    fails and names the offending pack + locale.
-for (const [packName, packLocales] of [
-  ['knowledge', locales],
-  ['automation', automationLocales],
-]) {
+for (const [packName, packLocales] of [['knowledge', locales]]) {
   const enLabel = packLocales?.en?.['nav.label']
   const offences = R4_LOCALES.filter((loc) => {
     const label = packLocales?.[loc]?.['nav.label']

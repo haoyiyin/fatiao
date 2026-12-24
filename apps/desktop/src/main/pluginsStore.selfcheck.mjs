@@ -1701,8 +1701,8 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'automation', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned automation',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'evolution', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned evolution',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })
@@ -1728,8 +1728,12 @@ rmSync(importRoot, { recursive: true, force: true })
       }),
       'utf-8',
     )
-    // Use the real seed client.js (anchor — validator requires ≥1 register).
-    const seedClient = fs.readFileSync(joinPath(seedRoot, slug, 'ui', 'client.js'), 'utf-8')
+    // Use the real seed client.js when the pack still ships (anchor — validator
+    // requires ≥1 register); retired memory/automation have no resource dir now.
+    const seedClientPath = joinPath(seedRoot, slug, 'ui', 'client.js')
+    const seedClient = fs.existsSync(seedClientPath)
+      ? fs.readFileSync(seedClientPath, 'utf-8')
+      : "return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'stub' }, () => null); return () => {} }"
     fs.writeFileSync(join(dir, 'ui', 'client.js'), seedClient, 'utf-8')
     return dir
   }
@@ -1935,8 +1939,12 @@ rmSync(importRoot, { recursive: true, force: true })
   const { seedBundledPlugins } = await import('./seedPlugins.ts')
   seedBundledPlugins(seedData)
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'memory', 'plugin.json')),
-    'P1b-3 seed enum includes memory',
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'memory', 'plugin.json')),
+    'P1b-3 seed enum excludes retired memory',
+  )
+  check(
+    !fs.existsSync(join(seedData, 'agent', 'plugins', 'automation', 'plugin.json')),
+    'P1b-3 seed enum excludes retired automation',
   )
   check(
     fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),

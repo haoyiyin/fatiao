@@ -21,7 +21,6 @@ export type MainView =
   | 'activity'
   | 'marketplace'
   | 'market'
-  | 'automation'
   | 'settings'
   | 'knowledge'
   | 'plugin'
@@ -34,7 +33,6 @@ export const MAIN_VIEWS: readonly MainView[] = [
   'activity',
   'marketplace',
   'market',
-  'automation',
   'settings',
   'knowledge',
   'plugin',

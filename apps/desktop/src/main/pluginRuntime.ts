@@ -1005,11 +1005,11 @@ export async function provideHostServices(): Promise<void> {
     return readPluginConfig(join(pluginsRoot(dataRoot), callerSlug))
   })
   // Cross-pack store seam: the evolution pack applies memory-kind refinements
-  // through this name, and whichever pack owns the memory store answers it. The
-  // host only routes by service name — it never touches the pack's files.
+  // through this name; the host owns the memory store now (the pack is retired),
+  // so this calls the host executor directly instead of routing to a pack.
   provideHostService('memoryOps', async (args) => {
-    const { invokeServiceByName } = await import('./plugins/hostBridge')
-    return invokeServiceByName('memoryOps', args)
+    const { executeHostMemoryOps } = await import('./memory/index')
+    return executeHostMemoryOps(getAutomationsDataRoot(), args)
   })
   // Cross-pack auto-refine seam: the memory pack fires this at its N-turn review;
   // the evolution pack owns the reviewAutoRefine gate + one refineHarnessOnce

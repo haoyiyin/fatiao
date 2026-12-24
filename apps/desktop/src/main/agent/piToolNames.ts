@@ -16,12 +16,12 @@ import { MCP_TOOL_NAME_PREFIX } from './toolApproval'
  * NOT add name constants for them here.
  *
  * Implementation lives in:
- *   memory / memory_search / session_search → resources/plugins/memory/extension.js
+ *   memory / memory_search / session_search → src/main/memory/extension.ts
  *   harness_list / harness_get / harness_upsert / harness_remove / harness_refine /
  *   harness_rollback / skill_author → resources/plugins/evolution/extension.js
  */
 
-/** Parent-only memory surface (the pack owns the store and the learn hooks). */
+/** Parent-only memory surface (host-owned store and learn hooks). */
 export const MEMORY_TOOL_NAMES = ['memory', 'memory_search', 'session_search'] as const
 
 /** Self-improvement surface (parent-only). */

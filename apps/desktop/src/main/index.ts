@@ -20,7 +20,13 @@ import {
 import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
-import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
+import {
+  configureHostAutomation,
+  startHostAutomation,
+  stopHostAutomation,
+  registerAutomationTools,
+} from './automation/index'
+import { invokePluginService, callHostService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools, registerBrowserTools, registerFileSearchTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { registerCustomModelTools } from './agent/customModels/tools'
@@ -978,6 +984,7 @@ function bootstrap(): void {
     registerPluginTools()
     registerBrowserTools()
     registerFileSearchTools()
+    registerAutomationTools()
     registerArtifactImportTools()
     // models-* agent tools (custom model CRUD): host-owned since the `models`
     // pack was removed (2026-10-27) — same boot slot the other static host
@@ -1038,9 +1045,11 @@ function bootstrap(): void {
         await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
         try {
           await loadEnabledPackBackends(dataRoot)
-          await invokePluginService('automation', 'setDataRoot', { root: dataRoot }).catch(
-            (err) => console.error('[boot] automation setDataRoot failed:', err),
-          )
+          configureHostAutomation({
+            dataRoot,
+            hostCall: (name, args) => callHostService(name, args, 'automation'),
+          })
+          startHostAutomation()
           if (knowledgeWanted(dataRoot)) {
             await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
               (err) => console.error('[boot] knowledge setDataRoot failed:', err),
@@ -1293,6 +1302,7 @@ app.on('before-quit', (e) => {
       // listener that races the final re-quit.
       setRunActivityObserver(null)
       releasePowerBlocker()
+      stopHostAutomation()
       const disposeOAuthBounded = (): Promise<void> => {
         try {
           // Sibling lanes made disposeOAuthHost async; Promise.resolve keeps

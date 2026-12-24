@@ -1,5 +1,5 @@
 /**
- * SlotMap — 23 open seats. No 50+ pre-declared holes.
+ * SlotMap — 22 open seats. No 50+ pre-declared holes.
  * Registering an undeclared name still throws (fail-closed).
  */
 import type { ReactNode } from 'react'
@@ -40,7 +40,6 @@ declare module './vendor/index.ts' {
 
     'shell.nav.item': { kind: 'list'; scope: 'root' }
     'shell.main.knowledge': { kind: 'single'; scope: 'root' }
-    'shell.main.automation': { kind: 'single'; scope: 'root' }
     'shell.main.evolution': { kind: 'single'; scope: 'root' }
     /** Generic plugin page: ONE FULL PAGE PER PLUGIN. `list` (not `single`) because
      *  several packs ship their own page (channel packs, tavern) and a single seat

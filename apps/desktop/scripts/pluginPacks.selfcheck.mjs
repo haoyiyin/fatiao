@@ -377,10 +377,6 @@ check('voice-input vendors a pinned offline transformers runtime', () => {
   assert(/wasmPaths\s*=/.test(client), 'client.js must point onnxruntime-web at the bundled wasm pair')
 })
 
-// automation: the create/edit config is an inline PAGE in the automation main
-// area, never a dialog. The modal it replaced made the whole app window flash
-// on Windows when it opened (user report, x64 fresh machine); this locks the
-// page shape so it cannot silently come back.
 check('knowledge embedConcurrency config reaches sidecar', () => {
   const dir = join(PACKS_DIR, 'knowledge')
   const options = readJson(join(dir, 'options.json')).options
@@ -423,14 +419,6 @@ check('knowledge embedConcurrency config reaches sidecar', () => {
   }
 })
 
-check('automation config is an inline page (no Modal)', () => {
-  const client = readFileSync(join(PACKS_DIR, 'automation', 'ui', 'client.js'), 'utf-8')
-  assert(!/antd\.Modal\b/.test(client), 'automation ui/client.js must not open a Modal')
-  assert(/antd\.Form\.useForm/.test(client), 'automation must still render the job form')
-  assert(/setFormOpen\(true\)/.test(client), 'New task must swap to the inline form view')
-  assert(/onSaved[\s\S]{0,120}closeForm\(\)|const onSaved = \(\) => \{ closeForm\(\)/.test(client), 'a saved job must return to the list')
-})
-
 // no-popup-ux: destructive pack actions use Popconfirm light bubbles, never a
 // blocking modal.confirm dialog.
 check('knowledge ui uses Popconfirm (no modal.confirm)', () => {
@@ -440,14 +428,6 @@ check('knowledge ui uses Popconfirm (no modal.confirm)', () => {
   assert(!/Modal\.confirm\(/.test(client), 'knowledge ui/client.js must not call Modal.confirm')
   const n = (client.match(/Popconfirm/g) || []).length
   assert(n >= 3, `knowledge ui/client.js must wrap 3 destructive actions in Popconfirm (found ${n})`)
-})
-
-check('memory ui uses Popconfirm (no Modal.confirm)', () => {
-  const client = readFileSync(join(PACKS_DIR, 'memory', 'ui', 'client.js'), 'utf-8')
-  assert(!/Modal\.confirm\(/.test(client), 'memory ui/client.js must not call Modal.confirm')
-  assert(!/modal\.confirm\(/.test(client), 'memory ui/client.js must not call modal.confirm')
-  assert(/Popconfirm/.test(client), 'memory ui/client.js must wrap delete in Popconfirm')
-  assert(/antd\.Modal,\s*\{/.test(client) || /React\.createElement\(antd\.Modal,/.test(client), 'memory must keep the edit Modal')
 })
 
 check('worker.py syntax (best effort)', () => {

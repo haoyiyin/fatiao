@@ -636,7 +636,19 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'todo',
   'browser',
   'file',
+  // #118: memory / automation moved into the host (memory keeps data/ in place).
+  'memory',
+  'automation',
 ])
+
+/**
+ * Retired packs whose `data/` directory is the LIVE store of a host capability.
+ * Memory keeps the default bot's memories at `<dataRoot>/agent/plugins/memory/data`
+ * (see `src/main/memory`); parking the whole directory would hide them. Retiring
+ * these moves every entry except `data/` into the `.retired` aside, leaving
+ * `data/` untouched in place.
+ */
+const RETIRED_PRESERVES_DATA_DIR: ReadonlySet<string> = new Set(['memory'])
 
 /**
  * Renames whose legacy dir keeps live user data INSIDE the pack dir: the
@@ -856,8 +868,26 @@ export function retireBundledSlugs(dataRoot: string): number {
     const dir = join(root, slug)
     if (!existsSync(dir) || !existsSync(join(dir, 'plugin.json'))) continue
     try {
-      renameSync(dir, uniqueAsidePathWithSuffix(dir, '.retired'))
-      parked++
+      if (RETIRED_PRESERVES_DATA_DIR.has(slug)) {
+        // Data-preservation: leave `<slug>/data/` in place (default-bot memory)
+        // and move only the legacy pack files into the retired aside.
+        const aside = uniqueAsidePathWithSuffix(dir, '.retired')
+        let moved = false
+        for (const ent of readdirSync(dir)) {
+          if (ent === 'data') continue
+          try {
+            mkdirSync(aside, { recursive: true })
+            renameSync(join(dir, ent), join(aside, ent))
+            moved = true
+          } catch (err) {
+            console.warn(`[seedPlugins] could not park ${slug}/${ent} (will retry next boot):`, err)
+          }
+        }
+        if (moved) parked++
+      } else {
+        renameSync(dir, uniqueAsidePathWithSuffix(dir, '.retired'))
+        parked++
+      }
     } catch {
       /* Locked (Windows EBUSY): the tombstone already gates re-seed; retry next boot. */
     }

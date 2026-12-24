@@ -100,12 +100,6 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     aliases: ['知识库页', '知识库面板'],
   },
   {
-    name: 'shell.main.automation',
-    kind: 'single',
-    where: '自动化整页',
-    aliases: ['自动化页', '定时任务页'],
-  },
-  {
     name: 'shell.main.evolution',
     kind: 'single',
     where: '设置里进化页',
@@ -139,7 +133,7 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     name: 'settings.tab',
     kind: 'list',
     where: '设置里额外页签',
-    aliases: ['设置页签', '记忆页', '进化页签'],
+    aliases: ['设置页签', '进化页签'],
   },
   {
     name: 'plugin.config',

@@ -6,7 +6,7 @@
  *
  *   { version: 1, items: [ { id, runs: [ { at, status, tool, sessionId, message } ] } ] }
  *
- * 形状出处：`resources/plugins/automation/backend.js` 的 `pluginJobsFilePath()`
+ * 形状出处：`src/main/automation/store.ts` 的 `pluginJobsFilePath()`
  * （:189，`join(ensureDataRoot(), 'pluginJobs.json')`）、`loadPluginJobs()`
  * （:216，同样「缺文件/坏 JSON ⇒ []」）、以及写入侧的 `runs: input.runs ?? []`
  * （:297 / :313）。每个 job 的 runs 由包自己截到 50 条（MAX_PLUGIN_RUNS_HISTORY）。

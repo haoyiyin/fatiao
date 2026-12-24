@@ -47,7 +47,6 @@ import { getBot } from '../bots/store'
 import { RETIRED_BUNDLED_SLUGS } from '../seedPlugins'
 import { bundledCatalog } from '../marketplace/catalog'
 import {
-  isHostIntegratedPlugin,
   assertSafeBotId,
   DEFAULT_BOT_ID,
   BOT_AVATAR_MAX_CHARS,
@@ -251,7 +250,7 @@ export function stageWorkshopPackage(
 // ── Bot package (#289) ──
 //
 // A bot publishes as ONE workshop item: `<staging>/<botSlug>/bot.json` plus the
-// bot's own enabled skills and the enabled, non-host-integrated plugins it uses.
+// bot's own enabled skills and the enabled, non-retired plugins it uses.
 //
 // REDACTION IS MANDATORY AND FAILS CLOSED, not best-effort: a soul is free text a
 // user may have pasted a key into, so it passes through BOTH redactors before it
@@ -449,7 +448,6 @@ export function stageBotWorkshopPackage(
     (r) =>
       r.enabled &&
       isSafePluginSlug(r.slug) &&
-      !isHostIntegratedPlugin(r.slug) &&
       !bundledSlugs.has(r.slug) &&
       // Defense-in-depth: a retired pack that could not be parked (Windows
       // EBUSY) must never end up inside a published bot package.

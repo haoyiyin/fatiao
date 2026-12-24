@@ -14,6 +14,7 @@ import { deleteSessionDir, listIndexEntries, sessionBotIdOf } from '../session/s
 import { isMainChatId, mainChatId } from '../session/paths'
 import { deleteSessionAssets } from '../artifact/store'
 import { DEFAULT_BOT_ID } from './types'
+import { stopAndRemoveHostBotJobs } from '../automation/index'
 
 /**
  * Data root injected at registration (`registerBotsIpc`). No hook reads it since
@@ -82,6 +83,17 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
       /* best-effort: session deletion never fails on OAuth teardown */
     }
     try {
+      // Terminate this session's pooled sandbox worker BEFORE deleting its
+      // folder. An idle worker keeps the bot's SQLite memory handles
+      // (`memory/sessions.db*`) open, which makes Windows `rmSync` fail EBUSY
+      // and leaves the bot half-deleted. Best-effort + dynamic import so
+      // plain-node harnesses stay isolated from the worker graph.
+      const { dispose } = await import('../agent/sandbox/workerHost')
+      dispose(sessionId)
+    } catch {
+      /* best-effort: no pooled worker or worker host unavailable in harnesses */
+    }
+    try {
       const result = deleteSessionDir(sessionId, main ? sessionId : undefined, {
         allowMainChat: main,
         tombstone: !main,
@@ -124,8 +136,7 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
  */
 export async function stopCronJobs(botId: string): Promise<void> {
   try {
-    const { invokePluginService } = await import('../plugins/hostBridge')
-    const result = await invokePluginService('automation', 'stopAndRemoveBotJobs', { botId })
+    const result = stopAndRemoveHostBotJobs(botId)
     if (result && result.removed > 0) {
       console.log('[bots] removed', result.removed, 'cron job(s) of', botId)
     }

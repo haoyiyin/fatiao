@@ -65,6 +65,7 @@ import {
   type CompactorModel,
 } from '../compactionSummary'
 import { createToolApprovalExtension, type ApprovalSource } from '../toolApproval'
+import { createHostMemoryExtension } from '../../memory/index'
 // Sandbox seat mirror of piSession.ts (§2.4): shared model-request timeout budget
 // (idle budget install + SettingsManager retry.provider merge + end diag fields).
 import {
@@ -483,7 +484,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const enabledSkillPaths = start.skillPaths ?? resolveEnabledSkillPaths(dataRoot, botId)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
-  const agentMemoryWanted = start.agentMemory === true
 
   // #166: the worker is bare node — it has NO Electron safeStorage, so it must
   // never be handed a `credentials` store and can never open credentials.enc.
@@ -889,7 +889,23 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Capability gates drive the active-tool list the host composes. Each
   // capability's tools + prompt contribution are pack-owned (`extension.js`);
   // a pack that ships no extension contributes nothing (fail-closed).
-  if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
+  const memoryHostCall = makeWorkerHostCall('memory')
+  factories.push(
+    await createHostMemoryExtension({
+      dataRoot,
+      botId: start.botId,
+      sessionId,
+      completeOnce: async (args) =>
+        (await memoryHostCall('completeOnce', args)) as {
+          ok?: boolean
+          value?: string
+          text?: string
+          message?: string
+        },
+      refineOnce: async (args) => memoryHostCall('refineOnce', args),
+      log: (...args) => log('[memory]', ...args),
+    }),
+  )
   const selfImproveWanted = start.agentSelfImprove === true
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
   // Generic hook key: no capability gate — no shipped agentHooks yields [] (no-op).
@@ -1194,7 +1210,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     ASK_QUESTION_TOOL_NAME,
     TODO_TOOL_NAME,
     ...SUBAGENT_TOOL_NAMES,
-    ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
+    ...MEMORY_TOOL_NAMES,
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
   activeSession = session

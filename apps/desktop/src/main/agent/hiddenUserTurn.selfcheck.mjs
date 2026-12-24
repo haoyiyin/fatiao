@@ -116,7 +116,7 @@ function stripComments(src) {
 const read = (...parts) => stripComments(readRaw(...parts))
 
 // ── ① pack side ─────────────────────────────────────────────────────────────
-const automationSrc = read(repoRoot, 'apps', 'desktop', 'resources', 'plugins', 'automation', 'backend.js')
+const automationSrc = read(repoRoot, 'apps', 'desktop', 'src', 'main', 'automation', 'scheduler.ts')
 const proactiveSrc = read(repoRoot, 'apps', 'desktop', 'resources', 'plugins', 'proactive', 'backend.js')
 
 /** True when `hiddenUserTurn` sits at a pack's `agentRun` dispatch call site. */
@@ -128,7 +128,7 @@ function dispatchPassesHiddenTurn(source) {
     code.slice(Math.max(0, m.index - 1500), m.index + 800).includes('hiddenUserTurn: true'),
   )
 }
-check(dispatchPassesHiddenTurn(automationSrc), 'automation pack passes hiddenUserTurn: true on its agentRun dispatch')
+check(dispatchPassesHiddenTurn(automationSrc), 'host automation passes hiddenUserTurn: true on its agentRun dispatch')
 check(dispatchPassesHiddenTurn(proactiveSrc), 'proactive pack passes hiddenUserTurn: true on its agentRun dispatch')
 // Negative control for the reader above: a source that merely mentions the word
 // elsewhere (but not at the call site) must go false.
