@@ -102,6 +102,38 @@ export type ModelPickerProps = {
 const NONE = -1
 
 /**
+ * Remove empty parentheses left by missing provider/model metadata, e.g.
+ * `Provider / Model ()` → `Provider / Model` (ASCII or full-width parens).
+ * Used at the picker edge so both composers (ChatComposer / NewTaskPage) get
+ * the same clean label/placeholder without duplicating display logic.
+ */
+export function stripEmptyParentheses(text: string | null | undefined): string {
+  if (typeof text !== 'string') return ''
+  let out = text
+  for (let i = 0; i < 8; i++) {
+    const next = out.replace(/\s*\(\s*\)/g, '').replace(/\s*（\s*）/g, '')
+    if (next === out) break
+    out = next
+  }
+  return out.trim()
+}
+
+type PickerBadge = { text: string; tone: 'discount' | 'free' }
+type PickerOptionLike = { label: string; value: string; badge?: PickerBadge }
+
+function normalizePickerOption<T extends PickerOptionLike>(option: T): T {
+  const cleanLabel = stripEmptyParentheses(option.label)
+  const label = cleanLabel || option.value
+  const badgeText = option.badge ? stripEmptyParentheses(option.badge.text) : ''
+  const badge = option.badge && badgeText ? { ...option.badge, text: badgeText } : undefined
+  if (label === option.label && badge === option.badge) return option
+  const next = { ...option, label } as T
+  if (badge) next.badge = badge
+  else delete next.badge
+  return next
+}
+
+/**
  * The model dropdown. The parent owns `value`; this component owns only which row
  * is focused and whether the list is open.
  */
@@ -141,7 +173,9 @@ export function ModelPicker({
     () => options.findIndex((option) => option.value === value),
     [options, value],
   )
-  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
+  const selectedRaw = selectedIndex >= 0 ? options[selectedIndex] : undefined
+  const selected = selectedRaw ? normalizePickerOption(selectedRaw) : undefined
+  const displayPlaceholder = stripEmptyParentheses(placeholder)
 
   const providers = useMemo(() => extractModelPickerProviders(options), [options])
 
@@ -152,10 +186,13 @@ export function ModelPicker({
     options: visibleOptions,
     matchCount,
     hasQuery,
-  } = useMemo(
-    () => filterModelPickerOptions(options, query, selectedProvider),
-    [options, query, selectedProvider],
-  )
+  } = useMemo(() => {
+    const filtered = filterModelPickerOptions(options, query, selectedProvider)
+    return {
+      ...filtered,
+      options: filtered.options.map((option) => normalizePickerOption(option)),
+    }
+  }, [options, query, selectedProvider])
 
   // If the selected provider disappears from the live options (e.g. signed out),
   // drop the stale filter instead of painting a permanently empty list.
@@ -479,7 +516,7 @@ export function ModelPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        title={selected ? selected.label : placeholder}
+        title={selected ? selected.label : displayPlaceholder}
       >
         <span className="ft-model-picker-prefix" aria-hidden="true">
           <ModelVendorIcon
@@ -488,7 +525,7 @@ export function ModelPicker({
             label={selected?.label}
           />
         </span>
-        <span className="ft-model-picker-value">{selected ? selected.label : placeholder}</span>
+        <span className="ft-model-picker-value">{selected ? selected.label : displayPlaceholder}</span>
         {selected?.badge ? (
           <span
             className={`ft-model-picker-badge ft-model-picker-badge-${selected.badge.tone}`}

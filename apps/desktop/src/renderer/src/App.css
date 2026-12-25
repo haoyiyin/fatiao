@@ -530,6 +530,8 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: var(--ft-bg-elevated);
   color: var(--ft-text);
 }
@@ -538,6 +540,7 @@ body,
   min-height: 36px;
   padding: 12px 16px 8px;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   /* #271 — the mark + the bot's name are ONE left-aligned block: `space-between`
      used to shove them apart whenever the row had a third child, so the header
@@ -581,6 +584,7 @@ body,
 
 .ft-sidebar-nav {
   padding: 4px 8px 0;
+  flex-shrink: 0;
 }
 .ft-nav-item {
   display: flex;
@@ -619,15 +623,22 @@ body,
   color: var(--ft-text-title);
 }
 .ft-sidebar-list {
-  flex: 1;
-  overflow: auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 6px 8px 8px;
+  padding-bottom: 14px;
+  overscroll-behavior: contain;
 }
 .ft-session-item {
   display: flex;
   align-items: center;
   padding: 8px 3px 8px 12px;
+  padding-inline-start: 12px;
+  padding-inline-end: 3px;
   gap: 6px;
+  min-width: 0;
   border-radius: var(--ft-radius-md);
   cursor: pointer;
   margin-bottom: 4px;
@@ -653,7 +664,12 @@ body,
   font-size: 13px;
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
   display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
   /* Session titles are user content, so they must resolve their own base direction
      instead of inheriting the UI's. Under an RTL locale this row measured
      scrollWidth 153 > clientWidth 147 with computed direction:rtl and
@@ -710,6 +726,9 @@ body,
   align-items: center;
   gap: 6px;
   padding: 8px 4px 8px 12px;
+  padding-inline-start: 12px;
+  padding-inline-end: 4px;
+  min-width: 0;
   border-radius: var(--ft-radius-md);
   cursor: pointer;
   transition: background-color var(--ft-ease);
@@ -741,6 +760,10 @@ body,
 .ft-group-label {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
 }
 .ft-group-menu-btn {
   flex: 0 0 auto;
@@ -4737,6 +4760,65 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   margin-left: 0;
 }
 
+/* RTL chat/sidebar/composer polish: keep copy on the inline start, mirror
+   directional send glyphs, and preserve ellipsis truncation in the session list. */
+[dir='rtl'] .ft-chat,
+[dir='rtl'] .ft-composer,
+[dir='rtl'] .ft-composer-frame,
+[dir='rtl'] .ft-composer-toolbar,
+[dir='rtl'] .ft-composer-outside {
+  direction: rtl;
+}
+[dir='rtl'] .ft-sidebar-brand,
+[dir='rtl'] .ft-sidebar-list-header,
+[dir='rtl'] .ft-sidebar-bot-titles,
+[dir='rtl'] .ft-sidebar-bot-name,
+[dir='rtl'] .ft-sidebar-bot-badge,
+[dir='rtl'] .ft-session-title,
+[dir='rtl'] .ft-search-panel .ant-input-affix-wrapper > .ant-input,
+[dir='rtl'] .ft-bubble-wrap,
+[dir='rtl'] .ft-bubble-name,
+[dir='rtl'] .ft-bubble-meta {
+  text-align: start;
+}
+[dir='rtl'] .ft-sidebar-bot-titles {
+  align-items: flex-start;
+}
+[dir='rtl'] .ft-nav-dot {
+  margin-left: 0;
+  margin-inline-start: auto;
+}
+[dir='rtl'] .ft-session-item {
+  padding-inline-start: 12px;
+  padding-inline-end: 3px;
+}
+[dir='rtl'] .ft-group-row {
+  padding-inline-start: 12px;
+  padding-inline-end: 4px;
+}
+[dir='rtl'] .ft-search-panel .ant-input-affix-wrapper > .ant-input {
+  direction: rtl;
+}
+[dir='rtl'] .ft-bubble-wrap-user {
+  align-items: flex-end;
+}
+[dir='rtl'] .ft-bubble-wrap-assistant {
+  align-items: flex-start;
+}
+[dir='rtl'] .ft-assistant-row {
+  flex-direction: row;
+  min-width: 0;
+}
+[dir='rtl'] .ft-bubble-actions {
+  justify-content: flex-start;
+  margin-left: 0;
+  margin-right: 0;
+  text-align: start;
+}
+[dir='rtl'] .ft-composer-send .anticon-send {
+  transform: scaleX(-1);
+}
+
 /* QA8 R5: bound the error-toast hover target to the visible pill.
  * rc-notification pauses auto-dismiss while the cursor hovers the Notice div,
  * and antd's message Notice spans the full window width — a cursor parked
@@ -5310,6 +5392,8 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   font-size: 13px;
   line-height: 1.4;
   padding: 0;
+  text-align: start;
+  min-width: 0;
 }
 /* issue #239: magnifier (empty) and × (non-empty) share this one 22px box, so
    the glyph never shifts the text baseline when the state flips. Flat: no
@@ -5661,6 +5745,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   min-width: 0;
   flex: 1;
   gap: 1px;
+  text-align: start;
 }
 /* #263 — the brand row is a window drag region, and a drag region never receives a
    click; this island is `no-drag` so "the bot's name" can actually open its main chat. */
@@ -5677,6 +5762,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sidebar-bot-name {
   font-size: 13px;
   line-height: 1.3;
+  text-align: start;
 }
 .ft-sidebar-bot-badge {
   font-size: 11px;
@@ -5685,13 +5771,17 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+  text-align: start;
 }
 .ft-sidebar-list-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px 2px;
+  text-align: start;
 }
 .ft-nav-dot {
   margin-left: auto;
