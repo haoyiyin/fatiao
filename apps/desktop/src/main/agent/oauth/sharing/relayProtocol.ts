@@ -18,10 +18,76 @@ import { createHash, randomUUID } from 'node:crypto'
 import { sanitizeOAuthError } from '../providers/shared'
 import type { NativeApi, RelayErrorCode, RelayUsage, RelayVendor } from './types'
 
-function sanitizeRelayError(err: unknown): string {
-  return sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+const MAX_RELAY_ERROR_LENGTH = 240
+
+function readRelayCauseField(node: object, key: 'code' | 'message'): string {
+  try {
+    const v = (node as Record<string, unknown>)[key]
+    if (typeof v === 'string') return v.trim()
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  } catch { /* hostile getter must not break error formatting */ }
+  return ''
+}
+
+function readRelayCause(node: object): unknown {
+  try { return (node as { cause?: unknown }).cause } catch { return undefined }
+}
+
+function redactRelayCredentials(text: string): string {
+  return text
     .replace(/fatiao_node_[A-Za-z0-9_-]+/g, '[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:key|token|access_token|secret|api_key|apikey)=)[^&\s]+/gi, '$1[REDACTED]')
+}
+
+function finalizeRelayError(text: string): string {
+  const collapsed = sanitizeOAuthError(redactRelayCredentials(text)).replace(/\s+/g, ' ').trim()
+  return collapsed.length > MAX_RELAY_ERROR_LENGTH ? collapsed.slice(0, MAX_RELAY_ERROR_LENGTH) : collapsed
+}
+
+export function sanitizeRelayError(err: unknown): string {
+  const isObjectLike = (typeof err === 'object' && err !== null) || typeof err === 'function'
+  let outer = ''
+  if (err instanceof Error) outer = err.message
+  else if (typeof err === 'object' && err !== null) outer = readRelayCauseField(err, 'message') || String(err)
+  else outer = String(err)
+  outer = outer.trim()
+
+  const seen = new WeakSet<object>()
+  const recorded = new Set<string>()
+  if (outer) recorded.add(outer)
+  const details: string[] = []
+  if (isObjectLike) seen.add(err as object)
+  let current: unknown = isObjectLike ? readRelayCause(err as object) : undefined
+  let depth = 0
+  while (current !== null && current !== undefined && depth < 3) {
+    const currentIsObjectLike = (typeof current === 'object' && current !== null) || typeof current === 'function'
+    if (currentIsObjectLike) {
+      const obj = current as object
+      if (seen.has(obj)) break
+      seen.add(obj)
+    }
+    const code = currentIsObjectLike ? readRelayCauseField(current as object, 'code') : ''
+    const message = currentIsObjectLike
+      ? readRelayCauseField(current as object, 'message')
+      : typeof current === 'string'
+        ? current.trim()
+        : typeof current === 'number' && Number.isFinite(current)
+          ? String(current)
+          : ''
+    for (const piece of [code, message]) {
+      if (!piece || recorded.has(piece)) continue
+      recorded.add(piece)
+      details.push(piece)
+    }
+    current = currentIsObjectLike ? readRelayCause(current as object) : undefined
+    depth++
+  }
+
+  const detail = details.join(': ')
+  const combined = !outer ? detail : detail ? `${outer} (${detail})` : outer
+  return finalizeRelayError(combined)
 }
 
 export const MAX_RELAY_RESPONSE_BYTES = 4 * 1024 * 1024
