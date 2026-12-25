@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
+import { useSession } from '../state/SessionContext'
+import { mainChatId as mainChatIdForBot } from '../state/mainChat'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { BotAvatar } from './BotAvatar'
 import { BotAvatarPicker } from './BotAvatarPicker'
@@ -88,6 +90,7 @@ export function BotConfigView({
   onGenerateAvatar?: (botId: string) => void
 }): JSX.Element {
   const { message, modal } = App.useApp()
+  const { dispatch } = useSession()
   const [tab, setTab] = useState<BotConfigTab>('general')
   const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId])
 
@@ -123,15 +126,25 @@ export function BotConfigView({
     if (!trimmed) return
     setSaving(true)
     try {
+      const nextDefaultModel = parseModelValue(model ?? '') ?? null
       const res = await window.api.bots.update(botId, {
         name: trimmed,
         soul: soul || null,
-        defaultModel: parseModelValue(model ?? '') ?? null,
+        defaultModel: nextDefaultModel,
         ...(draftAvatar !== bot?.avatar ? { avatar: draftAvatar ?? null } : {}),
       })
       if (!(res as { ok?: boolean })?.ok) {
         message.error(messageOf(res) || t(locale, 'bot.general.saveFailed'))
         return
+      }
+      const prevDefaultModel = bot?.defaultModel ?? null
+      const defaultModelChanged =
+        !prevDefaultModel || !nextDefaultModel
+          ? prevDefaultModel !== nextDefaultModel
+          : prevDefaultModel.providerId !== nextDefaultModel.providerId ||
+            prevDefaultModel.modelId !== nextDefaultModel.modelId
+      if (defaultModelChanged) {
+        dispatch({ type: 'session/setModelOverride', sessionId: mainChatIdForBot(botId), modelOverride: null })
       }
       message.success(t(locale, 'bot.general.saved'))
       onChanged()
@@ -140,7 +153,7 @@ export function BotConfigView({
     } finally {
       setSaving(false)
     }
-  }, [botId, locale, message, onChanged, name, soul, model, draftAvatar, bot?.avatar])
+  }, [botId, locale, message, onChanged, name, soul, model, draftAvatar, bot?.avatar, bot?.defaultModel, dispatch])
 
   const requestDelete = useCallback(() => {
     if (!canDeleteBot(botId)) return

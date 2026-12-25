@@ -450,6 +450,57 @@ check(
   )
 }
 
+// ── Single-model daily token limit → E_MODEL_DAILY_LIMIT ──
+const dailyCopy = (src.match(/E_MODEL_DAILY_LIMIT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
+const DAILY_ZH = '当前模型今日用量已达上限（次日重置）。请切换其他模型后重试。'
+const DAILY_EN = 'Daily usage limit reached for this model (resets tomorrow). Switch to another model and try again.'
+check(/\|\s*'E_MODEL_DAILY_LIMIT'/.test(src), 'AgentErrorCode union declares E_MODEL_DAILY_LIMIT')
+check(dailyCopy === DAILY_ZH, 'FRIENDLY_ZH.E_MODEL_DAILY_LIMIT copy matches the spec')
+check(fnBody.includes("code: 'E_MODEL_DAILY_LIMIT'"), 'classifyAgentError returns E_MODEL_DAILY_LIMIT')
+check(
+  fnBody.indexOf("code: 'E_MODEL_DAILY_LIMIT'") > fnBody.indexOf("code: 'E_MODEL_BALANCE'") &&
+    fnBody.indexOf("code: 'E_MODEL_DAILY_LIMIT'") < fnBody.indexOf("code: 'E_MODEL_RATE'"),
+  'daily-limit rule sits AFTER balance and BEFORE rate',
+)
+{
+  const sample =
+    '429: {"code":"E_DAILY_MODEL_TOKEN_LIMIT","message":"daily token limit reached for model-x"}'
+  const verdict = classifyAgentError(sample)
+  check(verdict.code === 'E_MODEL_DAILY_LIMIT', `E_DAILY_MODEL_TOKEN_LIMIT sample → E_MODEL_DAILY_LIMIT (got ${verdict.code})`)
+  check(verdict.code !== 'E_MODEL_RATE', 'E_DAILY_MODEL_TOKEN_LIMIT is not misreported as rate limiting')
+  check(verdict.message === dailyCopy, 'daily-limit verdict surfaces FRIENDLY_ZH copy')
+  check(
+    classifyAgentError('429 {"error":{"message":"daily token limit reached for model-x"}}').code ===
+      'E_MODEL_DAILY_LIMIT',
+    'daily token limit wording without the machine code → E_MODEL_DAILY_LIMIT',
+  )
+  check(
+    classifyAgentError('429 too many requests').code === 'E_MODEL_RATE',
+    'plain 429 remains E_MODEL_RATE',
+  )
+  check(
+    classifyAgentError('429: usage limit reached, retry later').code === 'E_MODEL_RATE',
+    'plain usage-limit 429 remains E_MODEL_RATE',
+  )
+}
+// i18n + ERR_KEYS consistency for E_MODEL_DAILY_LIMIT.
+const dailyI18nCopies = [...i18nSrc.matchAll(/'chat\.err\.E_MODEL_DAILY_LIMIT':\s*\n?\s*'([^']*)'/g)].map((m) => m[1])
+check(/\|\s*'chat\.err\.E_MODEL_DAILY_LIMIT'/.test(i18nSrc), 'renderer i18n MessageKey union includes chat.err.E_MODEL_DAILY_LIMIT')
+check(dailyI18nCopies.length === 2, 'i18n.ts carries zh + en chat.err.E_MODEL_DAILY_LIMIT')
+check(dailyI18nCopies[0] === DAILY_ZH, 'zh i18n copy matches FRIENDLY_ZH.E_MODEL_DAILY_LIMIT')
+check(dailyI18nCopies[1] === DAILY_EN, 'en i18n copy matches the spec')
+const dailyLocales = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+for (const code of dailyLocales) {
+  const localePath = join(here, '..', '..', 'renderer', 'src', 'i18n', 'locales', `${code}.json`)
+  const dict = JSON.parse(readFileSync(localePath, 'utf8'))
+  check(typeof dict['chat.err.E_MODEL_DAILY_LIMIT'] === 'string' && dict['chat.err.E_MODEL_DAILY_LIMIT'].length > 0, `${code}.json carries chat.err.E_MODEL_DAILY_LIMIT`)
+}
+const bridgeSrc = readFileSync(join(here, '..', '..', 'renderer', 'src', 'hooks', 'useAgentBridge.ts'), 'utf8')
+check(/'E_MODEL_DAILY_LIMIT'/.test(bridgeSrc), 'useAgentBridge ERR_KEYS whitelists E_MODEL_DAILY_LIMIT')
+const errRetrySrc = readFileSync(join(here, '..', '..', 'renderer', 'src', 'chat', 'errorRetry.ts'), 'utf8')
+const retryBlock = errRetrySrc.slice(errRetrySrc.indexOf('export const RETRYABLE_CODES'), errRetrySrc.indexOf('const RETRYABLE'))
+check(!retryBlock.includes("'E_MODEL_DAILY_LIMIT'"), 'E_MODEL_DAILY_LIMIT is NOT in RETRYABLE_CODES')
+
 console.log(
   failures === 0
     ? '\nPASS: agentErrors wrapped rate-limit/402 classify before auth; true auth unchanged.'

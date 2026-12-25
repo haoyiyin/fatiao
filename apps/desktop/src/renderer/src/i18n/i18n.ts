@@ -1061,6 +1061,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_AUTH'
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_BALANCE'
+  | 'chat.err.E_MODEL_DAILY_LIMIT'
   | 'chat.err.E_MODEL_UNAVAILABLE'
   | 'chat.err.E_CHATGPT_DOWNGRADED'
   | 'chat.err.E_MODEL_NETWORK'
@@ -2565,6 +2566,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   // 上游额度耗尽（insufficient credits / 402 / 余额不足）：不是限流，也不是超时。
   'chat.err.E_MODEL_BALANCE': '模型额度不足（上游返回余额不足）。请充值或更换模型。',
+  'chat.err.E_MODEL_DAILY_LIMIT': '当前模型今日用量已达上限（次日重置）。请切换其他模型后重试。',
   // 上游暂时没有可用供给（503）：不是额度用尽、也不是网络/超时。
   'chat.err.E_MODEL_UNAVAILABLE': '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',
   'chat.err.E_CHATGPT_DOWNGRADED': '当前 ChatGPT 账号处于降智状态，已暂停共享与本地使用。请切换其他模型，或前往「设置 → 模型」重新检测。',
@@ -4065,6 +4067,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_BALANCE': 'The model account is out of credits. Top up or switch to a different model in Settings → Model.',
+  'chat.err.E_MODEL_DAILY_LIMIT': 'Daily usage limit reached for this model (resets tomorrow). Switch to another model and try again.',
   'chat.err.E_MODEL_UNAVAILABLE': 'The selected model has no available capacity right now. Switch to another model, or retry later.',
   'chat.err.E_CHATGPT_DOWNGRADED': 'Your ChatGPT account is currently downgraded. Sharing and local use are paused. Switch to another model or re-check in Settings → Model.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',

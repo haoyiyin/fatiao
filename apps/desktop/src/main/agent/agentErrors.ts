@@ -8,6 +8,7 @@ export type AgentErrorCode =
   | 'E_MODEL_AUTH'
   | 'E_MODEL_RATE'
   | 'E_MODEL_BALANCE'
+  | 'E_MODEL_DAILY_LIMIT'
   | 'E_MODEL_UNAVAILABLE'
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
@@ -28,6 +29,9 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // 或换模型。以前这类错误落到 E_MODEL_ERROR（「模型响应超时或调用失败」），把人
   // 引向网络/模型方向（QA15 R2：`400 You have insufficient credits`）。
   E_MODEL_BALANCE: '模型额度不足（上游返回余额不足）。请充值或更换模型。',
+  // 单模型每日 token 额度耗尽（上游 `E_DAILY_MODEL_TOKEN_LIMIT` / `daily token
+  // limit reached`）：不是瞬时限流，原地重试无用，次日才重置，应换模型。
+  E_MODEL_DAILY_LIMIT: '当前模型今日用量已达上限（次日重置）。请切换其他模型后重试。',
   // 上游暂时没有可用供给（`503 E_CAPACITY_UNAVAILABLE` / `E_PRICING_UNAVAILABLE` /
   // `provider_temporarily_unavailable` / `no eligible provider capacity`）：既不是额度
   // 用尽（充值无用），也不是限流，更不是超时。以前这类 503 落到 E_MODEL_ERROR
@@ -253,6 +257,9 @@ export function classifyAgentError(
         code: 'E_MODEL_BALANCE',
         message: FRIENDLY_ZH.E_MODEL_BALANCE,
       }
+    }
+    if (/E_DAILY_MODEL_TOKEN_LIMIT|daily\s+token\s+limit/i.test(msg)) {
+      return { code: 'E_MODEL_DAILY_LIMIT', message: FRIENDLY_ZH.E_MODEL_DAILY_LIMIT }
     }
     return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }
   }
