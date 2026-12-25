@@ -17,8 +17,11 @@ import { join } from 'node:path';
 import {
   ACP_EMPTY_REPLY_PROMPT,
   ACP_TOOL_OFF_PROMPT,
+  classifyAcpLogLine,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
+  isAgyContentSafetyLogLine,
+  isAgyNoCapacityLogLine,
   isAgyRateLimitRetryLogLine,
   isCatalogDegraded,
   mightBeLeadingWarningBanner,
@@ -93,8 +96,66 @@ try {
   eq(withMetadata.status, 429);
   eq(withMetadata.message, '⚠ RESOURCE_EXHAUSTED: quota');
 
+  const extendedBannerCases = [
+    [
+      '⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-pro)',
+      503,
+      'E_ACP_OVERLOADED',
+      true
+    ],
+    ['⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials', 401, 'E_ACP_AUTH_REQUIRED', false],
+    ['⚠ Authentication expired. Please log back in.', 401, 'E_ACP_AUTH_REQUIRED', false],
+    [
+      '⚠ Response blocked: A response attempt was blocked by content safety filters.',
+      400,
+      'E_ACP_CONTENT_FILTER',
+      false
+    ],
+    [
+      '⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.',
+      400,
+      'E_ACP_UPSTREAM_ERROR',
+      false
+    ],
+    ['⚠ UNAVAILABLE (code 503): Temporary backend outage', 503, 'E_ACP_UNAVAILABLE', true],
+    ['⚠ TOO_MANY_REQUESTS (code 429): quota exceeded', 429, 'E_ACP_RATE_LIMITED', true],
+    ['⚠ FORBIDDEN (code 403): access denied', 403, 'E_ACP_AUTH_REQUIRED', false],
+    ['⚠ INTERNAL (code 500): internal failure', 502, 'E_ACP_UPSTREAM_ERROR', true],
+    [
+      '⚠ REQUEST_REJECTED (code 400): A response attempt was blocked by content safety filters.',
+      400,
+      'E_ACP_CONTENT_FILTER',
+      false
+    ]
+  ];
+  for (const [text, status, code, retryable] of extendedBannerCases) {
+    const detected = detectAgyWarningBanner(text);
+    check(detected, `expected banner for ${text}`);
+    eq(detected.status, status, `status for ${text}`);
+    eq(detected.code, code, `code for ${text}`);
+    eq(detected.retryable, retryable, `retryable for ${text}`);
+    eq(detected.message, text, `message for ${text}`);
+  }
+
+  const contentSafetyMultiLine = detectAgyWarningBanner(
+    '⚠ Request blocked\nA response attempt was blocked by content safety filters\nError ID: cs-42'
+  );
+  check(contentSafetyMultiLine, 'content-safety banner with follow-up line should parse');
+  eq(contentSafetyMultiLine.status, 400);
+  eq(contentSafetyMultiLine.code, 'E_ACP_CONTENT_FILTER');
+  eq(contentSafetyMultiLine.retryable, false);
+  eq(contentSafetyMultiLine.message, '⚠ Request blocked');
+
   eq(detectAgyWarningBanner('Here is a note: ⚠ Failed to construct executor'), null);
   eq(detectAgyWarningBanner('⚠ Failed to construct executor\nThis is normal model prose.'), null);
+  // Multi-line assistant prose starting with ⚠ that quotes the content-safety
+  // phrase later must not be misclassified as a 400 banner.
+  eq(
+    detectAgyWarningBanner(
+      '⚠ Here is my analysis of the issue.\nThe service can return: A response attempt was blocked by content safety filters.\nThat is all I have for now.'
+    ),
+    null
+  );
   eq(detectAgyWarningBanner('⚠ Something surprising happened'), null);
   eq(detectAgyWarningBanner(''), null);
 
@@ -148,6 +209,157 @@ try {
   );
 
   // -------------------------------------------------------------------------
+  // isAgyNoCapacityLogLine / isAgyContentSafetyLogLine: upstream 503 and
+  // content-safety signals only
+  // -------------------------------------------------------------------------
+  const noCapacityRetryLine =
+    'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt 1 failed (transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-pro), retrying in 4s';
+  const noCapacityBannerLogLine =
+    'E1226 03:19:39.354574     395 machine_generate.go:599] UNAVAILABLE (code 503): No capacity available for model gemini-4-pro';
+  eq(isAgyNoCapacityLogLine(noCapacityRetryLine), true);
+  eq(isAgyNoCapacityLogLine(noCapacityBannerLogLine), true);
+  eq(
+    isAgyNoCapacityLogLine(
+      'E1226 03:19:39.354574     395 executor.go:77] agent executor error: No capacity available for model gemini-4-pro'
+    ),
+    true
+  );
+  eq(isAgyNoCapacityLogLine('No capacity available for model gemini-4-pro'), false);
+  eq(
+    isAgyNoCapacityLogLine(
+      'E1226 03:19:39.354574     395 machine_generate.go:599] UNAVAILABLE (code 503): Temporary backend outage'
+    ),
+    false
+  );
+  eq(
+    isAgyNoCapacityLogLine(
+      'I1226 03:19:39.354574     395 server.go:12] request completed normally'
+    ),
+    false
+  );
+  eq(isAgyNoCapacityLogLine(''), false);
+
+  const contentSafetyLogLine =
+    'E1226 03:19:39.354574     395 executor.go:77] agent executor error: generating and executing: A response attempt was blocked by content safety filters: request ref ab12';
+  eq(isAgyContentSafetyLogLine(contentSafetyLogLine), true);
+  eq(
+    isAgyContentSafetyLogLine('a response attempt was blocked by content safety FILTERS'),
+    true
+  );
+  eq(isAgyContentSafetyLogLine(''), false);
+  eq(isAgyContentSafetyLogLine('   '), false);
+  eq(isAgyContentSafetyLogLine(null), false);
+  eq(
+    isAgyContentSafetyLogLine(
+      'I1226 03:19:39.354574     395 server.go:12] request completed normally'
+    ),
+    false
+  );
+
+  // -------------------------------------------------------------------------
+  // classifyAcpLogLine: priority, glog prefix stripping, monitor and fallback
+  // -------------------------------------------------------------------------
+  const contentSafetySignal = classifyAcpLogLine(contentSafetyLogLine);
+  check(contentSafetySignal, 'expected content-safety signal');
+  eq(contentSafetySignal.kind, 'content_safety_400');
+  check(
+    contentSafetySignal.detail.startsWith('agent executor error: generating and executing:'),
+    'glog prefix stripped from content-safety detail'
+  );
+
+  const noCapacitySignal = classifyAcpLogLine(noCapacityRetryLine);
+  check(noCapacitySignal, 'expected no-capacity signal');
+  eq(noCapacitySignal.kind, 'no_capacity_503');
+  check(
+    noCapacitySignal.detail.startsWith('Run: attempt 1 failed'),
+    'glog prefix stripped from no-capacity detail'
+  );
+  eq(classifyAcpLogLine(noCapacityBannerLogLine)?.kind, 'no_capacity_503');
+
+  const runRateLimitSignal = classifyAcpLogLine(rateLimitRetryLine);
+  check(runRateLimitSignal, 'expected rate-limit signal for Run line');
+  eq(runRateLimitSignal.kind, 'rate_limit_retry');
+  check(runRateLimitSignal.detail.startsWith('Run: attempt 1 failed'), 'Run detail stripped');
+
+  const callWithRetryLine =
+    'I1226 03:19:42.100000     395 machine_generate.go:612] CallWithRetry: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 8s';
+  const callWithRetrySignal = classifyAcpLogLine(callWithRetryLine);
+  check(callWithRetrySignal, 'expected rate-limit signal for CallWithRetry line');
+  eq(callWithRetrySignal.kind, 'rate_limit_retry');
+  check(
+    callWithRetrySignal.detail.startsWith('CallWithRetry: attempt 2 failed'),
+    'CallWithRetry detail stripped'
+  );
+
+  const monitor429Line =
+    'I1226 03:19:43.000000     395 safety_precheck.go:210] Monitor sir_flash_lite FINISHED: requestId=abc reason="Failed: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted" status=error';
+  const monitor429Signal = classifyAcpLogLine(monitor429Line);
+  check(monitor429Signal, 'expected precheck 429 signal');
+  eq(monitor429Signal.kind, 'precheck_429');
+  eq(monitor429Signal.detail, 'Failed: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted');
+
+  const monitorResourceExhaustedLine =
+    'I1226 03:19:44.000000     395 safety_precheck.go:210] Monitor sir_flash_lite FINISHED: reason="Failed: ResourceExhausted upstream"';
+  eq(classifyAcpLogLine(monitorResourceExhaustedLine)?.kind, 'precheck_429');
+
+  const monitorNon429Line =
+    'I1226 03:19:45.000000     395 safety_precheck.go:210] Monitor sir_flash_lite FINISHED: reason="Failed: DEADLINE_EXCEEDED (code 504): timed out"';
+  eq(classifyAcpLogLine(monitorNon429Line), null);
+  eq(
+    classifyAcpLogLine(
+      'I1226 03:19:46.000000     395 safety_precheck.go:210] Monitor sir_flash_lite FINISHED: reason="Completed"'
+    ),
+    null
+  );
+
+  const fallbackLine =
+    'I1226 03:19:47.000000     395 safety_precheck.go:300] parent sir_flash_lite failed, running it anyway';
+  const fallbackSignal = classifyAcpLogLine(fallbackLine);
+  check(fallbackSignal, 'expected precheck fallback signal');
+  eq(fallbackSignal.kind, 'precheck_fallback');
+  eq(fallbackSignal.detail, 'parent sir_flash_lite failed, running it anyway');
+  const embeddedFallbackSignal = classifyAcpLogLine(
+    'I1226 03:19:48.000000     395 safety_precheck.go:300] agent executor error: parent sir_flash_lite failed'
+  );
+  check(embeddedFallbackSignal, 'expected embedded precheck fallback signal');
+  eq(embeddedFallbackSignal.kind, 'precheck_fallback');
+  eq(embeddedFallbackSignal.detail, 'agent executor error: parent sir_flash_lite failed');
+
+  // False positives: timestamps, normal lines and unrelated transient errors.
+  eq(
+    classifyAcpLogLine(
+      'I1226 03:19:33.503429     395 server.go:12] request completed normally'
+    ),
+    null
+  );
+  eq(
+    classifyAcpLogLine(
+      'I1226 03:19:33.429503     395 server.go:12] ResponseID: abc-123 status=ok'
+    ),
+    null
+  );
+  eq(
+    classifyAcpLogLine(
+      'I1226 03:19:33.429503     395 server.go:12] ResponseID: req-429-503 status=ok'
+    ),
+    null
+  );
+  eq(
+    classifyAcpLogLine(
+      'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt 3 failed (transport error (EOF)), retrying in 16s'
+    ),
+    null
+  );
+  eq(
+    classifyAcpLogLine(
+      'E1226 03:19:39.354574     395 machine_generate.go:599] UNAVAILABLE (code 503): Temporary backend outage'
+    ),
+    null
+  );
+  eq(classifyAcpLogLine(''), null);
+  eq(classifyAcpLogLine(null), null);
+
+  // -------------------------------------------------------------------------
   // mightBeLeadingWarningBanner: zero-latency normal streaming + holdback
   // -------------------------------------------------------------------------
   eq(mightBeLeadingWarningBanner('Hello world'), false);
@@ -158,6 +370,21 @@ try {
   eq(mightBeLeadingWarningBanner('⚠'), true);
   eq(mightBeLeadingWarningBanner('⚠ Failed to con'), true);
   eq(mightBeLeadingWarningBanner('⚠ RESOURCE_EXHAUSTED\nSubmit Appeal: https://example.com'), true);
+  eq(
+    mightBeLeadingWarningBanner('⚠ Our servers are experiencing high traffic right now, please try'),
+    true
+  );
+  eq(mightBeLeadingWarningBanner('⚠ UNAUTHENTICATED (code 401): Request had invalid'), true);
+  eq(
+    mightBeLeadingWarningBanner('⚠ A response attempt was blocked by content safety filters'),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      '⚠ UNAVAILABLE (code 503): No capacity available\nError ID: cap-503'
+    ),
+    true
+  );
   eq(mightBeLeadingWarningBanner('⚠ Failed to construct executor\nThis is normal prose.'), false);
   eq(mightBeLeadingWarningBanner(`⚠ ${'x'.repeat(410)}`), false);
 

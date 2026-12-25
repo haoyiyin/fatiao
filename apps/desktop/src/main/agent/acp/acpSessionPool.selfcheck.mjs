@@ -185,6 +185,20 @@ function askPermission(marker, toolCall) {
   });
 }
 
+function maybeAdvertiseCommands() {
+  if (process.env.AGY_ADVERTISE_CUSTOM_COMMAND !== '1') return;
+  send({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: currentSessionId,
+      update: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: '/customcmd' }, 'stringcmd']
+      }
+    }
+  });
+}
+
 function requireSessionId(id, method, params) {
   const sid = params && typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
   if (!sid || sid !== currentSessionId) {
@@ -199,16 +213,59 @@ function requireSessionId(id, method, params) {
 async function handleRpc(msg) {
   const { id, method, params } = msg;
   switch (method) {
-    case 'initialize':
-      if (process.env.AGY_SYSTEM_PROMPT_APPEND === '1') {
-        respond(id, {
-          protocolVersion: 1,
-          agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } }
-        });
+    case 'initialize': {
+      const wantsAppend = process.env.AGY_SYSTEM_PROMPT_APPEND === '1';
+      const wantsImage = process.env.AGY_IMAGE_PROMPT === '1';
+      const wantsResume =
+        process.env.AGY_SESSION_RESUME === '1' || process.env.AGY_SESSION_RESUME_FAIL === '1';
+      if (wantsAppend || wantsImage || wantsResume) {
+        const agentCapabilities = {};
+        if (wantsAppend) {
+          agentCapabilities._meta = { antigravity: { systemPrompt: { append: true } } };
+        }
+        if (wantsImage) {
+          agentCapabilities.promptCapabilities = { image: true };
+        }
+        if (wantsResume) {
+          agentCapabilities.sessionCapabilities = { resume: true };
+        }
+        respond(id, { protocolVersion: 1, agentCapabilities });
       } else {
         rpcError(id, -32601, 'Method not found: initialize');
       }
       return;
+    }
+    case 'session/resume': {
+      if (process.env.AGY_SESSION_RESUME_FAIL === '1') {
+        log('SESSION_RESUME_FAIL sessionId=' + String(params && params.sessionId));
+        rpcError(id, -32000, 'session resume failed');
+        return;
+      }
+      const resumeSid = params && typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+      if (!resumeSid) {
+        rpcError(id, -32602, 'Missing sessionId');
+        return;
+      }
+      mcpServers = Array.isArray(params && params.mcpServers) ? params.mcpServers : [];
+      currentSessionId = resumeSid;
+      cancelled = false;
+      promptSeq = 0;
+      if (process.env.AGY_CONFIG_OPTIONS === '1') {
+        configOptions = [
+          {
+            id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-pro',
+            options: [{ value: 'gemini-4-pro' }, { value: 'gemini-4-neon' }]
+          },
+          {
+            id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high',
+            options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }]
+          }
+        ];
+      }
+      log('SESSION_RESUME cwd=' + (params && params.cwd) + ' sessionId=' + currentSessionId + ' mcpServers=' + mcpServers.length + ' params=' + JSON.stringify(params));
+      respond(id, { sessionId: currentSessionId, ...(configOptions ? { configOptions } : {}) });
+      return;
+    }
     case 'session/close':
       if (!requireSessionId(id, method, params)) return;
       cancelled = false;
@@ -253,9 +310,11 @@ async function handleRpc(msg) {
           }
         ];
         respond(id, { sessionId: currentSessionId, configOptions });
+        maybeAdvertiseCommands();
         return;
       }
       respond(id, { sessionId: currentSessionId });
+      maybeAdvertiseCommands();
       return;
     }
     case 'session/set_config_option': {
@@ -301,6 +360,7 @@ async function handleRpc(msg) {
       promptSeq += 1;
       const seq = promptSeq;
       log('PROMPT seq=' + seq + ' pid=' + process.pid + ' sessionId=' + params.sessionId + ' text=' + JSON.stringify(promptText));
+      log('PROMPT_BLOCKS seq=' + seq + ' blocks=' + JSON.stringify(Array.isArray(params && params.prompt) ? params.prompt : []));
       respondTurn(id, promptText, seq);
       return;
     }
@@ -345,6 +405,72 @@ async function respondTurn(id, promptText, seq) {
 
   if (promptText.includes('DOUBLE_EMPTY_MARK')) {
     doubleEmpty = true;
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('SLASH_PROMPT_MARK')) {
+    update('agent_message_chunk', 'slash-ok');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('SLASH_TOOL_MARK')) {
+    const mcp = mcpServerInfo();
+    if (!mcp) { log('SLASH_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
+    const res = await httpPostJson(mcp.url, mcp.bearer, {
+      jsonrpc: '2.0', id: 2701, method: 'tools/call',
+      params: {
+        name: 'get_weather',
+        arguments: { city: '/\u2060plan', nested: { cmd: '/\u2060customcmd' } }
+      }
+    });
+    const out = toolTextFromResponse(res);
+    log('SLASH_TOOL_RESULT ' + JSON.stringify(out));
+    update('agent_message_chunk', 'slash-tool-done');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('LOG_NO_CAPACITY_BEFORE_MARK')) {
+    appendAgyLogLine('I1226 03:19:39.354574     395 executor.go:123] agent executor error: no capacity available for model gemini-4-pro (HTTP 503 Unavailable)');
+    while (!cancelled) await sleep(20);
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
+
+  if (promptText.includes('LOG_NO_CAPACITY_AFTER_OUTPUT_MARK')) {
+    update('agent_message_chunk', 'PARTIAL_OK');
+    await sleep(80);
+    appendAgyLogLine('I1226 03:19:39.354574     395 executor.go:123] agent executor error: no capacity available for model gemini-4-pro (HTTP 503 Unavailable)');
+    await sleep(160);
+    respond(id, { stopReason: cancelled ? 'cancelled' : 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('LOG_CONTENT_SAFETY_MARK')) {
+    appendAgyLogLine('I1226 03:19:39.354574     395 executor.go:123] A response attempt was blocked by content safety filters');
+    while (!cancelled) await sleep(20);
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
+
+  if (promptText.includes('LOG_GENERIC_400_MARK')) {
+    rpcError(id, -32000, 'HTTP 400 Bad Request: invalid_request_error');
+    return;
+  }
+
+  if (promptText.includes('LOG_PRECHECK_429_MARK')) {
+    appendAgyLogLine('I1226 03:19:39.354574     395 precheck.go:10] Monitor sir_flash_lite FINISHED: reason="RESOURCE_EXHAUSTED (code 429)"');
+    await sleep(60);
+    appendAgyLogLine('I1226 03:19:39.354574     395 fallback.go:12] parent sir_flash_lite failed, running it anyway');
+    while (!cancelled) await sleep(20);
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
+
+  if (promptText.includes('BANNER_OVERLOAD_MARK')) {
+    update('agent_message_chunk', '⚠ Our servers are experiencing high traffic right now. Please try again later. (UNAVAILABLE (code 503): No capacity available for model)');
     respond(id, { stopReason: 'end_turn' });
     return;
   }
@@ -622,6 +748,24 @@ function sseText(chunks) {
     .join('');
 }
 
+function parsePromptTextLine(line) {
+  const textIdx = String(line ?? '').indexOf(' text=');
+  if (textIdx < 0) return '';
+  try { return JSON.parse(line.slice(textIdx + ' text='.length)); } catch { return ''; }
+}
+
+function parsePromptBlocks(log) {
+  const out = [];
+  for (const line of String(log ?? '').split('\n')) {
+    if (!line.startsWith('PROMPT_BLOCKS ')) continue;
+    const idx = line.indexOf(' blocks=');
+    if (idx < 0) continue;
+    try { out.push(JSON.parse(line.slice(idx + ' blocks='.length))); }
+    catch { out.push([]); }
+  }
+  return out;
+}
+
 async function callPool(pool, { sessionId, messages, tools, stream = true, extra, headers }) {
   const body = { model: 'antigravity-test', messages, ...(stream === false ? { stream: false } : {}), ...(tools ? { tools } : {}), ...(extra ?? {}) };
   if (stream !== false) body.stream = true;
@@ -678,7 +822,7 @@ async function makeEnv(label, maxProcesses, extra = {}) {
   };
 }
 
-async function makeRateLimitEnv(label) {
+async function makeRateLimitEnv(label, extra = {}) {
   const dir = await mkdtemp(join(tmpdir(), `fatiao-acp-${label}-`));
   const dataRoot = join(dir, 'data');
   const fakeAgyPath = join(dir, 'fake-agy.mjs');
@@ -697,7 +841,8 @@ async function makeRateLimitEnv(label) {
     resolveBinary: async () => process.execPath,
     spawnFn,
     maxConsecutiveRateLimitRetries: 3,
-    rateLimitPollIntervalMs: 30
+    rateLimitPollIntervalMs: 30,
+    ...extra
   });
   pool.__dataRoot = dataRoot;
   return {
@@ -2471,6 +2616,455 @@ async function testConsecutiveRateLimitFastFail() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 27. Slash-command defusal, dynamic available_commands_update, tool restore
+// ---------------------------------------------------------------------------
+async function testSlashCommandsWave2() {
+  section('27. Slash-command defusal + dynamic available_commands_update + tool arg restore');
+  process.env.AGY_ADVERTISE_CUSTOM_COMMAND = '1';
+  const env = await makeEnv('slash-wave2');
+  try {
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: {
+          type: 'object',
+          properties: {
+            city: { type: 'string' },
+            nested: { type: 'object', properties: { cmd: { type: 'string' } } }
+          },
+          required: ['city']
+        }
+      }
+    }];
+    const firstUser = {
+      role: 'user',
+      content: 'SLASH_PROMPT_MARK /plan and /learn and /customcmd and /stringcmd and /path/to/plan and `/plan` stay'
+    };
+    const r1 = await streamText(env.pool, {
+      sessionId: 'sess-slash',
+      messages: [firstUser],
+      tools
+    });
+    check('27 baseline slash turn answered', sseText(r1.chunks).includes('slash-ok'), sseText(r1.chunks).slice(0, 400));
+    let log = await readLog(env.logPath);
+    const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
+    const text1 = parsePromptTextLine(promptLines[0] ?? '');
+    check('27 /plan defused in session/prompt', text1.includes('/\u2060plan'), text1.slice(0, 500));
+    check('27 /learn defused in session/prompt', text1.includes('/\u2060learn'), text1.slice(0, 500));
+    check('27 dynamically advertised /customcmd defused', text1.includes('/\u2060customcmd'), text1.slice(0, 500));
+    check('27 dynamically advertised string command defused', text1.includes('/\u2060stringcmd'), text1.slice(0, 500));
+    check(
+      '27 /path/to/plan and backticked `/plan` stay untouched',
+      text1.includes('/path/to/plan') &&
+        !text1.includes('/\u2060path') &&
+        text1.includes('`/plan`'),
+      text1.slice(0, 500)
+    );
+
+    const secondUser = { role: 'user', content: 'SLASH_TOOL_MARK run tool' };
+    const r2 = await streamText(env.pool, {
+      sessionId: 'sess-slash',
+      messages: [firstUser, { role: 'assistant', content: 'slash-ok' }, secondUser],
+      tools
+    });
+    const tc = r2.chunks.find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls?.[0];
+    const argsStr = String(tc?.function?.arguments ?? '');
+    check('27 tool call emitted with restored nested arguments', Boolean(tc) && tc.function?.name === 'get_weather', JSON.stringify(r2.chunks).slice(0, 1200));
+    check(
+      '27 model-echoed slash joiners restored to /plan and /customcmd in OpenAI tool_calls',
+      argsStr.includes('"/plan"') && argsStr.includes('"/customcmd"') && !argsStr.includes('\u2060'),
+      argsStr
+    );
+    const callId = tc?.id;
+    const toolResultText = 'SLASH_RESULT: /plan /learn /customcmd /path/to/plan `/plan`';
+    const thirdMessages = [
+      firstUser,
+      { role: 'assistant', content: 'slash-ok' },
+      secondUser,
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'get_weather', arguments: argsStr } }]
+      },
+      { role: 'tool', tool_call_id: callId, name: 'get_weather', content: toolResultText }
+    ];
+    const r3 = await streamText(env.pool, { sessionId: 'sess-slash', messages: thirdMessages, tools });
+    check('27 tool continuation completed', sseText(r3.chunks).includes('slash-tool-done'), sseText(r3.chunks).slice(0, 400));
+    log = await readLog(env.logPath);
+    const resultLine = log.split('\n').find((l) => l.startsWith('SLASH_TOOL_RESULT ')) ?? '';
+    let resultText = '';
+    try { resultText = JSON.parse(resultLine.slice('SLASH_TOOL_RESULT '.length)).text; } catch { resultText = ''; }
+    check(
+      '27 resolved tool result defuses /plan /learn /customcmd',
+      resultText.includes('/\u2060plan') &&
+        resultText.includes('/\u2060learn') &&
+        resultText.includes('/\u2060customcmd'),
+      resultText
+    );
+    check(
+      '27 resolved tool result keeps /path/to/plan and backticked `/plan` untouched',
+      resultText.includes('/path/to/plan') && resultText.includes('`/plan`'),
+      resultText
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_ADVERTISE_CUSTOM_COMMAND;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 28. Multimodal prompt blocks + image-aware digests
+// ---------------------------------------------------------------------------
+async function testMultimodalPromptBlocks() {
+  section('28. Multimodal prompt blocks + image-aware message digests');
+  const pngA = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+  const pngB = Buffer.concat([pngA, Buffer.from([0])]);
+  const dataA = `data:image/png;base64,${pngA.toString('base64')}`;
+  const dataB = `data:image/png;base64,${pngB.toString('base64')}`;
+  const imageMsg = (text, data) => ({
+    role: 'user',
+    content: [
+      ...(text ? [{ type: 'text', text }] : []),
+      { type: 'image_url', image_url: { url: data } }
+    ]
+  });
+
+  process.env.AGY_IMAGE_PROMPT = '1';
+  const env = await makeEnv('images-wave2');
+  try {
+    const firstUser = imageMsg('IMAGE_TURN_ONE', dataA);
+    const r1 = await streamText(env.pool, { sessionId: 'sess-img', messages: [firstUser] });
+    const reply1 = sseText(r1.chunks);
+    check('28 image turn answered HTTP 200', r1.res.status === 200 && reply1.includes('reply-'), reply1.slice(0, 300));
+    let log = await readLog(env.logPath);
+    let blocks = parsePromptBlocks(log);
+    const firstBlocks = blocks[0] ?? [];
+    const firstImage = firstBlocks.find((b) => b.type === 'image');
+    check(
+      '28 promptCapabilities.image emits image block with mimeType/data alongside text',
+      firstImage?.mimeType === 'image/png' &&
+        firstImage?.data === pngA.toString('base64') &&
+        firstBlocks.some((b) => b.type === 'text' && b.text.includes('IMAGE_TURN_ONE')),
+      JSON.stringify(firstBlocks).slice(0, 800)
+    );
+
+    const imageOnly = imageMsg('', dataB);
+    const r2 = await streamText(env.pool, {
+      sessionId: 'sess-img',
+      messages: [firstUser, { role: 'assistant', content: reply1 }, imageOnly]
+    });
+    check('28 image-only warm follow-up not empty and answered', r2.res.status === 200 && sseText(r2.chunks).length > 0, sseText(r2.chunks).slice(0, 300));
+    log = await readLog(env.logPath);
+    blocks = parsePromptBlocks(log);
+    const warmBlocks = blocks[1] ?? [];
+    const warmImage = warmBlocks.find((b) => b.type === 'image');
+    check(
+      '28 image-only warm follow-up sends image block (not dropped as empty)',
+      blocks.length === 2 &&
+        warmImage?.mimeType === 'image/png' &&
+        warmImage?.data === pngB.toString('base64') &&
+        !warmBlocks.some((b) => b.type === 'text' && b.text.trim().length === 0),
+      JSON.stringify(warmBlocks).slice(0, 800)
+    );
+    check(
+      '28 image-only warm follow-up performed no continuation or reopen',
+      (log.match(/^PROMPT /gm) ?? []).length === 2 &&
+        (log.match(/SESSION_NEW/g) ?? []).length === 1,
+      log.slice(0, 2500)
+    );
+
+    const digestA = imageMsg('SAME_TEXT_IMAGE_DIGEST', dataA);
+    const digestB = imageMsg('SAME_TEXT_IMAGE_DIGEST', dataB);
+    const beforeDigestLog = log;
+    const rA = await streamText(env.pool, { sessionId: 'sess-img-digest', messages: [digestA] });
+    check('28 digest baseline answered', sseText(rA.chunks).includes('reply-'), sseText(rA.chunks).slice(0, 200));
+    const rB = await streamText(env.pool, { sessionId: 'sess-img-digest', messages: [digestB] });
+    check('28 changed-image turn answered', sseText(rB.chunks).includes('reply-'), sseText(rB.chunks).slice(0, 200));
+    const digestLog = await readLog(env.logPath);
+    const sessionNewDelta =
+      (digestLog.match(/SESSION_NEW/g) ?? []).length -
+      (beforeDigestLog.match(/SESSION_NEW/g) ?? []).length;
+    check('28 identical text with different images triggers cold reopen (distinct digests)', sessionNewDelta === 2, `SESSION_NEW delta=${sessionNewDelta}`);
+    const digestBlocks = parsePromptBlocks(digestLog);
+    check(
+      '28 changed-image reopen sends second image block',
+      digestBlocks.some((bs) => bs.some((b) => b.type === 'image' && b.data === pngB.toString('base64'))),
+      JSON.stringify(digestBlocks).slice(-800)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_IMAGE_PROMPT;
+  }
+
+  const envOff = await makeEnv('images-off-wave2');
+  try {
+    const res = await callPool(envOff.pool, {
+      sessionId: 'sess-img-off',
+      messages: [imageMsg('IMAGE_OFF_MARK', dataA)]
+    });
+    check('28 image-off turn returns HTTP 200', res.status === 200, String(res.status));
+    await res.text();
+    const logOff = await readLog(envOff.logPath);
+    const offBlocks = parsePromptBlocks(logOff)[0] ?? [];
+    check(
+      '28 promptCapabilities.image:false emits zero image blocks',
+      offBlocks.length > 0 && offBlocks.every((b) => b.type !== 'image'),
+      JSON.stringify(offBlocks).slice(0, 800)
+    );
+    check(
+      '28 promptCapabilities.image:false emits text placeholder',
+      offBlocks.some(
+        (b) => b.type === 'text' && b.text.includes('[Image omitted: image input is not supported by this model]')
+      ),
+      JSON.stringify(offBlocks).slice(0, 800)
+    );
+  } finally {
+    await envOff.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 29. Cross-process session/resume parking, delta send, fallback, disposeAll
+// ---------------------------------------------------------------------------
+async function testCrossProcessSessionResume() {
+  section('29. Cross-process session/resume parking + delta + fallback + disposeAll');
+  process.env.AGY_SESSION_RESUME = '1';
+  process.env.AGY_CONFIG_OPTIONS = '1';
+  const env = await makeEnv('resume-wave2', 1, { resumeTtlMs: 60000, maxParkedSessions: 4 });
+  try {
+    const extra = { model: 'gemini-4-pro', reasoning_effort: 'high' };
+    const firstUser = { role: 'user', content: 'RESUME_TURN_ONE' };
+    const r1 = await streamText(env.pool, { sessionId: 'resume-A', messages: [firstUser], extra });
+    const reply1 = sseText(r1.chunks);
+    check('29 initial resumable turn answered', reply1.includes('reply-'), reply1.slice(0, 300));
+    const entryA = env.pool.sessions.get('resume-A');
+    const cwdA = entryA?.cwd ?? '';
+    const pidA = entryA?.client.pid;
+    const sidA = entryA?.acpSessionId;
+    check('29 initial entry has session id and scratch cwd', Boolean(entryA) && Boolean(sidA) && Boolean(cwdA), JSON.stringify({ sidA, cwdA }));
+    check('29 initial scratch cwd exists', Boolean(cwdA) && (await pathExists(cwdA)));
+
+    const rB = await streamText(env.pool, {
+      sessionId: 'resume-B',
+      messages: [{ role: 'user', content: 'RESUME_B_TURN' }],
+      extra
+    });
+    check('29 neighbor turn answered', sseText(rB.chunks).includes('reply-'), sseText(rB.chunks).slice(0, 300));
+    const evictedA = await waitFor(() => !env.pool.sessions.has('resume-A'), 3000);
+    check('29 idle resumable session evicted from sessions', evictedA && env.pool.sessions.has('resume-B'), [...env.pool.sessions.keys()].join(','));
+    check('29 parked resumable cwd kept on disk after eviction', await pathExists(cwdA));
+    const cwdB = env.pool.sessions.get('resume-B')?.cwd ?? '';
+    check('29 neighbor has distinct cwd', Boolean(cwdB) && cwdB !== cwdA);
+
+    const followMessages = [
+      firstUser,
+      { role: 'assistant', content: reply1 },
+      { role: 'user', content: 'RESUME_TURN_TWO_DELTA' }
+    ];
+    const r2 = await streamText(env.pool, {
+      sessionId: 'resume-A',
+      messages: followMessages,
+      extra
+    });
+    check('29 resumed follow-up answered', sseText(r2.chunks).includes('reply-'), sseText(r2.chunks).slice(0, 300));
+    const entryA2 = env.pool.sessions.get('resume-A');
+    check(
+      '29 resumed session runs in fresh process with same cwd',
+      Boolean(entryA2) &&
+        entryA2?.cwd === cwdA &&
+        entryA2?.client.pid !== pidA &&
+        entryA2?.acpSessionId === sidA,
+      JSON.stringify({ cwd: entryA2?.cwd, pid: entryA2?.client.pid, pidA, sid: entryA2?.acpSessionId, sidA })
+    );
+    const log = await readLog(env.logPath);
+    const resumeLine = log.split('\n').find((l) => l.startsWith('SESSION_RESUME ')) ?? '';
+    check(
+      '29 session/resume invoked with original sessionId and cwd',
+      resumeLine.includes(`sessionId=${sidA}`) && resumeLine.includes(`cwd=${cwdA}`),
+      resumeLine.slice(0, 1000)
+    );
+    check(
+      '29 resume path adds no third session/new',
+      (log.match(/SESSION_NEW/g) ?? []).length === 2,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+    const prompts = log.split('\n').filter((l) => l.startsWith('PROMPT ')).map(parsePromptTextLine);
+    const lastPrompt = prompts[prompts.length - 1] ?? '';
+    check(
+      '29 resumed turn sends only delta user message',
+      lastPrompt.includes('RESUME_TURN_TWO_DELTA') &&
+        !lastPrompt.includes('RESUME_TURN_ONE') &&
+        !lastPrompt.includes('RESUME_B_TURN'),
+      lastPrompt.slice(0, 600)
+    );
+    const afterResume = log.slice(log.indexOf('SESSION_RESUME '));
+    const configLines = afterResume.split('\n').filter((l) => l.startsWith('SET_CONFIG_OPTION '));
+    check(
+      '29 resumed session re-applies model config even when catalog matches',
+      configLines.some((l) => l.includes('category=model') && l.includes('value=gemini-4-pro')),
+      configLines.join('\n') || afterResume.slice(0, 2000)
+    );
+    check(
+      '29 resumed session re-applies effort config',
+      configLines.some((l) => l.includes('category=thought_level') && l.includes('value=high')),
+      configLines.join('\n') || afterResume.slice(0, 2000)
+    );
+
+    const parkedBCwdKept = await pathExists(cwdB);
+    check('29 neighbor became parked with cwd retained', parkedBCwdKept);
+    await env.pool.disposeAll();
+    check('29 disposeAll removes active resumed cwd', !(await pathExists(cwdA)));
+    check('29 disposeAll removes parked cwd directory', !(await pathExists(cwdB)));
+    let wsLeft = [];
+    try { wsLeft = await readdir(join(env.dataRoot, 'acp-workspaces')); } catch { wsLeft = []; }
+    check('29 disposeAll leaves zero workspace directories', wsLeft.length === 0, wsLeft.join(','));
+  } finally {
+    await env.cleanup();
+  }
+
+  process.env.AGY_SESSION_RESUME_FAIL = '1';
+  const envFail = await makeEnv('resume-fail-wave2', 1, { resumeTtlMs: 60000 });
+  try {
+    const extra = { model: 'gemini-4-pro', reasoning_effort: 'high' };
+    const firstUser = { role: 'user', content: 'RESUME_FAIL_TURN_ONE' };
+    const r1 = await streamText(envFail.pool, { sessionId: 'resume-F', messages: [firstUser], extra });
+    const reply1 = sseText(r1.chunks);
+    check('29 fallback baseline answered', reply1.includes('reply-'), reply1.slice(0, 300));
+    await streamText(envFail.pool, {
+      sessionId: 'resume-F-NEIGHBOR',
+      messages: [{ role: 'user', content: 'RESUME_FAIL_NEIGHBOR' }],
+      extra
+    });
+    const evicted = await waitFor(() => !envFail.pool.sessions.has('resume-F'), 3000);
+    check('29 fallback baseline parked', evicted, [...envFail.pool.sessions.keys()].join(','));
+    const followMessages = [
+      firstUser,
+      { role: 'assistant', content: reply1 },
+      { role: 'user', content: 'RESUME_FAIL_TURN_TWO' }
+    ];
+    const r2 = await streamText(envFail.pool, { sessionId: 'resume-F', messages: followMessages, extra });
+    check('29 resume-failure fallback follow-up answered', sseText(r2.chunks).includes('reply-'), sseText(r2.chunks).slice(0, 300));
+    const log = await readLog(envFail.logPath);
+    check('29 session/resume RPC was attempted and failed', log.includes('SESSION_RESUME_FAIL'), log.slice(0, 3000));
+    check(
+      '29 failed resume transparently falls back to session/new',
+      (log.match(/SESSION_NEW/g) ?? []).length === 3,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+    const prompts = log.split('\n').filter((l) => l.startsWith('PROMPT ')).map(parsePromptTextLine);
+    const lastPrompt = prompts[prompts.length - 1] ?? '';
+    check(
+      '29 fallback replays full history in cold prompt',
+      lastPrompt.includes('RESUME_FAIL_TURN_ONE') && lastPrompt.includes('RESUME_FAIL_TURN_TWO'),
+      lastPrompt.slice(0, 800)
+    );
+  } finally {
+    await envFail.cleanup();
+    delete process.env.AGY_SESSION_RESUME_FAIL;
+    delete process.env.AGY_SESSION_RESUME;
+    delete process.env.AGY_CONFIG_OPTIONS;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 30. Expanded log monitor & overload banner / error types
+// ---------------------------------------------------------------------------
+async function testExpandedLogMonitorAndBanner() {
+  section('30. Expanded log monitor (503/400/precheck-429) + overload banner');
+  const env = await makeRateLimitEnv('log-signals-wave2');
+  try {
+    const res503 = await callPool(env.pool, {
+      sessionId: 'log-503',
+      messages: [{ role: 'user', content: 'LOG_NO_CAPACITY_BEFORE_MARK' }]
+    });
+    const ct503 = res503.headers.get('content-type') ?? '';
+    const body503 = await res503.json().catch(() => ({}));
+    check('30 503 no-capacity before output returns HTTP 503 JSON', res503.status === 503 && ct503.includes('application/json'), `${res503.status} ${ct503}`);
+    check('30 503 JSON carries E_ACP_OVERLOADED', body503?.error?.code === 'E_ACP_OVERLOADED', JSON.stringify(body503));
+    check('30 503 JSON type is overloaded_error', body503?.error?.type === 'overloaded_error', JSON.stringify(body503));
+
+    const after = await streamText(env.pool, {
+      sessionId: 'log-503-after',
+      messages: [{ role: 'user', content: 'LOG_NO_CAPACITY_AFTER_OUTPUT_MARK' }]
+    });
+    check(
+      '30 503 no-capacity after visible output is ignored and turn completes HTTP 200',
+      after.res.status === 200 &&
+        sseText(after.chunks).includes('PARTIAL_OK') &&
+        after.chunks.some((c) => c.done === true) &&
+        after.chunks.some((c) => c.choices?.[0]?.finish_reason === 'stop'),
+      after.text.slice(0, 800)
+    );
+
+    const res400 = await callPool(env.pool, {
+      sessionId: 'log-400',
+      messages: [{ role: 'user', content: 'LOG_CONTENT_SAFETY_MARK' }]
+    });
+    const ct400 = res400.headers.get('content-type') ?? '';
+    const body400 = await res400.json().catch(() => ({}));
+    check('30 content_safety_400 log returns immediate HTTP 400 JSON', res400.status === 400 && ct400.includes('application/json'), `${res400.status} ${ct400}`);
+    check('30 content_safety_400 JSON carries E_ACP_CONTENT_FILTER', body400?.error?.code === 'E_ACP_CONTENT_FILTER', JSON.stringify(body400));
+    check('30 content_safety_400 JSON type is content_filter', body400?.error?.type === 'content_filter', JSON.stringify(body400));
+
+    const resGeneric400 = await callPool(env.pool, {
+      sessionId: 'log-generic-400',
+      messages: [{ role: 'user', content: 'LOG_GENERIC_400_MARK' }]
+    });
+    const bodyGeneric400 = await resGeneric400.json().catch(() => ({}));
+    check(
+      '30 generic non-safety HTTP 400 returns HTTP 400 E_ACP_UPSTREAM_ERROR (not content filter)',
+      resGeneric400.status === 400 &&
+        bodyGeneric400?.error?.code === 'E_ACP_UPSTREAM_ERROR' &&
+        bodyGeneric400?.error?.code !== 'E_ACP_CONTENT_FILTER',
+      `${resGeneric400.status} ${JSON.stringify(bodyGeneric400)}`
+    );
+
+    const res429 = await callPool(env.pool, {
+      sessionId: 'log-429',
+      messages: [{ role: 'user', content: 'LOG_PRECHECK_429_MARK' }]
+    });
+    const ct429 = res429.headers.get('content-type') ?? '';
+    const body429 = await res429.json().catch(() => ({}));
+    check('30 precheck_429 + precheck_fallback returns immediate HTTP 429 JSON', res429.status === 429 && ct429.includes('application/json'), `${res429.status} ${ct429}`);
+    check('30 precheck 429 JSON carries E_ACP_RATE_LIMITED', body429?.error?.code === 'E_ACP_RATE_LIMITED', JSON.stringify(body429));
+    check('30 precheck 429 JSON type is rate_limit_error', body429?.error?.type === 'rate_limit_error', JSON.stringify(body429));
+
+    const banner = await callPool(env.pool, {
+      sessionId: 'log-banner-overload',
+      messages: [{ role: 'user', content: 'BANNER_OVERLOAD_MARK' }]
+    });
+    const ctBanner = banner.headers.get('content-type') ?? '';
+    const bodyBanner = await banner.json().catch(() => ({}));
+    check('30 high-traffic warning banner returns HTTP 503 JSON', banner.status === 503 && ctBanner.includes('application/json'), `${banner.status} ${ctBanner}`);
+    check('30 high-traffic banner carries E_ACP_OVERLOADED', bodyBanner?.error?.code === 'E_ACP_OVERLOADED', JSON.stringify(bodyBanner));
+    check('30 high-traffic banner type is overloaded_error', bodyBanner?.error?.type === 'overloaded_error', JSON.stringify(bodyBanner));
+  } finally {
+    await env.cleanup();
+  }
+
+  const envNoRetry = await makeRateLimitEnv('log-signals-no429', { maxConsecutiveRateLimitRetries: 0 });
+  try {
+    const res = await callPool(envNoRetry.pool, {
+      sessionId: 'log-400-disabled-counter',
+      messages: [{ role: 'user', content: 'LOG_CONTENT_SAFETY_MARK' }]
+    });
+    const body = await res.json().catch(() => ({}));
+    check(
+      '30 log monitor still catches content_filter when consecutive-429 counter is disabled',
+      res.status === 400 && body?.error?.code === 'E_ACP_CONTENT_FILTER',
+      `${res.status} ${JSON.stringify(body)}`
+    );
+  } finally {
+    await envNoRetry.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -2498,6 +3092,10 @@ async function main() {
   await testBannersCatalogConfigAndSetModelErrors();
   await testEmptyRecoverySystemAppendAndWorkspace();
   await testConsecutiveRateLimitFastFail();
+  await testSlashCommandsWave2();
+  await testMultimodalPromptBlocks();
+  await testCrossProcessSessionResume();
+  await testExpandedLogMonitorAndBanner();
 }
 
 main()

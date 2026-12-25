@@ -8,7 +8,13 @@
 
 export type AcpBannerError = {
   status: number;
-  code: 'E_ACP_UPSTREAM_ERROR' | 'E_ACP_UNAVAILABLE' | 'E_ACP_RATE_LIMITED' | 'E_ACP_AUTH_REQUIRED';
+  code:
+    | 'E_ACP_UPSTREAM_ERROR'
+    | 'E_ACP_UNAVAILABLE'
+    | 'E_ACP_RATE_LIMITED'
+    | 'E_ACP_AUTH_REQUIRED'
+    | 'E_ACP_OVERLOADED'
+    | 'E_ACP_CONTENT_FILTER';
   message: string;
   retryable: boolean;
 };
@@ -35,6 +41,60 @@ export function isAgyRateLimitRetryLogLine(line: string): boolean {
   return /\bHTTP\s*429\b|\bcode\s*429\b|\bRESOURCE_EXHAUSTED\b|\bResourceExhausted\b/i.test(text);
 }
 
+export function isAgyNoCapacityLogLine(line: string): boolean {
+  if (typeof line !== 'string' || line.length === 0) return false;
+  if (!/\bno capacity available for model\b/i.test(line)) return false;
+  return (
+    /\b(?:HTTP\s*503|code\s*503|Unavailable)\b/i.test(line) ||
+    /\bretrying\s+in\b/i.test(line) ||
+    /\bagent executor error\b/i.test(line)
+  );
+}
+
+export function isAgyContentSafetyLogLine(line: string): boolean {
+  if (typeof line !== 'string' || line.trim().length === 0) return false;
+  return /\bA response attempt was blocked by content safety filters\b/i.test(line);
+}
+
+export type AcpLogSignal = {
+  kind: 'rate_limit_retry' | 'no_capacity_503' | 'content_safety_400' | 'precheck_429' | 'precheck_fallback';
+  detail: string;
+};
+
+const ACP_GLOG_PREFIX = /^\s*[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\s\]]+:\d+\]\s*/;
+
+export function classifyAcpLogLine(line: string): AcpLogSignal | null {
+  if (typeof line !== 'string') return null;
+  const message = line.replace(ACP_GLOG_PREFIX, '').trim();
+  if (!message) return null;
+
+  if (isAgyContentSafetyLogLine(message)) {
+    return { kind: 'content_safety_400', detail: message };
+  }
+  if (isAgyNoCapacityLogLine(message)) {
+    return { kind: 'no_capacity_503', detail: message };
+  }
+  if (isAgyRateLimitRetryLogLine(message)) {
+    return { kind: 'rate_limit_retry', detail: message };
+  }
+
+  if (/Monitor\s+sir_flash_lite\s+FINISHED:/i.test(message)) {
+    const reasonMatch = /reason="((?:[^"\\]|\\.)*)"/i.exec(message);
+    if (reasonMatch) {
+      const reason = reasonMatch[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      if (/\bcode\s*429\b|\bRESOURCE_?EXHAUSTED\b/i.test(reason)) {
+        return { kind: 'precheck_429', detail: reason };
+      }
+    }
+  }
+
+  if (/(?:^|:\s*)parent sir_flash_lite failed(?:,\s*running it anyway)?\s*$/.test(message)) {
+    return { kind: 'precheck_fallback', detail: message.trim() };
+  }
+
+  return null;
+}
+
 function bannerError(
   status: number,
   code: AcpBannerError['code'],
@@ -52,10 +112,17 @@ export function detectAgyWarningBanner(text: string): AcpBannerError | null {
   const firstLine = lines[0].trim();
   if (!firstLine.startsWith('⚠')) return null;
 
+  const hasContentSafetyRefusal =
+    /\bA response attempt was blocked by content safety filters\b/i.test(normalized);
   for (const line of lines.slice(1)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (!isAgyNoticeMetadataLine(trimmed)) return null;
+    if (
+      !isAgyNoticeMetadataLine(trimmed) &&
+      !/^A response attempt was blocked by content safety filters\b/i.test(trimmed)
+    ) {
+      return null;
+    }
   }
 
   if (/^⚠\s+failed to construct executor\b/i.test(firstLine)) {
@@ -76,6 +143,45 @@ export function detectAgyWarningBanner(text: string): AcpBannerError | null {
   }
   if (/^⚠\s+(?:PERMISSION_DENIED\b|This service has been disabled\b|Verification Required\b)/i.test(firstLine)) {
     return bannerError(403, 'E_ACP_AUTH_REQUIRED', firstLine, false);
+  }
+  if (/^⚠\s+Our servers are experiencing high traffic right now\b/i.test(firstLine)) {
+    return bannerError(503, 'E_ACP_OVERLOADED', firstLine, true);
+  }
+  if (/^⚠\s+(?:UNAUTHENTICATED\b|Authentication expired\b)/i.test(firstLine)) {
+    return bannerError(401, 'E_ACP_AUTH_REQUIRED', firstLine, false);
+  }
+  if (hasContentSafetyRefusal) {
+    return bannerError(400, 'E_ACP_CONTENT_FILTER', firstLine, false);
+  }
+
+  const generic = /^⚠\s+([A-Z][A-Z0-9_]*)\s+\(code\s+(\d{3})\):\s*(.*)$/.exec(firstLine);
+  if (generic) {
+    const statusCode = Number(generic[2]);
+    const detail = generic[3] ?? '';
+    if (/\bcontent safety filters?\b/i.test(detail)) {
+      return bannerError(400, 'E_ACP_CONTENT_FILTER', firstLine, false);
+    }
+    if (statusCode === 429) {
+      return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
+    }
+    if (statusCode === 401 || statusCode === 403) {
+      return bannerError(statusCode, 'E_ACP_AUTH_REQUIRED', firstLine, false);
+    }
+    if (statusCode === 503) {
+      const overloaded = /\bno capacity available\b/i.test(detail);
+      return bannerError(
+        503,
+        overloaded ? 'E_ACP_OVERLOADED' : 'E_ACP_UNAVAILABLE',
+        firstLine,
+        true
+      );
+    }
+    if (statusCode === 400) {
+      return bannerError(400, 'E_ACP_UPSTREAM_ERROR', firstLine, false);
+    }
+    if (statusCode >= 500) {
+      return bannerError(502, 'E_ACP_UPSTREAM_ERROR', firstLine, true);
+    }
   }
   return null;
 }

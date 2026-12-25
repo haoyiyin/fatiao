@@ -11,6 +11,7 @@
  * No electron imports: transitively bundled into agentWorker.js.
  */
 import { createHash } from 'node:crypto';
+import { hardenToolSchemaForAgy } from './acpToolSchema.js';
 
 export const ACP_ALWAYS_LOAD_META_KEY = 'antigravity/alwaysLoad';
 export const ACP_TOOL_TOKEN_BUDGET = 18_000;
@@ -51,20 +52,21 @@ export function prepareToolSchemaForAgy(
   schema: Record<string, unknown>
 ): { schema: Record<string, unknown>; declaredToolSummary: boolean; requiredToolSummary: boolean } {
   const safeSchema: Record<string, unknown> = isPlainObject(schema) ? schema : {};
-  const properties = safeSchema.properties;
+  const hardenedSchema = hardenToolSchemaForAgy(safeSchema);
+  const properties = hardenedSchema.properties;
   const declaredToolSummary = Boolean(
     properties &&
       typeof properties === 'object' &&
       Object.prototype.hasOwnProperty.call(properties, 'toolSummary')
   );
   const requiredToolSummary =
-    Array.isArray(safeSchema.required) && safeSchema.required.includes('toolSummary');
+    Array.isArray(hardenedSchema.required) && hardenedSchema.required.includes('toolSummary');
   if (!requiredToolSummary) {
-    return { schema: schema, declaredToolSummary, requiredToolSummary };
+    return { schema: hardenedSchema, declaredToolSummary, requiredToolSummary };
   }
-  const required = (safeSchema.required as unknown[]).filter((entry) => entry !== 'toolSummary');
+  const required = (hardenedSchema.required as unknown[]).filter((entry) => entry !== 'toolSummary');
   return {
-    schema: { ...safeSchema, required },
+    schema: { ...hardenedSchema, required },
     declaredToolSummary,
     requiredToolSummary
   };

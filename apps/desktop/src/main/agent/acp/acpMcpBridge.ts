@@ -23,6 +23,10 @@ import {
   fitMcpTools,
   prepareToolSchemaForAgy
 } from './acpToolBudget.js';
+import {
+  DEFAULT_ACP_SLASH_COMMANDS,
+  restoreAcpSlashCommands
+} from './acpSlashCommands.js';
 
 export const ACP_MCP_SERVER_NAME = 'fatiao_client_tools';
 
@@ -62,6 +66,7 @@ export interface AcpMcpBridgeHandle {
   readonly url: string;
   readonly bearer: string;
   setTools(tools: OpenAIToolDef[]): void;
+  setSlashCommands?(commands: Iterable<string>): void;
   getRegisteredToolNames(): string[];
   beginTurn(onToolCall?: (tc: CapturedToolCall) => void, opts?: BeginTurnOptions): void;
   takeCapturedToolCalls(): CapturedToolCall[];
@@ -107,6 +112,7 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
   private agyNameToClientName = new Map<string, string>();
   private clientToolMeta = new Map<string, ToolSummaryFlags>();
   private capturedCalls: CapturedToolCall[] = [];
+  private slashCommands: string[] = [...DEFAULT_ACP_SLASH_COMMANDS];
   private onToolCall: ((tc: CapturedToolCall) => void) | undefined;
   private suspendMode = false;
   private pendingCalls = new Map<string, PendingToolCall>();
@@ -161,6 +167,14 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     this.agyNameToClientName = agyNameToClientName;
     this.clientToolMeta = clientToolMeta;
     this.currentTools = fitMcpTools(rawTools, ACP_TOOL_TOKEN_BUDGET);
+  }
+
+  setSlashCommands(commands: Iterable<string>): void {
+    const next: string[] = [];
+    for (const command of commands) {
+      if (typeof command === 'string' && command.length > 0) next.push(command);
+    }
+    this.slashCommands = next;
   }
 
   getRegisteredToolNames(): string[] {
@@ -443,6 +457,7 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
             args = { ...args, toolSummary: clientName };
           }
         }
+        args = restoreAcpSlashCommands(args, this.slashCommands);
         const call: CapturedToolCall = {
           id: `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
           name: clientName,
