@@ -16,10 +16,13 @@
 // sandboxed worker's hook lookalike only when the pack itself runs there), and
 // the worker only receives the public prompt appendix string.
 
+import { isAbsolute, resolve } from 'node:path'
+
 import { z } from 'zod'
 import type { AgentEvent } from '../../agent/types'
 import { getCurrentAgentSessionId } from '../../agent/runContext'
 import { getTool, register } from '../../tools/registry'
+import { resolveSessionCwd } from '../../session/store'
 import { isMainChatId } from '../../session/paths'
 import {
   channelOnboardingState,
@@ -368,7 +371,7 @@ const SendFileSchema = z.object({
   path: z
     .string()
     .min(1)
-    .describe('Absolute path of the local file to send to the current IM chat.'),
+    .describe('Absolute path or session-workspace-relative path of the local file to send to the current IM chat.'),
   caption: z.string().optional().describe('Optional caption sent with the file.'),
 })
 
@@ -380,7 +383,7 @@ export function registerChannelTools(): void {
   register({
     name: 'channel.send_file',
     description:
-      '在当前外部渠道会话（飞书/Lark、QQ、Signal、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
+      '在当前外部渠道会话（QQ、Signal、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
     schema: SendFileSchema,
     fn: async (args: unknown) => {
       const sessionId = getCurrentAgentSessionId()
@@ -395,8 +398,20 @@ export function registerChannelTools(): void {
       if (typeof sendFile !== 'function') {
         return { ok: false as const, message: '当前渠道不支持发送文件' }
       }
+      let sendArgs = args
+      const argsObj =
+        args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined
+      const rawPath = typeof argsObj?.path === 'string' ? argsObj.path : ''
+      if (rawPath && !isAbsolute(rawPath)) {
+        try {
+          const cwd = resolveSessionCwd(sessionId, mgr.dataRoot)
+          if (cwd) sendArgs = { ...argsObj, path: resolve(cwd, rawPath) }
+        } catch {
+          /* keep the raw path on cwd resolution failure; the channel decides */
+        }
+      }
       try {
-        const result = await sendFile(args, { sessionId })
+        const result = await sendFile(sendArgs, { sessionId })
         return { ok: true as const, value: result }
       } catch (error) {
         return {
