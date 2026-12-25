@@ -168,17 +168,19 @@ export function createRuntime(deps) {
    * record, stops its runner, clears its sessions and releases its binding, so
    * two pollers never fight over the same token (HTTP 409).
    */
-  async function takeoverDuplicateCredential(targetId, { token, botUserId } = {}) {
+  async function takeoverDuplicateCredential(targetId, { token, botUserId, targetLabel } = {}) {
     const target = str(targetId)
     const tok = str(token).trim()
     const uid = idStr(botUserId)
     if (!tok && !uid) return []
+    const toName = String(targetLabel || target || '其他 Bot')
     const taken = []
     for (const other of listBots()) {
       if (!other || other.id === target) continue
       const sameToken = tok !== '' && str(other.secret?.token).trim() === tok
       const sameUser = uid !== '' && str(other.botUserId) === uid
       if (!sameToken && !sameUser) continue
+      const fromName = String(other.label || other.id)
       taken.push(other.id)
       await stopBot(other.id)
       try {
@@ -196,13 +198,40 @@ export function createRuntime(deps) {
       try {
         deps.releaseBindingForAccount?.(channel, other.id, {
           toAccountId: target,
-          detail: `Telegram ${sameToken ? '令牌' : 'Bot'} 已改由「${target || '其他 Bot'}」使用，原账号「${other.id}」已解绑`,
+          detail: `Telegram ${sameToken ? '令牌' : 'Bot'} 已改由「${toName}」使用，原账号「${fromName}」已解绑`,
         })
       } catch (e) {
         warnOnce(`takeover-binding:${other.id}`, `releaseBindingForAccount failed: ${describeError(e)}`)
       }
     }
     return taken
+  }
+
+  /** Startup self-heal: one Telegram token may only live on one bot record.
+   *  Keeps the newest record (createdAt, later row on tie) and takes over the duplicates. */
+  async function dedupeExistingTokens() {
+    const groups = new Map()
+    for (const bot of listBots()) {
+      const token = str(bot?.secret?.token).trim()
+      if (!token) continue
+      const list = groups.get(token) || []
+      list.push(bot)
+      groups.set(token, list)
+    }
+    for (const [token, bots] of groups) {
+      if (bots.length <= 1) continue
+      let winner = null
+      let winnerCreatedAt = -Infinity
+      for (const bot of bots) {
+        const createdAt = Number(bot.createdAt) || 0
+        if (!winner || createdAt >= winnerCreatedAt) {
+          winner = bot
+          winnerCreatedAt = createdAt
+        }
+      }
+      if (!winner) continue
+      await takeoverDuplicateCredential(winner.id, { token, targetLabel: winner.label })
+    }
   }
 
   function requestedToken(input) {
@@ -448,7 +477,7 @@ export function createRuntime(deps) {
     const signal = runner.abort?.signal
     // A duplicate record with the same token must be gone before this runner can
     // poll/deleteWebhook on it; getMe later resolves same-botUserId collisions.
-    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId })
+    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId, targetLabel: bot.label })
     const webhook = boundedSignal(signal, WEBHOOK_TIMEOUT_MS)
     try {
       // https://core.telegram.org/bots/api#deletewebhook — a leftover webhook makes
@@ -464,7 +493,7 @@ export function createRuntime(deps) {
     const me = await getMe({ baseUrl: cfg.baseUrl, token: bot.secret.token, signal })
     const userId = idStr(me?.id)
     const username = str(me?.username)
-    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: userId })
+    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: userId, targetLabel: bot.label })
     if (bot.botUserId !== userId || bot.botUsername !== username) {
       patchBotRuntime(dataDir(), bot.id, { botUserId: userId, botUsername: username })
     }
@@ -729,9 +758,10 @@ export function createRuntime(deps) {
       await takeoverDuplicateCredential(predictedId, {
         token: requestedToken(input),
         botUserId: str(input?.botUserId),
+        targetLabel: str(input?.label),
       })
       const added = addBot(dataDir(), input)
-      await takeoverDuplicateCredential(added.id, { token: added.secret.token, botUserId: added.botUserId })
+      await takeoverDuplicateCredential(added.id, { token: added.secret.token, botUserId: added.botUserId, targetLabel: added.label })
       await syncRunners()
       return botsForUi(listBots())
     },
@@ -745,9 +775,13 @@ export function createRuntime(deps) {
         patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'botUserId')
           ? str(patch.botUserId)
           : str(current?.botUserId)
-      await takeoverDuplicateCredential(botId, { token: candidateToken, botUserId: candidateUserId })
+      await takeoverDuplicateCredential(botId, {
+        token: candidateToken,
+        botUserId: candidateUserId,
+        targetLabel: str(patch?.label) || str(current?.label),
+      })
       const bot = updateBot(dataDir(), botId, patch)
-      await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId })
+      await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId, targetLabel: bot.label })
       if (bot.enabled === true && bot.secret.token && !readConfig().enabled) store.writeConfig({ enabled: true })
       await restartBot(str(botId))
       return botsForUi(listBots())
@@ -827,8 +861,13 @@ export function createRuntime(deps) {
     return fn(args)
   }
 
+  async function start() {
+    await dedupeExistingTokens()
+    return syncRunners()
+  }
+
   return {
-    start: () => syncRunners(),
+    start,
     stop: () => stopAll(),
     status,
     service,

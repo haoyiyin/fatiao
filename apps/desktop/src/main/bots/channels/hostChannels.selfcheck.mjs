@@ -1785,6 +1785,44 @@ await check('G3c QQ pairer.onBound adopts duplicate appId and releases the previ
   }
 })
 
+await check('G3d QQ start self-heals duplicate appId records: keeps newest, removes older, unbinds host, readable bot-taken', async () => {
+  const qIndex = await import(pathToFileURL(join(HERE, 'qq', 'index.js')).href)
+  const qBots = await import(pathToFileURL(join(HERE, 'qq', 'bots.js')).href)
+  const root = mkroot('fatiao-qq-start-dedupe-')
+  writeJson(join(root, 'bots', 'channels', 'config.json'), { enabled: false })
+  const { channelsRoot, deps } = qqOfflineHarness(root)
+  const dir = join(channelsRoot, 'qq')
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  writeJson(join(dir, 'bots.json'), {
+    version: 1,
+    bots: [
+      { id: 'q-old', label: '旧账号', appId: 'app-start-dup', appSecret: 'old-secret', enabled: false, createdAt: 100 },
+      { id: 'q-new', label: '新账号', appId: 'app-start-dup', appSecret: 'new-secret', enabled: false, createdAt: 200 },
+    ],
+  })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'qq', accountId: 'q-old' })
+  bindingsMod.bind(channelsRoot, { botId: 'host-new', channel: 'qq', accountId: 'q-new' })
+  const runtime = qIndex.createRuntime(deps)
+  try {
+    runtime.start()
+    const bots = qBots.readBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), ['q-new'], 'start must keep the newer QQ bot and remove the older duplicate')
+    assert.equal(bots[0].label, '新账号')
+    assert.equal(bindingsMod.bindingForAccount(channelsRoot, 'qq', 'q-old'), null, 'older host bot account binding must be released')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'older host bot must be unbound')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-new')?.accountId, 'q-new', 'newer host bot keeps its binding')
+    const events = readJson(join(channelsRoot, 'events.json'))?.events || []
+    const taken = events.find(
+      (e) => e.channel === 'qq' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'host-new',
+    )
+    assert.ok(taken, `readable bot-taken event missing: ${JSON.stringify(events)}`)
+    assert.ok(taken.detail.includes('新账号'), `bot-taken detail must name the new bot: ${taken.detail}`)
+    assert.ok(taken.detail.includes('旧账号'), `bot-taken detail must name the replaced bot: ${taken.detail}`)
+  } finally {
+    runtime.stop()
+  }
+})
+
 await check('G4 QQ token cache isolates secrets per appId and clearTokenCache evicts all appId entries', async () => {
   const qOpenapi = await import(pathToFileURL(join(HERE, 'qq', 'openapi.js')).href)
   const fetches = []
@@ -1883,6 +1921,55 @@ await check('G5 Telegram duplicate token takeover removes previous bot and unbin
       fileEvents.some((e) => e.channel === 'telegram' && e.reason === 'bot-taken' && e.from === 'host-new'),
       `telegram botsAdd bot-taken event missing: ${JSON.stringify(fileEvents)}`,
     )
+  } finally {
+    await runtime.stop()
+  }
+})
+
+await check('G5b Telegram start self-heals duplicate token records: keeps newest, removes older, unbinds host, readable bot-taken', async () => {
+  const tIndex = await import(pathToFileURL(join(HERE, 'telegram', 'index.js')).href)
+  const tBots = await import(pathToFileURL(join(HERE, 'telegram', 'bots.js')).href)
+  const root = mkroot('fatiao-tg-start-dedupe-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  const dir = join(channelsRoot, 'telegram')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  writeJson(join(dir, 'config.json'), { enabled: false, baseUrl: 'https://api.telegram.org' })
+  const token = '123456789:AAFakeTokenForSelfcheck1234567890'
+  writeJson(join(dir, 'bots.json'), {
+    version: 1,
+    nextNum: 3,
+    bots: [
+      { id: 'b1', label: '旧账号', enabled: false, secret: { token }, createdAt: 100 },
+      { id: 'b2', label: '新账号', enabled: false, secret: { token }, createdAt: 200 },
+    ],
+  })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'telegram', accountId: 'b1' })
+  bindingsMod.bind(channelsRoot, { botId: 'host-new', channel: 'telegram', accountId: 'b2' })
+  const events = []
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }), onStateChanged: (ev) => events.push(ev) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = tIndex.createRuntime(deps)
+  try {
+    await runtime.start()
+    const bots = tBots.listBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), ['b2'], 'start must keep the newer Telegram bot and remove the older duplicate')
+    assert.equal(bots[0].label, '新账号')
+    assert.equal(bindingsMod.bindingForAccount(channelsRoot, 'telegram', 'b1'), null, 'older host bot account binding must be released')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'older host bot must be unbound')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-new')?.accountId, 'b2', 'newer host bot keeps its binding')
+    const fileEvents = readJson(join(channelsRoot, 'events.json'))?.events || []
+    const taken = fileEvents.find(
+      (e) => e.channel === 'telegram' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'host-new',
+    )
+    assert.ok(taken, `readable telegram bot-taken event missing: ${JSON.stringify(fileEvents)}`)
+    assert.ok(taken.detail.includes('新账号'), `bot-taken detail must name the new bot: ${taken.detail}`)
+    assert.ok(taken.detail.includes('旧账号'), `bot-taken detail must name the replaced bot: ${taken.detail}`)
   } finally {
     await runtime.stop()
   }
