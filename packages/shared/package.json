@@ -6,9 +6,9 @@
   "author": "haoyiyin",
   "repository": {
     "type": "git",
-    "url": "https://github.com/haoyiyin/fatiao.git"
+    "url": "https://github.com/haoyiyin/fatiaoagent.git"
   },
-  "homepage": "https://github.com/haoyiyin/fatiao#readme",
+  "homepage": "https://github.com/haoyiyin/fatiaoagent#readme",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haoyiyin/fatiao/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiao?display_name=tag&style=flat-square" alt="Latest Release" /></a>
+  <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="Electron React TypeScript" />
@@ -27,7 +27,7 @@
 
 ## Download
 
-Pre-built installers for **Windows (x64)** and **macOS (Apple Silicon)** are published on [**GitHub Releases**](https://github.com/haoyiyin/fatiao/releases/latest):
+Pre-built installers for **Windows (x64)** and **macOS (Apple Silicon)** are published on [**GitHub Releases**](https://github.com/haoyiyin/fatiaoagent/releases/latest):
 
 | Platform | Package | Notes |
 |---|---|---|
@@ -97,7 +97,7 @@ Fatiao enforces strict separation between UI, privileged host policies, credenti
 ### Develop & Verify
 
 ```bash
-git clone https://github.com/haoyiyin/fatiao.git
+git clone https://github.com/haoyiyin/fatiaoagent.git
 cd fatiao
 pnpm install
 

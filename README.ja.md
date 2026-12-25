@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haoyiyin/fatiao/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiao?display_name=tag&style=flat-square" alt="最新リリース" /></a>
+  <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="最新リリース" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 ライセンス" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="技術スタック" />
@@ -27,7 +27,7 @@
 
 ## ダウンロード
 
-ビルド済みの **Windows (x64)** および **macOS (Apple Silicon)** インストーラーは [**GitHub Releases**](https://github.com/haoyiyin/fatiao/releases/latest) から入手できます。
+ビルド済みの **Windows (x64)** および **macOS (Apple Silicon)** インストーラーは [**GitHub Releases**](https://github.com/haoyiyin/fatiaoagent/releases/latest) から入手できます。
 
 | プラットフォーム | パッケージ | 備考 |
 |---|---|---|
@@ -85,7 +85,7 @@
 ## ソースからのビルド
 
 ```bash
-git clone https://github.com/haoyiyin/fatiao.git
+git clone https://github.com/haoyiyin/fatiaoagent.git
 cd fatiao
 pnpm install
 
