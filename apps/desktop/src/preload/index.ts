@@ -245,6 +245,8 @@ const api = {
     ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog', opts ?? {}),
   modelAuthFatiaoAiSendBindEmailCode: (email: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:fatiaoaiSendBindEmailCode', { email }),
+  modelAuthFatiaoAiLinkSteam: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiLinkSteam'),
   modelAuthOAuthAddModel: (
     providerId: string,
     model: { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number },

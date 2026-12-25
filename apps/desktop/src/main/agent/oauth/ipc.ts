@@ -52,8 +52,10 @@ import {
 } from './giftCardImageIpc'
 import {
   fetchFatiaoAiPublicCatalog,
+  linkFatiaoAiSteamAccount,
   sendFatiaoAiSteamBindEmailCode,
   toFatiaoAiOAuthModels,
+  type FatiaoAiLinkSteamResult,
   type FatiaoAiPublicCatalogSnapshot,
 } from './providers/fatiaoai'
 
@@ -346,7 +348,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:fatiaoaiSendBindEmailCode ──
-  ipcMain.handle('modelAuth:fatiaoaiSendBindEmailCode', async (e, params: unknown): Promise<Result<{ sent: true; cooldownSeconds: number }>> => {
+  ipcMain.handle('modelAuth:fatiaoaiSendBindEmailCode', async (e, params: unknown): Promise<Result<{ sent: true; cooldownSeconds: number; accountExists: boolean }>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ email: z.string().trim().min(1).max(320) }).safeParse(params)
@@ -355,7 +357,27 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const result = await sendFatiaoAiSteamBindEmailCode(parsed.data.email, {
         ...(store ? { credentialStore: store } : {}),
       })
-      return success({ sent: true as const, cooldownSeconds: result.cooldownSeconds })
+      return success({
+        sent: true as const,
+        cooldownSeconds: result.cooldownSeconds,
+        accountExists: result.accountExists,
+      })
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:fatiaoaiLinkSteam ──
+  // Bind the local Steam account to the signed-in FatiaoAI email account.
+  ipcMain.handle('modelAuth:fatiaoaiLinkSteam', async (e): Promise<Result<FatiaoAiLinkSteamResult>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const store = getOAuthCredentialStore()
+      const dataRoot = getOAuthDataRoot()
+      const result = await linkFatiaoAiSteamAccount(store, { dataRoot })
+      invalidateModelAuthRuntime()
+      notifyOAuthProvidersChanged()
+      return success(result)
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
