@@ -345,6 +345,7 @@ export function createRuntime(deps) {
     sendText,
     handleCommand: (bot, room, parsed, msg, agent, roomKey) => handleCommand(bot, room, parsed, msg, agent, roomKey),
     handleApprovalReply: (args) => deps.handleApprovalReply?.(args) ?? { handled: false },
+    handleApprovalAction: (args) => deps.handleApprovalAction?.(args) ?? { handled: false },
     denied: noteDenied,
     downloadMaxMB: DOWNLOAD_MAX_MB,
     onInbound: (event) => deps.onInbound(event),
@@ -878,6 +879,7 @@ export function createRuntime(deps) {
       dataDir: store.dataDir,
       readPackConfig: () => deps.readConfig(),
       readChannelConfig: () => store.readConfig(),
+      setApprovalMessageMeta: (requestId, meta) => deps.setApprovalMessageMeta?.(requestId, meta),
       log: (message) => deps.log(message),
     }),
     tools: {

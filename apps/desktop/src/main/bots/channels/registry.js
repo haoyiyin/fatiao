@@ -476,6 +476,13 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     /** Plain-text approval reply intercept (resolved through the host approval bridge). */
     handleApprovalReply: (args) =>
       typeof h.handleApprovalReply === 'function' ? h.handleApprovalReply(args) : { handled: false },
+    /** Button/callback approval action intercept (resolved through the host approval bridge). */
+    handleApprovalAction: (args) =>
+      typeof h.handleApprovalAction === 'function' ? h.handleApprovalAction(args) : { handled: false },
+    /** Stores the platform message metadata so a later resolution can clear stale buttons. */
+    setApprovalMessageMeta: (requestId, meta) => {
+      if (typeof h.setApprovalMessageMeta === 'function') h.setApprovalMessageMeta(requestId, meta)
+    },
 
     /** Diagnostics ring the status page reads (never load-bearing). */
     onInbound: (event) => appendEvent(channels, event),

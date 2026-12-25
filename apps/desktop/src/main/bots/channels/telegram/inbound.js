@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { basename, dirname, extname, join } from 'node:path'
 
 import {
+  callbackQueryOf,
   clockTitle,
   entitiesOf,
   inboundMedia,
@@ -26,7 +27,13 @@ import {
   stripBotMention,
   textOf,
 } from './protocol.js'
-import { downloadFile as defaultDownloadFile, getFile as defaultGetFile } from './outbound.js'
+import {
+  answerCallbackQuery as defaultAnswerCallbackQuery,
+  downloadFile as defaultDownloadFile,
+  editMessageReplyMarkup as defaultEditMessageReplyMarkup,
+  editMessageText as defaultEditMessageText,
+  getFile as defaultGetFile,
+} from './outbound.js'
 import { isMainChatId } from '../registry.js'
 
 export const DELIVERED_MAX = 500
@@ -257,6 +264,34 @@ export function createInboundPipeline(deps) {
     warn = () => {},
   } = deps
 
+  const answerCallbackQueryFn =
+    typeof deps.answerCallbackQuery === 'function'
+      ? deps.answerCallbackQuery
+      : defaultAnswerCallbackQuery
+  const editMessageReplyMarkupFn =
+    typeof deps.editMessageReplyMarkup === 'function'
+      ? deps.editMessageReplyMarkup
+      : defaultEditMessageReplyMarkup
+  const editMessageTextFn =
+    typeof deps.editMessageText === 'function' ? deps.editMessageText : defaultEditMessageText
+
+  async function answerCallback(bot, callbackQueryId, text = '') {
+    if (callbackQueryId === undefined || callbackQueryId === null || callbackQueryId === '') return
+    if (!bot?.secret?.token) return
+    try {
+      const cfg = readConfig()
+      await answerCallbackQueryFn({
+        baseUrl: cfg.baseUrl,
+        token: bot.secret.token,
+        callbackQueryId,
+        text: String(text || ''),
+        showAlert: false,
+      })
+    } catch (e) {
+      warn(`answerCallbackQuery failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
   /** Best-effort notice so a failed turn is never silent. */
   async function replyFailure(bot, room, err, replyTo) {
     try {
@@ -282,6 +317,112 @@ export function createInboundPipeline(deps) {
    * update-id dedupe and the cursor; this function must not touch either.
    */
   async function dispatchUpdate(runner, bot, update) {
+    const cq = callbackQueryOf(update)
+    if (cq) {
+      const from = cq.from || {}
+      const msg = cq.message || {}
+      const chat = msg.chat || {}
+      const data = String(cq.data || '')
+      if (from.is_bot === true) return
+      if (chat.id === undefined || chat.id === null) return
+      const chatType = String(chat.type || 'private')
+      if (chatType === 'private') {
+        const isOwner =
+          bot.dmPolicy === 'open' ||
+          deps.allowedUser(bot, { userId: from.id, username: from.username })
+        if (!isOwner) {
+          denied(bot.id, String(from.id ?? from.username ?? 'unknown'))
+          await answerCallback(bot, cq.id, '')
+          return
+        }
+      } else {
+        if (typeof deps.resolveAgentForBot !== 'function') {
+          await answerCallback(bot, cq.id, '')
+          return
+        }
+        if (bot.groupPolicy === 'disabled' || bot.groupPolicy === 'off') {
+          await answerCallback(bot, cq.id, '')
+          return
+        }
+      }
+      const agent = resolveAgentForBot(channel, bot.id)
+      if (!agent) {
+        await answerCallback(bot, cq.id, '')
+        return
+      }
+      const peerKey = peerKeyForChat({
+        chatType,
+        chatId: chat.id,
+        messageThreadId: msg.message_thread_id,
+      })
+      const roomKey = roomKeyFor(agent.id, channel, bot.id, peerKey)
+      const sessionId = sessionIdFor(roomKey, channel)
+      const res =
+        deps.handleApprovalAction?.({
+          sessionId,
+          channel,
+          botId: bot.id,
+          peerKey,
+          callbackData: data,
+        }) ?? { handled: false }
+      await answerCallback(bot, cq.id, res.replyText || '')
+      if (res.handled) {
+        const cfg = readConfig()
+        if (cfg.enabled && bot.secret?.token) {
+          const originalText = String(msg.text || msg.caption || '')
+          const replyText = String(res.replyText || '')
+          const chatId = String(chat.id)
+          const messageId = Number(msg.message_id) || 0
+          const base = { baseUrl: cfg.baseUrl, token: bot.secret.token, chatId }
+          if (replyText && messageId) {
+            let newText = originalText ? `${originalText}\n\n${replyText}` : replyText
+            if (newText.length > 3999) newText = `${newText.slice(0, 3998)}…`
+            try {
+              await editMessageTextFn({
+                ...base,
+                messageId,
+                text: newText,
+                replyMarkup: { inline_keyboard: [] },
+              })
+            } catch (e) {
+              warn(`editMessageText failed: ${e instanceof Error ? e.message : String(e)}`)
+              try {
+                await editMessageReplyMarkupFn({
+                  ...base,
+                  messageId,
+                  replyMarkup: { inline_keyboard: [] },
+                })
+              } catch (e2) {
+                warn(`editMessageReplyMarkup failed: ${e2 instanceof Error ? e2.message : String(e2)}`)
+              }
+              try {
+                await sendText({
+                  ...base,
+                  messageThreadId: Number(msg.message_thread_id) || 0,
+                  text: replyText,
+                  chunkChars: bot.chunkChars,
+                  chunkDelayMs: bot.chunkDelayMs,
+                })
+              } catch (e3) {
+                warn(`approval reply send failed: ${e3 instanceof Error ? e3.message : String(e3)}`)
+              }
+            }
+          } else if (!replyText && messageId) {
+            try {
+              await editMessageReplyMarkupFn({
+                ...base,
+                messageId,
+                replyMarkup: { inline_keyboard: [] },
+              })
+            } catch (e) {
+              warn(`editMessageReplyMarkup failed: ${e instanceof Error ? e.message : String(e)}`)
+            }
+          }
+        }
+        return
+      }
+      return
+    }
     const msg = messageOf(update)
     if (!msg) return
     const chat = msg.chat || {}

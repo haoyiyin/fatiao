@@ -30,10 +30,14 @@ import {
   type ChannelRuntimeLike,
 } from './manager'
 import {
+  buildChannelApprovalButtons,
   clearChannelApproval,
   clearSessionChannelApprovals,
+  formatChannelApprovalMarkdown,
   formatChannelApprovalPrompt,
+  formatChannelApprovalResolved,
   registerChannelApproval,
+  resolveApprovalLocale,
 } from './approvalBridge'
 
 interface ChannelHooks {
@@ -293,29 +297,49 @@ export function createChannelRunObserver(opts: {
             request,
           })
         }
-        const text = formatChannelApprovalPrompt(request)
-        enqueue(() => hooks.approvalPrompt?.(makeHookCtx({ request, text })))
+        const locale = resolveApprovalLocale()
+        const buttons = buildChannelApprovalButtons(request, locale)
+        const text = formatChannelApprovalPrompt(request, locale)
+        const interactiveText = formatChannelApprovalPrompt(request, locale, {
+          interactiveButtons: true,
+        })
+        const markdownText = formatChannelApprovalMarkdown(request, locale)
+        enqueue(() =>
+          hooks.approvalPrompt?.(
+            makeHookCtx({ request, text, interactiveText, markdownText, buttons, locale }),
+          ),
+        )
         return
       }
       if (event.kind === 'approval_resolved' && event.approvalResolved) {
         const resolved = event.approvalResolved
         const prev = clearChannelApproval(resolved.requestId)
-        if (prev && !prev.answeredFromChannel) {
-          let text = ''
-          if (resolved.outcome === 'timeout') {
-            text = '审批已超时，已自动拒绝。'
-          } else if (
-            resolved.outcome === 'approved_once' ||
-            resolved.outcome === 'approved_session' ||
-            resolved.outcome === 'approved_always'
-          ) {
-            text = '已在桌面端通过审批，继续执行。'
-          } else if (resolved.outcome === 'denied') {
-            text = '已在桌面端拒绝审批。'
+        if (!prev) return
+        if (!prev.answeredFromChannel) {
+          const text = formatChannelApprovalResolved(resolved.outcome)
+          if (text || prev.meta) {
+            enqueue(() =>
+              hooks.approvalResolved?.(
+                makeHookCtx({
+                  resolved,
+                  text,
+                  answeredFromChannel: false,
+                  meta: prev.meta,
+                }),
+              ),
+            )
           }
-          if (text) {
-            enqueue(() => hooks.approvalResolved?.(makeHookCtx({ resolved, text })))
-          }
+        } else if (prev.meta) {
+          enqueue(() =>
+            hooks.approvalResolved?.(
+              makeHookCtx({
+                resolved,
+                text: '',
+                answeredFromChannel: true,
+                meta: prev.meta,
+              }),
+            ),
+          )
         }
         return
       }

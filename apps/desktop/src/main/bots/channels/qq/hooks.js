@@ -34,6 +34,7 @@ import { readSession as defaultReadSession } from './sessionmap.js'
 import {
   isDeniedSendPath as defaultIsDeniedSendPath,
   passiveUsable as defaultPassiveUsable,
+  sendMarkdownWithKeyboard as defaultSendMarkdownWithKeyboard,
   sendMediaFile as defaultSendMediaFile,
   sendText as defaultSendText,
 } from './outbound.js'
@@ -164,10 +165,15 @@ export function createHooks(host) {
   const outbox = host.outbox ?? { enqueue: defaultEnqueueOutbox }
   const outbound = host.outbound ?? {
     sendText: defaultSendText,
+    sendMarkdownWithKeyboard: defaultSendMarkdownWithKeyboard,
     sendMediaFile: defaultSendMediaFile,
     isDeniedSendPath: defaultIsDeniedSendPath,
     passiveUsable: defaultPassiveUsable,
   }
+  const sendMarkdownWithKeyboard =
+    typeof outbound.sendMarkdownWithKeyboard === 'function'
+      ? outbound.sendMarkdownWithKeyboard
+      : null
   const log = host.log ?? (() => {})
 
   // ── per-run state (in-process only; the run lives in one extension instance) ──
@@ -547,7 +553,62 @@ export function createHooks(host) {
       try {
         const target = channelTarget(hookCtx)
         if (!target || !sendable(target.bot)) return
-        const text = String(hookCtx?.event?.text || '')
+        const event = hookCtx?.event || {}
+        const text = String(event.text || '')
+        const buttons = Array.isArray(event.buttons) ? event.buttons.filter(Boolean) : []
+        if (buttons.length > 0) {
+          const byChoice = (choice) => buttons.find((b) => b && b.choice === choice)
+          const toQQButton = (btn) => ({
+            id: `ap_${btn.choice}`,
+            render_data: {
+              label: btn.label,
+              visited_label: btn.visitedLabel,
+              style: btn.style === 'primary' ? 1 : 0,
+            },
+            action: {
+              type: 2,
+              permission: { type: 2 },
+              data: btn.replyCommand,
+              enter: target.scope === 'c2c',
+              unsupport_tips: btn.unsupportTips,
+            },
+          })
+          const rows = []
+          const once = byChoice('once')
+          const deny = byChoice('deny')
+          const session = byChoice('session')
+          const always = byChoice('always')
+          if (once || deny) {
+            const row = []
+            if (once) row.push(toQQButton(once))
+            if (deny) row.push(toQQButton(deny))
+            rows.push({ buttons: row })
+          }
+          if (session || always) {
+            const row = []
+            if (session) row.push(toQQButton(session))
+            if (always) row.push(toQQButton(always))
+            rows.push({ buttons: row })
+          }
+          const markdown = String(event.markdownText || text || '')
+          if (rows.length === 0 || (!markdown.trim() && !text.trim())) return
+          try {
+            if (typeof sendMarkdownWithKeyboard !== 'function') {
+              throw new Error('sendMarkdownWithKeyboard unavailable')
+            }
+            await sendMarkdownWithKeyboard({
+              ...sendCtx(target),
+              markdown,
+              keyboard: { content: { rows } },
+              log: (m) => log(m),
+            })
+            return
+          } catch (err) {
+            log(`approval markdown keyboard failed: ${errText(err)}; falling back to plain text`)
+            await sendLine(hookCtx, target, text)
+            return
+          }
+        }
         if (!text.trim()) return
         await sendLine(hookCtx, target, text)
       } catch (err) {
