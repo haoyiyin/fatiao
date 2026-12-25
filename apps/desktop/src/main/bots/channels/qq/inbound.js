@@ -224,6 +224,52 @@ export function createInboundPipeline(deps) {
     // ── channel commands ──
     const roomKey = deps.roomKeyFor(agent.id, deps.channel, bot.id, ev.peer)
     const sessionId = deps.sessionIdFor(roomKey, deps.channel)
+
+    // A plain-text approval reply must bypass both commands and the run queue:
+    // the pending run is waiting on this exact answer, so serializing it behind
+    // the run would deadlock.
+    const approval = deps.handleApprovalReply?.({
+      sessionId,
+      channel: deps.channel,
+      botId: bot.id,
+      peerKey: ev.peer,
+      text: ev.text,
+    })
+    if (approval?.handled) {
+      try {
+        const prev = typeof deps.readSession === 'function' ? deps.readSession(sessionId) : null
+        if (prev) {
+          deps.writeSession(sessionId, {
+            lastMsgId: ev.msgId,
+            lastInboundAt: Date.now(),
+          })
+        }
+      } catch (e) {
+        log(`approval session update failed: ${truncateReason(e)}`)
+      }
+      if (approval.replyText) {
+        try {
+          const cfg = deps.readConfig()
+          if (cfg.enabled && typeof deps.sendText === 'function') {
+            const creds = typeof deps.botCreds === 'function' ? deps.botCreds(bot, cfg.baseUrl) : undefined
+            await deps.sendText({
+              ...(creds ? { creds } : {}),
+              scope: ev.scope,
+              peer: String(ev.peer || '').replace(/^[ug]:/, ''),
+              text: approval.replyText,
+              msgId: ev.msgId,
+              chunkChars: bot.chunkChars,
+              chunkDelayMs: bot.chunkDelayMs,
+              log: () => {},
+            })
+          }
+        } catch (e) {
+          log(`approval reply failed: ${truncateReason(e)}`)
+        }
+      }
+      return { action: 'approval', sessionId }
+    }
+
     const rawCmd = String(ev.text).trim().toLowerCase().split(/\s+/)[0]
     if ((rawCmd === '/new' || rawCmd === '/reset') && isMainChatId(sessionId)) {
       // Main chat is shared with the desktop surface: /new must not pretend it

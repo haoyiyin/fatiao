@@ -29,6 +29,12 @@ import {
   currentManager,
   type ChannelRuntimeLike,
 } from './manager'
+import {
+  clearChannelApproval,
+  clearSessionChannelApprovals,
+  formatChannelApprovalPrompt,
+  registerChannelApproval,
+} from './approvalBridge'
 
 interface ChannelHooks {
   beforeAgentStart?: (hookCtx: unknown) => unknown
@@ -37,6 +43,8 @@ interface ChannelHooks {
   toolEnd?: (hookCtx: unknown) => unknown
   toolResult?: (hookCtx: unknown) => unknown
   agentSettled?: (hookCtx: unknown) => unknown
+  approvalPrompt?: (hookCtx: unknown) => unknown
+  approvalResolved?: (hookCtx: unknown) => unknown
 }
 
 interface ChannelRuntimeWithHooks extends ChannelRuntimeLike {
@@ -273,6 +281,44 @@ export function createChannelRunObserver(opts: {
         turnText = ''
         return
       }
+      if (event.kind === 'approval_request' && event.approvalRequest) {
+        const request = event.approvalRequest
+        const sessionId = String(event.sessionId || opts.sessionId || '')
+        if (sessionId && request.requestId) {
+          registerChannelApproval({
+            sessionId,
+            channel,
+            botId: String(sessionCtx.botId || ''),
+            peerKey: String(sessionCtx.peerKey || ''),
+            request,
+          })
+        }
+        const text = formatChannelApprovalPrompt(request)
+        enqueue(() => hooks.approvalPrompt?.(makeHookCtx({ request, text })))
+        return
+      }
+      if (event.kind === 'approval_resolved' && event.approvalResolved) {
+        const resolved = event.approvalResolved
+        const prev = clearChannelApproval(resolved.requestId)
+        if (prev && !prev.answeredFromChannel) {
+          let text = ''
+          if (resolved.outcome === 'timeout') {
+            text = '审批已超时，已自动拒绝。'
+          } else if (
+            resolved.outcome === 'approved_once' ||
+            resolved.outcome === 'approved_session' ||
+            resolved.outcome === 'approved_always'
+          ) {
+            text = '已在桌面端通过审批，继续执行。'
+          } else if (resolved.outcome === 'denied') {
+            text = '已在桌面端拒绝审批。'
+          }
+          if (text) {
+            enqueue(() => hooks.approvalResolved?.(makeHookCtx({ resolved, text })))
+          }
+        }
+        return
+      }
       if (event.kind === 'tool_start') {
         const call = event.call as
           | { toolCallId?: string; name?: string; args?: unknown }
@@ -350,6 +396,7 @@ export function createChannelRunObserver(opts: {
         }
         enqueue(() => hooks.agentSettled?.(makeHookCtx()))
         await hookChain
+        clearSessionChannelApprovals(opts.sessionId)
       })()
       return settled
     }

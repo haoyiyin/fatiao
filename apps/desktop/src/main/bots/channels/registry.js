@@ -471,8 +471,11 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
 
     cancelAgent: async (sessionId) =>
       typeof h.cancelAgent === 'function' ? h.cancelAgent(sessionId) : { ok: false, message: 'cancel unavailable' },
-    /** Bots have one reply style; the field the pack called `replyProgress` is gone. */
-    progressLevelFor: () => 'verbose',
+    /** Bots have one reply style: external channels only deliver the final result. */
+    progressLevelFor: () => 'off',
+    /** Plain-text approval reply intercept (resolved through the host approval bridge). */
+    handleApprovalReply: (args) =>
+      typeof h.handleApprovalReply === 'function' ? h.handleApprovalReply(args) : { handled: false },
 
     /** Diagnostics ring the status page reads (never load-bearing). */
     onInbound: (event) => appendEvent(channels, event),

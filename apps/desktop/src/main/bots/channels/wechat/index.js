@@ -390,6 +390,7 @@ export function createRuntime(deps) {
       ensureSession: (sessionId, firstMessage, target) => deps.ensureSession(sessionId, firstMessage, target),
       runAgent: (args) => deps.runAgent(args),
       handleCommand: (args) => commands.handleCommand(args),
+      handleApprovalReply: (args) => deps.handleApprovalReply?.(args) ?? { handled: false },
       startTyping: (args) => commands.startTyping(args),
       runSerialized,
       chainPerPeer,

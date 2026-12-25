@@ -116,7 +116,7 @@ function adapterSources() {
 
 {
   const reg = stripComments(read(join(CHANNELS, 'registry.js')))
-  ok(/progressLevelFor:\s*\(\)\s*=>\s*'verbose'/.test(reg), "registry.js declares progressLevelFor: () => 'verbose'")
+  ok(/progressLevelFor:\s*\(\)\s*=>\s*'off'/.test(reg), "registry.js declares progressLevelFor: () => 'off'")
   // An adapter may forward the port to its own command module, but the DECISION
   // must stay in one place: count every module that names a literal level.
   const deciders = adapterSources()
