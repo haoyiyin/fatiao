@@ -189,6 +189,8 @@ assert(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[^}]*align-items:
 assert(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[^}]*width:\s*auto/.test(css), 'user attachment group must be width:auto')
 assert(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[^}]*width:\s*440px/.test(css) === false, 'user attachment group must not be locked to 440px')
 assert(/\.ft-artifact-card--bubble\s*\{[^}]*max-width:\s*min\(320px,\s*100%\)/.test(css), 'bubble must be max-width min(320px, 100%)')
+assert(/\.ft-artifact-card--bubble\s*\{[^}]*min-height:\s*40px/.test(css), 'bubble must set min-height 40px so save-button and plain bubbles share one height')
+assert(/\.ft-artifact-card--bubble\s*\{[^}]*box-sizing:\s*border-box/.test(css), 'bubble must use border-box so padding stays inside the 40px min-height')
 assert(/\.ft-artifact-card-media--loading\s*\{[^}]*width:\s*100%[^}]*height:\s*120px/.test(css), 'loading media placeholder must fill the 180px root at height 120px')
 assert(/\.ft-artifact-card-footer\s*\{[^}]*border-top:/.test(css), 'media footer must sit below the stage with a divider')
 

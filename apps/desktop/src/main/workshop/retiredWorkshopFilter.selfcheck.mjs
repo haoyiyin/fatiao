@@ -49,7 +49,7 @@ function check(name, cond) {
   }
   check(
     `1. all ${RETIRED_WORKSHOP_PLUGIN_IDS.size} RETIRED_WORKSHOP_PLUGIN_IDS slugs are in RETIRED_BUNDLED_SLUGS`,
-    RETIRED_WORKSHOP_PLUGIN_IDS.size === 31 && bad.length === 0,
+    RETIRED_WORKSHOP_PLUGIN_IDS.size === 32 && bad.length === 0,
   )
   if (bad.length) console.log('  offending:', bad.join(', '))
 }
@@ -145,6 +145,18 @@ const catalog = JSON.parse(readFileSync(CATALOG_PATH, 'utf-8'))
       !('slug' in unknownOut[0]),
   )
   check('4e. input items are not mutated', !('slug' in activeItems[0]) && !('slug' in unknown))
+
+  // Explicit pre-catalog retired pack (3790848323 / soul) filter.
+  check(
+    '4f. soul itemId 3790848323 is retired',
+    isRetiredWorkshopPlugin('3790848323') === true,
+  )
+  const soulOut = filterAndTagWorkshopItems(
+    [{ itemId: '3790848323', title: 'Soul / 灵魂', subscribed: false }],
+    'plugin',
+    slugMap,
+  )
+  check('4g. 3790848323 (Soul / 灵魂) is dropped from plugin listing', soulOut.length === 0)
 }
 
 // 5. Skills and bots are never filtered, even with overlapping ids/slugs.

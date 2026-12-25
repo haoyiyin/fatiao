@@ -3064,7 +3064,9 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   gap: 8px;
   width: fit-content;
   max-width: min(320px, 100%);
+  min-height: 40px;
   padding: 7px 8px;
+  box-sizing: border-box;
 }
 .ft-artifact-card-icon {
   flex: 0 0 auto;

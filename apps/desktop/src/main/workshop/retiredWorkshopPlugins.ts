@@ -12,6 +12,8 @@ import type { WorkshopKind } from './steamClient'
 
 /** Official publishedFileId → retired plugin slug (verified from catalog git history). */
 export const RETIRED_WORKSHOP_PLUGIN_IDS: ReadonlyMap<string, string> = new Map([
+  // Pre-catalog retired host/legacy packs
+  ['3790848323', 'soul'],
   // #117 host folds
   ['3790847722', 'ask'],
   ['3790847820', 'browser'],
