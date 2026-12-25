@@ -374,7 +374,11 @@ export function createInboundPipeline(deps) {
           const chatId = String(chat.id)
           const messageId = Number(msg.message_id) || 0
           const base = { baseUrl: cfg.baseUrl, token: bot.secret.token, chatId }
-          if (replyText && messageId) {
+          // Only the callback that actually resolved the approval may rewrite
+          // the card text. A duplicate/late callback (already resolved or
+          // expired) must not overwrite the winner's approved copy with the
+          // expired notice; it only clears any leftover buttons.
+          if (res.resolved === true && replyText && messageId) {
             let newText = originalText ? `${originalText}\n\n${replyText}` : replyText
             if (newText.length > 3999) newText = `${newText.slice(0, 3998)}…`
             try {
@@ -407,7 +411,7 @@ export function createInboundPipeline(deps) {
                 warn(`approval reply send failed: ${e3 instanceof Error ? e3.message : String(e3)}`)
               }
             }
-          } else if (!replyText && messageId) {
+          } else if (messageId) {
             try {
               await editMessageReplyMarkupFn({
                 ...base,

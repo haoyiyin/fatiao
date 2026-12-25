@@ -101,6 +101,27 @@ check(
   'nothing but the invented head → null, so the caller keeps its fallback',
   pickRunModel([HEAD], RUNNABLE, { invented: HEAD }) === null,
 )
+check(
+  'explicit sessionModelOverride equal to the invented head wins over bot default and lastModel',
+  pickRunModel(
+    [HEAD, pair('plugin_demo', 'muse-spark-1.3-contributor'), CONFIGURED, CONFIGURED],
+    RUNNABLE,
+    { invented: HEAD, explicitCount: 2 },
+  )?.modelId === 'auto',
+)
+check(
+  'explicit botDefaultModel equal to the invented head wins over lastModel and settingsPair',
+  pickRunModel(
+    [null, HEAD, CONFIGURED, pair('plugin_demo', 'muse-spark-1.3-contributor')],
+    RUNNABLE,
+    { invented: HEAD, explicitCount: 2 },
+  )?.modelId === 'auto',
+)
+check(
+  'remembered fallback candidates are still filtered against the invented head',
+  pickRunModel([null, null, HEAD, CONFIGURED], RUNNABLE, { invented: HEAD, explicitCount: 2 })?.modelId ===
+    'mimo-v2.6-flash',
+)
 
 // ════════════════════════════════════════════════════════════════════════════
 // ③ GUARDS — never throw, never invent
@@ -132,11 +153,16 @@ check('never throws on hostile input', (() => {
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ④ wiring (agentIpc) ──')
 
-check('agentIpc calls the shared selector',
-  ipcSrc.includes('const effectiveLastModel = botDefaultModel || s.lastModel') &&
-  ipcSrc.includes('pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null })'))
+check('agentIpc calls the shared selector with explicit candidates protected',
+  ipcSrc.includes('const explicitCandidates = [sessionModelOverride, botDefaultModel]') &&
+  ipcSrc.includes('[...explicitCandidates, s.lastModel, settingsPair(s)]') &&
+  ipcSrc.includes('invented: inventedHead ?? null') &&
+  ipcSrc.includes('explicitCount: explicitCandidates.length'))
 check('…and still falls back to the catalog head for the RUN itself', ipcSrc.includes('inventedHead = runnable.length > 0 ? runnable[0] : undefined'))
-check('the head is flagged as invented, not as a choice', ipcSrc.includes('inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead'))
+check('the head is flagged as invented only when no explicit candidate matched',
+  ipcSrc.includes('let explicitChosen = false') &&
+  ipcSrc.includes('explicitChosen = explicitCandidates.some(') &&
+  ipcSrc.includes('inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead && !explicitChosen'))
 check('explicit composer model persists even when it equals catalog head', ipcSrc.includes('if (effectiveOverride && (explicitOverride || !inventedByUs)) {'))
 check('caller-less catalog head remains protected from persistence', ipcSrc.includes('const explicitOverride = !!effectiveOverride') && ipcSrc.includes('(explicitOverride || !inventedByUs)'))
 check('the module is side-effect free (no I/O, clock or randomness)', !/\bawait\b|readFileSync|node:fs|Date\.now|Math\.random|new Date/.test(readFileSync(join(here, 'runModelPick.ts'), 'utf8')))
