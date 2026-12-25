@@ -1,6 +1,6 @@
 import * as nodeModule from 'node:module'
 import * as readline from 'readline'
-import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { AgentSessionEvent, ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
@@ -386,6 +386,13 @@ type PiSessionHandle = Awaited<
 >['session']
 // Slice 1b: live session instance (id lives separately in activeSessionId below).
 let activeSession: PiSessionHandle | null = null
+// Desktop-BUG-6: a resident AgentSession keeps the ModelRuntime it was created
+// with (`_modelRuntime`), and `session.setModel()` checks auth against THAT
+// instance. Bind the runtime to the resident session's lifetime so every reused
+// run applies custom providers, OAuth bridges and start-frame credentials to the
+// same runtime the session validates against (cleared wherever activeSession is
+// cleared).
+let activeModelRuntime: ModelRuntime | null = null
 let activeSessionCwd = ''
 let activeSessionToolsHash: string | null = null
 let aborted = false
@@ -535,11 +542,20 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // authPath stays purely as pi's legacy fallback for non-secret `$…`/`!…`
   // references (migrate.ts leaves those in place for exactly this reason).
   // The durable credential for THIS run arrives in the start frame below.
-  const modelRuntime = await ModelRuntime.create({
-    authPath: authPath(dataRoot),
-    modelsPath: modelsPath(dataRoot),
-    allowModelNetwork: false, // worker startup critical path: pi's refresh cost 11-15s
-  })
+  const createFreshModelRuntime = async (): Promise<ModelRuntime> => {
+    const modelRuntime = await ModelRuntime.create({
+      authPath: authPath(dataRoot),
+      modelsPath: modelsPath(dataRoot),
+      allowModelNetwork: false, // worker startup critical path: pi's refresh cost 11-15s
+    })
+    return modelRuntime
+  }
+  // Reuse the resident session's runtime when both exist: otherwise Turn 2
+  // credential/provider changes land on a throwaway instance while
+  // `activeSession.setModel()` validates against the stale one and fails with
+  // `No API key for <provider>/<model>`.
+  const modelRuntime =
+    activeSession && activeModelRuntime ? activeModelRuntime : await createFreshModelRuntime()
   sandboxDebug('runGoal:modelRuntime:after')
 
   // ── FS jail: install AFTER startup writes, BEFORE pi session so builtin tools are jailed ──
@@ -1157,6 +1173,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         activeSession!.dispose()
       } catch {}
       activeSession = null
+      activeModelRuntime = null
       activeSessionToolsHash = null
       // keep resident forwarder attachment per-new-session below
     }
@@ -1245,6 +1262,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Attach the resident forwarder once; it survives the run (session is resident).
     attachResidentForwarder(session)
     activeSession = session
+    activeModelRuntime = modelRuntime
     // Cold start still rehydrates the transcript from disk; a context that no
     // longer fits the requested window must be compacted while a model that CAN
     // hold it (the one recorded in the transcript) is selected.

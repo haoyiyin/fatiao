@@ -278,7 +278,35 @@ check('ReactionBar repositions on resize/scroll and closes on outside pointerdow
 
 // ── 7. CSS: flat, token-only, compact badges, crisp picker ──────────────────
 const cssNoComments = appCss.replace(/\/\*[\s\S]*?\*\//g, '')
-const reactionCss = cssNoComments.slice(cssNoComments.indexOf('.ft-reaction-'))
+
+/** Collect every top-level rule whose selector mentions `.ft-reaction-`.
+ *  Slicing from the first reaction selector to EOF swallowed unrelated sections
+ *  added later in App.css (e.g. `.ft-sharing-bar`), turning their border rules
+ *  into false reaction-CSS failures. This keeps the reaction gate strict over
+ *  every reaction rule while ignoring neighbouring sections. */
+function extractReactionCss(cssText) {
+  const rules = []
+  let i = 0
+  while (i < cssText.length) {
+    const open = cssText.indexOf('{', i)
+    if (open < 0) break
+    const selector = cssText.slice(i, open).trim()
+    let depth = 1
+    let j = open + 1
+    while (j < cssText.length && depth > 0) {
+      if (cssText[j] === '{') depth++
+      else if (cssText[j] === '}') depth--
+      j++
+    }
+    if (!selector.startsWith('@') && /\.ft-reaction-/.test(selector)) {
+      rules.push(`${selector} ${cssText.slice(open, j)}`)
+    }
+    i = j
+  }
+  return rules.join('\n')
+}
+
+const reactionCss = extractReactionCss(cssNoComments)
 
 function declaredTokens(selector) {
   const at = cssNoComments.indexOf(selector)

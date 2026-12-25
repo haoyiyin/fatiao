@@ -557,11 +557,24 @@ export function registerAgentIpc(
       }
 
       inventedHead = runnable.length > 0 ? runnable[0] : undefined
-      effectiveOverride =
-        pickRunModel([sessionModelOverride, botDefaultModel, s.lastModel, settingsPair(s)], runnable, {
+      const explicitCandidates = [sessionModelOverride, botDefaultModel]
+      const pickedOverride = pickRunModel(
+        [...explicitCandidates, s.lastModel, settingsPair(s)],
+        runnable,
+        {
           invented: inventedHead ?? null,
-        }) ?? inventedHead
-      inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
+          explicitCount: explicitCandidates.length,
+        },
+      )
+      effectiveOverride = pickedOverride ?? inventedHead
+      let explicitChosen = false
+      if (pickedOverride) {
+        const picked = pickedOverride
+        explicitChosen = explicitCandidates.some(
+          (c) => !!c && c.providerId === picked.providerId && c.modelId === picked.modelId,
+        )
+      }
+      inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead && !explicitChosen
       if (inventedByUs && effectiveOverride?.providerId === 'chatgpt-api' && getChatgptDowngradeBlock()) {
         const healthyFallback = runnable.find((r) => r.providerId !== 'chatgpt-api')
         if (healthyFallback) {

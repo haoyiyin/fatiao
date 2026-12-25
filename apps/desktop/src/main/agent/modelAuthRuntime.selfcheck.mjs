@@ -154,7 +154,8 @@ try {
   check('3g worker pool identity includes the auth generation',
     /getModelAuthGeneration\(\)/.test(workerHost) && /authGeneration,/.test(workerHost))
   check('3h win32 global stamp dirs include the V8 compile cache',
-    /globalStampDirs = \[[\s\S]{0,400}join\(dr, 'cache', 'v8-compile-cache'\)/.test(workerHost))
+    /const v8CompileCacheDir = join\(dr, 'cache', 'v8-compile-cache'\)/.test(workerHost)
+      && /globalStampDirs = \[[\s\S]{0,400}\bv8CompileCacheDir\b/.test(workerHost))
 
   const spawn = await readSource('sandbox/spawnSandboxedWorker.ts')
   check('3i FATIAO_DISABLE_COMPILE_CACHE is on the worker env pass list',

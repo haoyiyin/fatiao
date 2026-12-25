@@ -179,8 +179,13 @@ const workerHostContent = readFileSync(workerHostPath, 'utf8')
 const stampStart = workerHostContent.indexOf('const globalStampDirs = [')
 const stampEnd = stampStart >= 0 ? workerHostContent.indexOf(']', stampStart) : -1
 const stampBlock = stampStart >= 0 && stampEnd > stampStart ? workerHostContent.slice(stampStart, stampEnd) : ''
-if (!stampBlock.includes("join(dr, 'cache', 'v8-compile-cache')")) {
-  throw new Error(`workerHost.ts win32 globalStampDirs must include the V8 compile cache dir (got: ${stampBlock.slice(0, 200)})`)
+const compileCacheDeclared = /\bconst\s+v8CompileCacheDir\s*=\s*join\(\s*dr\s*,\s*'cache'\s*,\s*'v8-compile-cache'\s*\)/.test(workerHostContent)
+const directCompileCacheDir = stampBlock.includes("join(dr, 'cache', 'v8-compile-cache')")
+const indirectCompileCacheDir = /\bv8CompileCacheDir\b/.test(stampBlock) && compileCacheDeclared
+if (!directCompileCacheDir && !indirectCompileCacheDir) {
+  throw new Error(
+    `workerHost.ts win32 globalStampDirs must include the V8 compile cache dir directly or via v8CompileCacheDir = join(dr, 'cache', 'v8-compile-cache') (got: ${stampBlock.slice(0, 200)})`,
+  )
 }
 if (!/process\.platform === 'win32'[\s\S]{0,6000}?const globalStampDirs = \[/.test(workerHostContent)) {
   throw new Error(`globalStampDirs must live inside the win32 branch`)

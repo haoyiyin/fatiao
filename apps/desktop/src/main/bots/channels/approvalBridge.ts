@@ -413,6 +413,10 @@ export interface ChannelApprovalActionResult extends ChannelApprovalReplyResult 
   requestId?: string
   meta?: Record<string, unknown>
   answeredViaAction?: boolean
+  /** Machine-readable outcome for channel callback UI handling. */
+  outcome?: 'resolved' | 'expired'
+  /** True when no pending approval was newly resolved by this callback. */
+  expired?: boolean
 }
 
 export interface ChannelApprovalButton {
@@ -986,6 +990,8 @@ export function tryHandleChannelApprovalAction(
     return {
       handled: true,
       resolved: false,
+      expired: true,
+      outcome: 'expired',
       requestId: targetRequestId,
       replyText: copy.expired,
     }
@@ -1007,6 +1013,8 @@ export function tryHandleChannelApprovalAction(
     return {
       handled: true,
       resolved: false,
+      expired: true,
+      outcome: 'expired',
       requestId: entry.requestId,
       replyText: copy.expired,
     }
@@ -1027,6 +1035,7 @@ export function tryHandleChannelApprovalAction(
     return {
       handled: true,
       resolved: true,
+      outcome: 'resolved',
       requestId: entry.requestId,
       replyText: confirmationFor(copy, effectiveChoice),
       meta: entry.meta,
@@ -1036,6 +1045,8 @@ export function tryHandleChannelApprovalAction(
   return {
     handled: true,
     resolved: false,
+    expired: true,
+    outcome: 'expired',
     requestId: entry.requestId,
     replyText: copy.expired,
   }

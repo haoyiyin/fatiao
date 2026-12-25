@@ -40,7 +40,14 @@ function checkWiring(s) {
   if (!/doc\.format === 'file' && doc\.content\.format === 'file'/.test(s)) {
     fails.push('artifact:get no longer gates on a file artifact')
   }
-  if (!/readTextPreview\(abs, extname\(doc\.content\.path\)\.toLowerCase\(\)\)/.test(s)) {
+  const derivesExt = /extname\(doc\.content\.path\)\.toLowerCase\(\)/.test(s)
+  const callsWithExt =
+    /readTextPreview\(abs, fileExt\)/.test(s) ||
+    /readTextPreview\(abs, extname\(doc\.content\.path\)\.toLowerCase\(\)\)/.test(s)
+  if (!derivesExt) {
+    fails.push('artifact:get does not derive the file extension via extname(doc.content.path).toLowerCase()')
+  }
+  if (!callsWithExt) {
     fails.push('artifact:get does not call readTextPreview with the file extension')
   }
   if (!/content: \{ \.\.\.doc\.content, previewText \}/.test(s)) {
@@ -121,8 +128,22 @@ assert(noAttach !== ipcSrc, 'NC#3 actually mutated the source')
 const nc3 = checkWiring(noAttach)
 assert(nc3.some((f) => f.includes('attach previewText')), `NC#3: dropped previewText attach must fail by name (got: ${nc3.join('; ')})`)
 
+// ---- negative control #4: dropping the extension argument must fail by name ----
+const noExtArg = ipcSrc.replace('readTextPreview(abs, fileExt)', 'readTextPreview(abs)')
+assert(noExtArg !== ipcSrc, 'NC#4 actually mutated the source')
+const nc4 = checkWiring(noExtArg)
+assert(nc4.some((f) => f.includes('call readTextPreview with the file extension')), `NC#4: dropped extension argument must fail by name (got: ${nc4.join('; ')})`)
+
+// ---- negative control #5: dropping the extension derivation must fail by name ----
+const noExtDerive = ipcSrc.replace('const fileExt = extname(doc.content.path).toLowerCase()', "const fileExt = ''")
+assert(noExtDerive !== ipcSrc, 'NC#5 actually mutated the source')
+const nc5 = checkWiring(noExtDerive)
+assert(nc5.some((f) => f.includes('derive the file extension')), `NC#5: dropped extension derivation must fail by name (got: ${nc5.join('; ')})`)
+
 console.log(`PASSED ${n} assertions`)
 console.log(`NC#1 no-NUL-sniff -> ${nc1.filter((f) => f.includes('NUL')).join('; ')}`)
 console.log(`NC#2 no-read-cap -> ${nc2.filter((f) => f.includes('caps the read')).join('; ')}`)
 console.log(`NC#3 no-previewText -> ${nc3.filter((f) => f.includes('attach previewText')).join('; ')}`)
+console.log(`NC#4 no-ext-arg -> ${nc4.filter((f) => f.includes('call readTextPreview with the file extension')).join('; ')}`)
+console.log(`NC#5 no-ext-derive -> ${nc5.filter((f) => f.includes('derive the file extension')).join('; ')}`)
 console.log(`maxBytes=${TEXT_PREVIEW_MAX_BYTES} whitelist=${TEXT_PREVIEW_EXTS.size} exts`)

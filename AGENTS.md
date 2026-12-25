@@ -455,6 +455,21 @@ easier.
   `agent/sandbox/agentWorker.ts` must forward both `source` and `terminate` verbatim and keep
   `WORKER_APPROVAL_HOST_TIMEOUT_MS` above the maximum confirmation timeout (`approvalSmartGate.selfcheck.mjs`,
   `approvalCard.selfcheck.mjs`).
+- **Model pick protects explicit candidates from the invented head.**
+  `agent/runModelPick.ts#pickRunModel` receives leading `explicitCandidates` (`sessionModelOverride`,
+  `bot.defaultModel`) with `explicitCount` and must never drop them when they equal `inventedHead`
+  (`runnable[0]`); only implicit fallbacks (`lastModel`, `settingsPair`) may be filtered when
+  `inventedHead` is set (`agent/runModelPick.selfcheck.mjs`).
+- **Resident sandbox workers bind `ModelRuntime` to the active session lifetime.**
+  `agent/sandbox/agentWorker.ts` holds `activeModelRuntime` alongside `activeSession` and clears both
+  together whenever the session is disposed. Reused runs apply custom providers, OAuth bridges and
+  start-frame credentials onto `activeModelRuntime` so cross-provider `session.setModel()` never fails
+  with `No API key for <provider>/<model>` (`agent/sandbox/workerReuseModelSwitch.selfcheck.mjs`).
+- **Concurrent IM approval callbacks edit the card once.**
+  `bots/channels/approvalBridge.ts` and `bots/channels/telegram/inbound.js` distinguish the winning
+  resolution from stale/duplicate 0ms callbacks: only the callback that actually resolved may edit
+  the approval card text, while stale duplicates only answer the callback toast and never overwrite
+  the resolved card (`bots/channels/telegram/approvalRace.selfcheck.mjs`).
 
 ### Anti-patterns
 
@@ -497,6 +512,9 @@ if (score >= 0.72) addMemoryEntry(dir, 'memory', fact.content) // promotes uncon
 // CORRECT: key caches per (dataDir, sessionRoot), require origin in {said, confirmed} for promotion, and check bot.defaultModel before global lastModel
 const _lastFingerprints = new Map<string, string>()
 if ((fact.origin === 'said' || fact.origin === 'confirmed') && score >= PROMOTE_MIN_SCORE) addMemoryEntry(dir, target, fact.content)
+
+// WRONG: the inventedHead filter drops explicitCandidates, a throwaway ModelRuntime misses reused-run credentials, or a stale approval callback overwrites the resolved card
+// CORRECT: exclude only implicit fallbacks via explicitCount, apply credentials to activeModelRuntime and clear it with activeSession, and edit the card only for the newly resolved callback
 ```
 
 ## 9. Writing a selfcheck

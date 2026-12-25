@@ -28,19 +28,30 @@ export interface RunModelPair {
  * (the catalog head). A candidate equal to it carries no user intent — the old
  * resolver wrote exactly that value back as `lastModel` on every run, which is
  * how a fresh install froze itself on `auto` forever. Such a candidate is
- * skipped so the user's configured default gets its turn.
+ * skipped so the user's configured default gets its turn. `opts.explicitCount`
+ * protects leading user/bot choices from that filter.
  */
 export function pickRunModel(
   candidates: Array<RunModelPair | null | undefined>,
   runnable: RunModelPair[],
-  opts: { invented?: RunModelPair | null } = {},
+  opts: { invented?: RunModelPair | null; explicitCount?: number } = {},
 ): RunModelPair | null {
   if (!Array.isArray(runnable)) return null
   const invented = opts.invented
-  for (const c of Array.isArray(candidates) ? candidates : []) {
+  const list = Array.isArray(candidates) ? candidates : []
+  const rawExplicitCount = opts.explicitCount
+  const explicitCount =
+    typeof rawExplicitCount === 'number' && Number.isFinite(rawExplicitCount)
+      ? Math.max(0, Math.floor(rawExplicitCount))
+      : 0
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i]
     if (!c || typeof c.providerId !== 'string' || typeof c.modelId !== 'string') continue
     if (!c.providerId || !c.modelId) continue
-    if (invented && invented.providerId === c.providerId && invented.modelId === c.modelId) continue
+    // Leading candidates are explicit user/bot choices: choosing the catalog
+    // head on purpose must not be mistaken for the invented fallback.
+    const explicit = i < explicitCount
+    if (!explicit && invented && invented.providerId === c.providerId && invented.modelId === c.modelId) continue
     if (runnable.some((o) => o?.providerId === c.providerId && o?.modelId === c.modelId)) return c
   }
   return null

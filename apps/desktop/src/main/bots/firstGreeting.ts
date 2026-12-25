@@ -74,15 +74,62 @@ export type FirstGreetingSkip =
   /** The transcript write itself failed (disk full / jail). */
   | 'write-failed'
 
+type GreetingLocale = 'zh' | 'zh-hant' | 'en' | 'ja' | 'ko' | 'ar' | 'es' | 'ru' | 'vi'
+
 /** The localized welcome written when the model is unavailable or unusable. */
-const FALLBACK_GREETING: Record<'zh' | 'en', (name: string) => string> = {
+const FALLBACK_GREETING: Record<GreetingLocale, (name: string) => string> = {
   zh: (name) => `你好，我是${name}。有什么想做的，直接告诉我就行。`,
+  'zh-hant': (name) => `你好，我是${name}。有什麼想做的，直接告訴我就好。`,
   en: (name) => `Hi, I'm ${name}. Tell me what you'd like to get done and I'll take it from there.`,
+  ja: (name) => `こんにちは、${name}です。やりたいことがあれば、そのまま伝えてください。`,
+  ko: (name) => `안녕하세요, 저는 ${name}입니다. 하고 싶은 일이 있으면 편하게 말씀해 주세요.`,
+  ar: (name) => `مرحبًا، أنا ${name}. أخبرني بما تريد إنجازه وسأتولى الباقي.`,
+  es: (name) => `Hola, soy ${name}. Dime qué quieres hacer y me encargo de ello.`,
+  ru: (name) => `Привет, я ${name}. Расскажите, что нужно сделать, и я всё возьму на себя.`,
+  vi: (name) => `Xin chào, tôi là ${name}. Hãy cho tôi biết bạn muốn làm gì và tôi sẽ lo phần còn lại.`,
 }
 
-/** `zh`, `zh-hant`, `zh-CN` → zh; everything else → en. */
+/** Normalize a BCP-47-ish tag to one of the 9 shipped desktop locales. */
+export function normalizeGreetingLocale(locale: string): GreetingLocale {
+  const tag = typeof locale === 'string' ? locale.trim().toLowerCase().replace(/_/g, '-') : ''
+  if (!tag) return 'en'
+  if (
+    tag === 'zh-hant' ||
+    tag.startsWith('zh-hant-') ||
+    tag === 'zh-tw' ||
+    tag.startsWith('zh-tw-') ||
+    tag === 'zh-hk' ||
+    tag.startsWith('zh-hk-') ||
+    tag === 'zh-mo' ||
+    tag.startsWith('zh-mo-')
+  ) {
+    return 'zh-hant'
+  }
+  const base = tag.split('-')[0]
+  if (base === 'zh') return 'zh'
+  switch (base) {
+    case 'ja':
+      return 'ja'
+    case 'ko':
+      return 'ko'
+    case 'ar':
+      return 'ar'
+    case 'es':
+      return 'es'
+    case 'ru':
+      return 'ru'
+    case 'vi':
+      return 'vi'
+    case 'en':
+      return 'en'
+    default:
+      return 'en'
+  }
+}
+
+/** Localized fallback greeting for the install's UI locale. */
 export function fallbackGreeting(locale: string, botName: string): string {
-  const lang = typeof locale === 'string' && /^zh\b/i.test(locale.trim()) ? 'zh' : 'en'
+  const lang = normalizeGreetingLocale(locale)
   return FALLBACK_GREETING[lang](botName)
 }
 

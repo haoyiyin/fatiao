@@ -215,8 +215,11 @@ try {
     /resolveRunSkillPaths\(\{ dataRoot: dr, requested: opts\.skillPaths \}\)/.test(workerHost),
     'sandbox: host resolves the per-run input',
   )
+  const identityCall = (/computeWorkerIdentity\(dr, \{([\s\S]*?)\n\s*\}\)/.exec(workerHost) || [])[1] || ''
   check(
-    /computeWorkerIdentity\(dr, \{ kbs: opts\.kbs, skillPaths: skillResolution\.paths, botId: opts\.botId \}\)/.test(workerHost),
+    /\bkbs: opts\.kbs,/.test(identityCall) &&
+      /\bskillPaths: skillResolution\.paths,/.test(identityCall) &&
+      /\bbotId: opts\.botId\b/.test(identityCall),
     'sandbox: resolved set joins the worker identity with botId (stale prompt impossible)',
   )
   check(/\.\.\.\(skillPaths !== undefined \? \{ skillPaths \} : \{\}\)/.test(workerHost), 'sandbox: start payload carries skillPaths')
