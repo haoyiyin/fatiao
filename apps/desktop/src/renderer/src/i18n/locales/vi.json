@@ -1154,6 +1154,7 @@
   "oauth.fatiao.sectionSubtitle": "Tài khoản và số dư FatiaoAI",
   "oauth.fatiao.signInButton": "Đăng nhập FatiaoAI",
   "oauth.fatiao.steamDirectButton": "Đăng nhập bằng Steam",
+  "oauth.fatiao.orEmailDivider": "hoặc đăng nhập bằng email",
   "oauth.fatiao.bindEmailSubmit": "Liên kết email và nhận $5",
   "oauth.sharing.limitsSummary": "Đồng thời {concurrency} · {rpm}/phút",
   "oauth.sharing.limitsTriggerAria": "Đặt giới hạn đồng thời và tốc độ yêu cầu cho chia sẻ của {name}",

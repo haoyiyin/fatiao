@@ -103,6 +103,7 @@ export type MessageKey =
   | 'oauth.fatiao.sectionSubtitle'
   | 'oauth.fatiao.signInButton'
   | 'oauth.fatiao.steamDirectButton'
+  | 'oauth.fatiao.orEmailDivider'
   | 'oauth.fatiao.bindEmailSubmit'
   | 'oauth.fatiao.registerLink'
   | 'oauth.fatiao.redeemGiftCardButton'
@@ -1626,6 +1627,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.sectionSubtitle': 'FatiaoAI 账号与余额',
   'oauth.fatiao.signInButton': '登录 FatiaoAI',
   'oauth.fatiao.steamDirectButton': '用 Steam 登录',
+  'oauth.fatiao.orEmailDivider': '或使用邮箱登录',
   'oauth.fatiao.bindEmailSubmit': '绑定邮箱并领取 $5',
   'oauth.fatiao.redeemGiftCardButton': '兑换礼品卡',
   'oauth.addLogin': '登录',
@@ -3157,6 +3159,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.sectionSubtitle': 'FatiaoAI account and balance',
   'oauth.fatiao.signInButton': 'Sign in to FatiaoAI',
   'oauth.fatiao.steamDirectButton': 'Sign in with Steam',
+  'oauth.fatiao.orEmailDivider': 'or sign in with email',
   'oauth.fatiao.bindEmailSubmit': 'Bind email & claim $5',
   'oauth.fatiao.redeemGiftCardButton': 'Redeem gift card',
   'oauth.addLogin': 'Sign in',

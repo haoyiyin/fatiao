@@ -1154,6 +1154,7 @@
   "oauth.fatiao.sectionSubtitle": "FatiaoAI アカウントと残高",
   "oauth.fatiao.signInButton": "FatiaoAI にサインイン",
   "oauth.fatiao.steamDirectButton": "Steam でログイン",
+  "oauth.fatiao.orEmailDivider": "またはメールでログイン",
   "oauth.fatiao.bindEmailSubmit": "メールを連携して $5 を請求",
   "oauth.sharing.limitsSummary": "同時 {concurrency} · {rpm}/分",
   "oauth.sharing.limitsTriggerAria": "{name} の共有同時接続数とレート制限を設定",
