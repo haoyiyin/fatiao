@@ -7,7 +7,6 @@ import {
   type OAuthProviderModelOverrides,
 } from '../agent/oauth/modelOverrides'
 import { providerLimitBounds, type ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
-import { ApiKeyProviderSettingsSchema } from '../agent/apiKeyProviders/store'
 import { SHARING_AUTO_PAUSE_REASONS, type ProviderAutoPauseRecord, type SharingAutoPauseReason } from '../agent/oauth/sharing/quotaPolicy'
 
 // ── Schema ──
@@ -427,8 +426,6 @@ const MainSettingsSchema = z.object({
     .nullable()
     .default(null),
   customModels: z.array(CustomModelMetaSchema).default([]),
-  /** Host-owned API-key provider endpoint/host config (#119); keys live only in sealed store. */
-  apiKeyProviders: ApiKeyProviderSettingsSchema.optional(),
   /** User-supplied Azure endpoint (no secrets). Absent = not configured. */
   azureEndpoint: AzureEndpointField.optional(),
   /**

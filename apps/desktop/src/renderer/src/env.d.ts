@@ -939,9 +939,6 @@ interface Window {
     // provider pack's own card drives them through its backend services. The
     // two push channels below stay (an in-flight login reports through them).
     // Custom Models
-    modelAuthListApiKeyProviders: () => Promise<{ ok: true; value: { providers: import('./layout/ApiKeyProvidersSection').ApiKeyProviderRow[] } } | { ok: false; message: string }>
-    modelAuthSaveApiKeyProvider: (args: { slug: string; apiKey?: string; endpoint?: string; host?: string }) => Promise<{ ok: true; value: { provider: import('./layout/ApiKeyProvidersSection').ApiKeyProviderRow } } | { ok: false; message: string }>
-    modelAuthClearApiKeyProvider: (args: { slug: string }) => Promise<{ ok: true; value: { provider: import('./layout/ApiKeyProvidersSection').ApiKeyProviderRow } } | { ok: false; message: string }>
     modelAuthListCustomModels: () => Promise<unknown>
     modelAuthUpsertCustomModel: (input: unknown) => Promise<unknown>
     modelAuthRemoveCustomModel: (id: string) => Promise<unknown>

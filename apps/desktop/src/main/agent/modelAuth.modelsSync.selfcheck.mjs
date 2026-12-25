@@ -162,15 +162,6 @@ check(
     !existsSync(join(here, 'modelCatalog', 'model-catalog-retired.json')),
 )
 const { getBuiltinModels, getBuiltinProviders } = await import('@earendil-works/pi-ai/providers/all')
-// #119 host-owned `apikey_*` providers register in ensureCustomProvidersRegistered
-// from a pure built-in catalog. They are a legitimate fourth class of runtime
-// provider (neither pinned pi nor the generated overlay), so the gap/ghost walk
-// must explain them — but only from the catalog, so an unknown apikey model still
-// fails the alignment suite.
-const { BUILTIN_API_KEY_PROVIDERS, API_KEY_PROVIDER_PREFIX } = await import('./apiKeyProviders/catalog.ts')
-const apiKeyCatalogById = new Map(
-  BUILTIN_API_KEY_PROVIDERS.map((p) => [p.providerId, new Set(p.models.map((m) => m.id))]),
-)
 const piAgentEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'))
 const { ModelConfig } = await import(
   pathToFileURL(join(dirname(piAgentEntry), 'core', 'model-config.js')).href
@@ -538,20 +529,13 @@ for (const [pid, ids] of patchIdsByProvider) {
 for (const p of alignRt.getProviders()) {
   const pinned = pinnedIds(p.id)
   const patched = patchIdsByProvider.get(p.id) ?? new Set()
-  const hostOwned = apiKeyCatalogById.get(p.id) ?? new Set()
-  for (const m of alignRt.getModels(p.id)) if (!pinned.has(m.id) && !patched.has(m.id) && !hostOwned.has(m.id)) unexplainedRuntimeIds.push(`${p.id}/${m.id}`)
+  for (const m of alignRt.getModels(p.id)) if (!pinned.has(m.id) && !patched.has(m.id)) unexplainedRuntimeIds.push(`${p.id}/${m.id}`)
 }
 check('every patch id is live in the runtime', deadPatchIds.length === 0, deadPatchIds.slice(0, 5).join(','))
 check(
-  'no runtime id is missing from pinned builtins ∪ patch ∪ host-owned apikey catalog',
+  'no runtime id is missing from pinned builtins ∪ patch',
   unexplainedRuntimeIds.length === 0,
   unexplainedRuntimeIds.slice(0, 5).join(','),
-)
-const apiKeyRuntimeIds = alignRt.getProviders().map((p) => p.id).filter((id) => id.startsWith(API_KEY_PROVIDER_PREFIX))
-check(
-  'host-owned apikey_* providers are live and explained by the built-in catalog',
-  apiKeyRuntimeIds.length > 0 && apiKeyRuntimeIds.every((id) => apiKeyCatalogById.has(id)),
-  apiKeyRuntimeIds.filter((id) => !apiKeyCatalogById.has(id)).join(','),
 )
 
 // (1c) NO GHOST — an offered id must be a pinned built-in, an aligned patch id or
@@ -563,14 +547,13 @@ const ghostPairs = []
 for (const p of alignRt.getProviders()) {
   const pinned = pinnedIds(p.id)
   const patched = patchIdsByProvider.get(p.id) ?? new Set()
-  const hostOwned = apiKeyCatalogById.get(p.id) ?? new Set()
   const retiredIds = new Set(retiredFile.retired?.[p.id] ?? [])
   for (const m of alignRt.getModels(p.id)) {
-    if (!pinned.has(m.id) && !patched.has(m.id) && !hostOwned.has(m.id) && !retiredIds.has(m.id)) ghostPairs.push(`${p.id}/${m.id}`)
+    if (!pinned.has(m.id) && !patched.has(m.id) && !retiredIds.has(m.id)) ghostPairs.push(`${p.id}/${m.id}`)
   }
 }
 check(
-  'no ghost ids: runtime − pinned − patch − host-owned apikey catalog − retired is empty (every provider)',
+  'no ghost ids: runtime − pinned − patch − retired is empty (every provider)',
   ghostPairs.length === 0,
   `${ghostPairs.length} ghost id(s): ${ghostPairs.slice(0, 5).join(',')}`,
 )

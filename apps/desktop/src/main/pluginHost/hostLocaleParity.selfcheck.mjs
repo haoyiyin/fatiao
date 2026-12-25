@@ -155,13 +155,13 @@ for (const code of ALL_LOCALES) {
 // Runtime overlay path for third-party `locales.json`: can override built-in key and add a new locale.
 {
   resetLocaleOverlays()
-  registerLocaleStrings('ja', { 'settings.apiKeys.title': 'オーバーライド' })
-  check('third-party overlay overrides a built-in ja key', t('ja', 'settings.apiKeys.title') === 'オーバーライド')
-  registerLocaleStrings('fr', { 'settings.apiKeys.title': 'Clés API' })
+  registerLocaleStrings('ja', { 'settings.completionChime': 'オーバーライド' })
+  check('third-party overlay overrides a built-in ja key', t('ja', 'settings.completionChime') === 'オーバーライド')
+  registerLocaleStrings('fr', { 'settings.completionChime': 'Cloche de fin' })
   check('third-party overlay adds a new locale to listLocales', listLocales().includes('fr'))
-  check('third-party overlay resolves fr key', t('fr', 'settings.apiKeys.title') === 'Clés API')
+  check('third-party overlay resolves fr key', t('fr', 'settings.completionChime') === 'Cloche de fin')
   resetLocaleOverlays()
-  check('resetLocaleOverlays restores built-in ja and removes fr', t('ja', 'settings.apiKeys.title') !== 'オーバーライド' && !listLocales().includes('fr'))
+  check('resetLocaleOverlays restores built-in ja and removes fr', t('ja', 'settings.completionChime') !== 'オーバーライド' && !listLocales().includes('fr'))
   check('listLocales after reset is exact 9 built-ins', JSON.stringify(listLocales()) === JSON.stringify(ALL_LOCALES))
 }
 
