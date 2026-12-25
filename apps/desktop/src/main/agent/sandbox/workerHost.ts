@@ -18,7 +18,6 @@ import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndp
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piToolNames'
 import { isPluginInstanceTool } from '../bridgePolicy'
-import { isApiKeyProviderId, resolveApiKeyProviderSecret } from '../apiKeyProviders/index'
 import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
 import { runRegistry } from '../runRegistry'
@@ -1343,7 +1342,7 @@ function runOnEntry(
       // Nothing is sent when the key cannot be resolved — the worker then fails
       // with its existing `No credentials` copy instead of a start-payload error.
       ...(() => {
-        const credential = workerCredentialFor(llm.provider, (id) => (isApiKeyProviderId(id) ? resolveApiKeyProviderSecret(dr, id) : getCredentialStore(dr).resolveApiKey(id)))
+        const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
         return credential ? { credential } : {}
       })(),
       ...(args.oauthBridge ? { oauthBridge: args.oauthBridge } : {}),

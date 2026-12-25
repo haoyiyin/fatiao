@@ -145,23 +145,15 @@ try {
   check("ingest: realpath containment has no hardcoded '/' prefix", !ingestRealpathSlice.includes("realAbs + '/"))
   check('ingest: sep is imported from node:path', /import\s*\{[^}]*\bsep\b[^}]*\}\s*from\s*'node:path'/.test(ingestSrc))
 
-  // ── 9. #119 API-key provider IPC channels: sender-gated + Zod validated ──
+  // ── 9. removed #119 API-key provider IPC channels stay absent ──
   const modelAuthIpcSrc = rf(new URL('./agent/modelAuthIpc.ts', import.meta.url), 'utf8')
-  const handlerSlice = (channel) => {
-    const start = modelAuthIpcSrc.indexOf(`ipcMain.handle('${channel}'`)
-    if (start < 0) return ''
-    const next = modelAuthIpcSrc.indexOf('\n  ipcMain.handle(', start + 10)
-    return modelAuthIpcSrc.slice(start, next === -1 ? undefined : next)
-  }
-  const listSlice = handlerSlice('modelAuth:listApiKeyProviders')
-  const saveSlice = handlerSlice('modelAuth:saveApiKeyProvider')
-  const clearSlice = handlerSlice('modelAuth:clearApiKeyProvider')
-  check('apiKeyProvider list IPC is sender-gated',
-    listSlice.length > 0 && listSlice.includes('isTrustedSenderForEvent'))
-  check('apiKeyProvider save IPC is sender-gated + Zod-validated',
-    saveSlice.length > 0 && saveSlice.includes('isTrustedSenderForEvent') && saveSlice.includes('.safeParse('))
-  check('apiKeyProvider clear IPC is sender-gated + Zod-validated',
-    clearSlice.length > 0 && clearSlice.includes('isTrustedSenderForEvent') && clearSlice.includes('.safeParse('))
+  const removedChannels = [
+    'modelAuth:listApiKeyProviders',
+    'modelAuth:saveApiKeyProvider',
+    'modelAuth:clearApiKeyProvider',
+  ]
+  check('apiKeyProvider IPC channels are absent from modelAuthIpc.ts',
+    removedChannels.every((channel) => !modelAuthIpcSrc.includes(channel)))
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }

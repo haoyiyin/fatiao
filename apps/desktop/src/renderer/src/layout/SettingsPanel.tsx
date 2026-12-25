@@ -17,7 +17,6 @@ import AboutSection from './AboutSection'
 import ApprovalSettingsSection from './ApprovalSettingsSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import { OAuthProvidersSection } from './OAuthProvidersSection'
-import { ApiKeyProvidersSection } from './ApiKeyProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
 import { hasOpenAntdOverlay, shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
@@ -278,7 +277,6 @@ export default function SettingsPanel({
               initialTopupIntent={oauthTopupIntent}
               onConsumeTopupIntent={onConsumeOAuthTopupIntent}
             />
-            <ApiKeyProvidersSection />
             <CustomModelsSection />
           </>
         ) : (

@@ -3,8 +3,6 @@ import { isTrustedSenderForEvent, setMainWindowGetter } from '../ipcSender'
 import { z } from 'zod'
 import {
   getModelAuthRuntime,
-  getModelAuthDataRoot,
-  invalidateModelAuthRuntime,
   buildModelAuthStatus,
   listCustomModelMetas,
   tryModelAuthDataRoot,
@@ -32,13 +30,6 @@ import {
   type ModelSelection,
 } from './modelCatalog/index'
 import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
-import {
-  listApiKeyProviderRows,
-  saveApiKeyProviderConfig,
-  clearApiKeyProviderKey,
-  normalizeLegacyApiKeyProviderId,
-  MAX_API_KEY_PROVIDER_KEY_CHARS,
-} from './apiKeyProviders/index'
 import { setAuthInteractionWindow, registerAuthPromptAnswerIpc } from './modelAuthInteraction'
 import { registerOAuthIpc } from './oauth/ipc'
 import {
@@ -99,17 +90,6 @@ const ListModelsSchema = z.object({
 const SetDefaultModelSchema = z.object({
   providerId: z.string().min(1),
   modelId: z.string().min(1),
-})
-
-const SaveApiKeyProviderSchema = z.object({
-  slug: z.string().min(1).max(64),
-  apiKey: z.string().max(MAX_API_KEY_PROVIDER_KEY_CHARS).optional(),
-  endpoint: z.string().max(2048).optional(),
-  host: z.string().max(256).optional(),
-})
-
-const ClearApiKeyProviderSchema = z.object({
-  slug: z.string().min(1).max(64),
 })
 
 // ── #238 thinking level ──
@@ -246,10 +226,8 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const parsed = ListModelsSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
-      const providerId = parsed.data.providerId ? normalizeLegacyApiKeyProviderId(parsed.data.providerId) : undefined
+      const providerId = parsed.data.providerId
       const callerKeep = parsed.data.keep
-        ? { ...parsed.data.keep, providerId: normalizeLegacyApiKeyProviderId(parsed.data.keep.providerId) }
-        : undefined
       const runtime = await getModelAuthRuntime()
 
       const customNameById = new Map(
@@ -336,7 +314,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const parsed = SetDefaultModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
-      const providerId = normalizeLegacyApiKeyProviderId(parsed.data.providerId)
+      const providerId = parsed.data.providerId
       const { modelId } = parsed.data
       setMainSettings({ llmProvider: providerId, llmModel: modelId })
 
@@ -346,49 +324,6 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
     }
   })
 
-
-  // ── host-owned API-key providers (#119) ──
-  ipcMain.handle('modelAuth:listApiKeyProviders', async (e): Promise<Result<{
-    providers: ReturnType<typeof listApiKeyProviderRows> }>> => {
-    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
-    try {
-      return success({ providers: listApiKeyProviderRows(getModelAuthDataRoot()) })
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  ipcMain.handle('modelAuth:saveApiKeyProvider', async (e, params: unknown) => {
-    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
-    try {
-      const parsed = SaveApiKeyProviderSchema.safeParse(params)
-      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const res = await saveApiKeyProviderConfig(getModelAuthDataRoot(), parsed.data)
-      if (res.ok) {
-        invalidateModelAuthRuntime()
-        notifyProvidersChanged()
-      }
-      return res
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  ipcMain.handle('modelAuth:clearApiKeyProvider', async (e, params: unknown) => {
-    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
-    try {
-      const parsed = ClearApiKeyProviderSchema.safeParse(params)
-      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const res = await clearApiKeyProviderKey(getModelAuthDataRoot(), parsed.data.slug)
-      if (res.ok) {
-        invalidateModelAuthRuntime()
-        notifyProvidersChanged()
-      }
-      return res
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
 
   // ── #84 global thinking level ──
   //
