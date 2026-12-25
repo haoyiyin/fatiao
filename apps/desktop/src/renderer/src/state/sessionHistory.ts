@@ -94,16 +94,44 @@ export function messageCardIds(m: Message | undefined | null): string[] {
   if((m as any)?.role === 'assistant') return uniqueArtifactIds((m as any).artifactIds)
   return []
 }
+/**
+ * True when an artifact card was produced by a user upload (channel/desktop
+ * attachment staged under `uploads/`). These belong to the user bubble's
+ * attachment row, never to an assistant message — even before the matching
+ * user attachment row carries the artifactId.
+ */
+export function isUserUploadArtifact(artifact: unknown): boolean {
+  if (!artifact || typeof artifact !== 'object') return false
+  const a = artifact as {
+    sourcePath?: unknown
+    path?: unknown
+    content?: { path?: unknown; relPath?: unknown } | null
+  }
+  const sourcePath = typeof a.sourcePath === 'string' ? a.sourcePath.trim() : ''
+  if (/^uploads[\\/]/i.test(sourcePath)) return true
+  const candidates = [a.path, a.content?.path, a.content?.relPath]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && /(?:^|[\\/])uploads[\\/]/i.test(candidate)) return true
+  }
+  return false
+}
 /** Best-effort: attach orphan artifacts to nearest preceding assistant message. Heuristic only — not SoR. */
 export function attachArtifactsHeuristic(messages: Message[], artifacts: Artifact[]): Message[] {
   if(!Array.isArray(artifacts)||!artifacts.length) return messages
   const bound = new Set<string>()
-  for(const m of messages){ for(const id of (m as any).artifactIds??[]) bound.add(String(id)) }
+  for(const m of messages){
+    // User uploads live on attachments[].artifactId; assistant deliverables on
+    // artifactIds. Seed both so an already-referenced upload is never orphaned
+    // onto a nearby assistant message on rehydrate / bot switch.
+    for(const id of messageCardIds(m)) bound.add(String(id))
+    for(const id of (m as any).artifactIds??[]) bound.add(String(id))
+  }
   // Collect: bound is updated as we go, so the same id listed twice (or already
   // carried by the target message) is attached at most once.
   const orphans: Artifact[] = []
   for(const a of artifacts){
     if(!a || typeof (a as any).id!=='string') continue
+    if(isUserUploadArtifact(a)) continue
     const id = String((a as any).id)
     if(bound.has(id)) continue
     bound.add(id)

@@ -667,7 +667,6 @@ export type MessageKey =
   | 'bot.channels.deniedTitle'
   | 'bot.channels.deniedDesc'
   | 'bot.channels.allowSender'
-  | 'bot.channels.setup.feishu'
   | 'bot.channels.setup.qq'
   | 'bot.channels.setup.wechat'
   | 'bot.channels.setup.telegram'
@@ -676,8 +675,6 @@ export type MessageKey =
   | 'bot.channels.collapseConfig'
   | 'bot.channels.paired'
   | 'bot.channels.brand'
-  | 'bot.channels.brand.feishu'
-  | 'bot.channels.brand.lark'
   | 'bot.channels.appId'
   | 'bot.channels.appSecret'
   | 'bot.channels.botToken'
@@ -2161,7 +2158,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.deniedTitle': '已拦截未授权发送者',
   'bot.channels.deniedDesc': '发送者 {id} 不在允许列表中',
   'bot.channels.allowSender': '允许此发送者',
-  'bot.channels.setup.feishu': '扫码一键创建并绑定飞书 / Lark 机器人',
   'bot.channels.expandConfig': '展开配置',
   'bot.channels.collapseConfig': '收起配置',
   'bot.channels.paired': '绑定成功',
@@ -2170,8 +2166,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.setup.telegram': '在 @BotFather 获取 Bot Token',
   'bot.channels.setup.signal': '安装运行环境并扫码关联设备',
   'bot.channels.brand': '服务品牌',
-  'bot.channels.brand.feishu': '飞书',
-  'bot.channels.brand.lark': 'Lark',
   'bot.channels.appId': 'App ID',
   'bot.channels.appSecret': 'App Secret',
   'bot.channels.botToken': 'Bot Token',
@@ -3669,7 +3663,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.deniedTitle': 'Blocked an unauthorized sender',
   'bot.channels.deniedDesc': 'Sender {id} is not in the allowlist',
   'bot.channels.allowSender': 'Allow sender',
-  'bot.channels.setup.feishu': 'Scan QR to create and bind a Feishu / Lark bot',
   'bot.channels.expandConfig': 'Configure',
   'bot.channels.collapseConfig': 'Collapse',
   'bot.channels.paired': 'Connected',
@@ -3678,8 +3671,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.setup.telegram': 'Get a Bot Token from @BotFather',
   'bot.channels.setup.signal': 'Install the runtime and link a device by QR',
   'bot.channels.brand': 'Brand',
-  'bot.channels.brand.feishu': 'Feishu',
-  'bot.channels.brand.lark': 'Lark',
   'bot.channels.appId': 'App ID',
   'bot.channels.appSecret': 'App Secret',
   'bot.channels.botToken': 'Bot Token',

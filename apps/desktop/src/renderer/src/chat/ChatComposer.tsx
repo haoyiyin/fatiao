@@ -84,6 +84,51 @@ export const MAX_MESSAGE_CHARS = 100_000
 type ComposerStash = { text: string; attachments: Attachment[]; mentions?: BotMentionToken[] }
 const composerStash = new Map<string, ComposerStash>()
 
+export type EffectiveComposerModelSource = 'session' | 'bot-default' | 'last-chat' | 'fallback'
+
+export interface EffectiveComposerModelResult {
+  model: ModelOverride | null
+  value: string | undefined
+  source: EffectiveComposerModelSource | null
+}
+
+/**
+ * Composer model precedence: explicit per-session override → bot.defaultModel →
+ * global lastChatModel → first available option → null. Only candidates still
+ * present in `options` are accepted; a deleted/unavailable model falls through
+ * to the next tier instead of displaying a ghost.
+ */
+export function resolveEffectiveComposerModel(input: {
+  sessionModelOverride?: ModelOverride | null
+  botDefaultModel?: ModelOverride | null
+  lastChatModel?: ModelOverride | null
+  options: ReadonlyArray<{ value: string; providerId: string; modelId: string }>
+}): EffectiveComposerModelResult {
+  const options = Array.isArray(input.options) ? input.options : []
+  const match = (candidate: ModelOverride | null | undefined) => {
+    const candidateValue = modelValueFromOverride(candidate ?? null)
+    if (!candidateValue) return null
+    return options.find((o) => o.value === candidateValue) ?? null
+  }
+  const pick = (
+    opt: { value: string; providerId: string; modelId: string },
+    source: EffectiveComposerModelSource,
+  ): EffectiveComposerModelResult => ({
+    model: { providerId: opt.providerId, modelId: opt.modelId },
+    value: opt.value,
+    source,
+  })
+  const sessionOpt = match(input.sessionModelOverride)
+  if (sessionOpt) return pick(sessionOpt, 'session')
+  const botOpt = match(input.botDefaultModel)
+  if (botOpt) return pick(botOpt, 'bot-default')
+  const lastOpt = match(input.lastChatModel)
+  if (lastOpt) return pick(lastOpt, 'last-chat')
+  const fallbackOpt = options[0]
+  if (fallbackOpt) return pick(fallbackOpt, 'fallback')
+  return { model: null, value: undefined, source: null }
+}
+
 /**
  * #272 — the `@` mention picker's open state: `null` = closed, a string = the trailing
  * `@query` the list is filtered by (the `@` toolbar trigger opens with `''`, i.e. every
@@ -253,6 +298,7 @@ interface ChatComposerProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      skipGlobalLastModel?: boolean
       permissionMode?: SessionPermissionMode
       projectPath?: string | null
       mentions?: BotMentionToken[]
@@ -269,6 +315,8 @@ interface ChatComposerProps {
   onQueueSendNow?: (id: string) => Promise<boolean>
   /** Snapshot: whether this session's queue is busy. */
   queueBusy?: boolean
+  /** Active bot's configured default model (bots.json → bot.defaultModel). */
+  botDefaultModel?: ModelOverride | null
   /**
    * #252 — other bots in this install. Non-empty ⇒ typing `@` opens the mention
    * picker. Typing a mention is the ONLY way to delegate: the host parses
@@ -288,6 +336,7 @@ export default function ChatComposer({
   onQueueCancel,
   onQueueSendNow,
   queueBusy,
+  botDefaultModel = null,
   peerBots,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
@@ -622,18 +671,15 @@ export default function ChatComposer({
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
-  // Live display: never show deleted ghost; prefer last used / sole option.
-  let displayModelValue = modelValue
-  if (!(displayModelValue && options.some((o) => o.value === displayModelValue))) {
-    const preferred = modelValueFromOverride(lastChatModel ?? null)
-    if (preferred && options.some((o) => o.value === preferred)) {
-      displayModelValue = preferred
-    } else if (options.length >= 1) {
-      displayModelValue = options[0].value
-    } else {
-      displayModelValue = undefined
-    }
-  }
+  // Live display: session override → bot default → global last used → option[0].
+  // Never show a deleted ghost.
+  const effectiveComposerModel = resolveEffectiveComposerModel({
+    sessionModelOverride: modelOverride,
+    botDefaultModel: botDefaultModel ?? null,
+    lastChatModel: lastChatModel ?? null,
+    options,
+  })
+  const displayModelValue = effectiveComposerModel.value
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
@@ -846,19 +892,26 @@ export default function ChatComposer({
     options.length >= 1
   const sendDisabled = (!hasText && pendingAttachments.length === 0 && pendingMentions.length === 0) || !canResolveModel
 
-  // Drop deleted/stale session model; fall back to last used or sole option.
+  // Drop deleted/stale session model; fall back to bot default, last used or
+  // sole option. A bot-default resolution stays unpinned (override null) so
+  // editing bot.defaultModel in Bot Settings keeps driving the bot's main chat.
   useEffect(() => {
     if (!store.activeSessionId || modelsLoading) return
     const curVal = modelValueFromOverride(modelOverride)
     if (curVal && options.some((o) => o.value === curVal)) return
 
-    const preferred = modelValueFromOverride(lastChatModel ?? null)
+    const resolved = resolveEffectiveComposerModel({
+      botDefaultModel: botDefaultModel ?? null,
+      lastChatModel: lastChatModel ?? null,
+      options,
+    })
     let next: ModelOverride | null = null
-    if (preferred && options.some((o) => o.value === preferred)) {
-      next = parseModelValue(preferred)
-    } else if (options.length === 1) {
-      const o = options[0]
-      next = { providerId: o.providerId, modelId: o.modelId }
+    if (resolved.source === 'bot-default') {
+      next = null
+    } else if (resolved.source === 'last-chat') {
+      next = resolved.model
+    } else if (resolved.source === 'fallback' && options.length === 1) {
+      next = resolved.model
     }
     const nextVal = modelValueFromOverride(next)
     if (curVal === nextVal) return
@@ -867,7 +920,7 @@ export default function ChatComposer({
       sessionId: store.activeSessionId,
       modelOverride: next,
     })
-  }, [options, modelsLoading, modelOverride, store.activeSessionId, dispatch, lastChatModel])
+  }, [options, modelsLoading, modelOverride, store.activeSessionId, dispatch, lastChatModel, botDefaultModel])
 
   const handleUploadUnlocked = useCallback(async () => {
     if (!store.activeSessionId) {
@@ -953,29 +1006,27 @@ export default function ChatComposer({
       msg.warning(t(locale, 'composer.attachLimit'))
       return
     }
-    // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
-    let mo: ModelOverride | null = modelOverride
-    const moVal = modelValueFromOverride(mo)
-    if (mo && (!moVal || !options.some((o) => o.value === moVal))) {
-      mo = null
-    }
-    if (!mo) {
-      const preferred = modelValueFromOverride(lastChatModel ?? null)
-      if (preferred && options.some((o) => o.value === preferred)) {
-        mo = parseModelValue(preferred)
-      } else if (options.length >= 1) {
-        const o = options[0]
-        mo = { providerId: o.providerId, modelId: o.modelId }
-      }
-      if (mo) {
-        dispatch({
-          type: 'session/setModelOverride',
-          sessionId: store.activeSessionId,
-          modelOverride: mo,
-        })
-      }
-    }
+    // Session override → bot default → global last used → first option.
+    // Pass opts so agentRun does not race dispatch.
+    const sendResolved = resolveEffectiveComposerModel({
+      sessionModelOverride: modelOverride,
+      botDefaultModel: botDefaultModel ?? null,
+      lastChatModel: lastChatModel ?? null,
+      options,
+    })
+    const mo: ModelOverride | null = sendResolved.model
     if (!mo) return
+    // A bot-default model is NOT pinned into the session override: leaving it
+    // null lets Bot Settings defaultModel changes flow through. An explicit
+    // user pick in the picker (handleModelChange) still dispatches an override.
+    // Sending on a bot default must also not overwrite global lastChatModel.
+    if (sendResolved.source === 'last-chat' || sendResolved.source === 'fallback') {
+      dispatch({
+        type: 'session/setModelOverride',
+        sessionId: store.activeSessionId,
+        modelOverride: mo,
+      })
+    }
     clearingForSendRef.current = true
     chipInputRef.current?.clear()
     clearingForSendRef.current = false
@@ -1013,6 +1064,7 @@ export default function ChatComposer({
         trimmed,
         {
           modelOverride: mo,
+          ...(sendResolved.source === 'bot-default' ? { skipGlobalLastModel: true } : {}),
           permissionMode: { approvals: permissionModeRef.current.approvals },
           // 主 chat 不绑定项目：选择器整块不渲染，这里也必须回 null，
           // 否则历史里残留的 projectPath 会继续被 ensureDir 绑上。
@@ -1063,7 +1115,7 @@ export default function ChatComposer({
       for (const m of mentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft, stashFailedSendDraft])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, botDefaultModel, msg, pendingAttachments, activeSession, persistDraft, stashFailedSendDraft])
 
   useEffect(() => {
     if (!running) submittedRef.current = null

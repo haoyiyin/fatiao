@@ -4,7 +4,7 @@ import { loadSessions, saveSessions, loadSettings, migratePermissionMode, carryD
 import { isBackgroundSessionId } from './sessionCap'
 import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, DEFAULT_BOT_ID, botIdFromMainChatId, isMainChat, mainChatId, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
-import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions } from './sessionHistory'
+import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions, isUserUploadArtifact } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
@@ -30,6 +30,32 @@ const DURABLE_MESSAGE_FIELDS = [
   'reactions',
   'durationMs',
 ] as const
+
+/**
+ * Self-heal duplicate cards: once a user message carries attachments with an
+ * artifactId, that artifact belongs to the user bubble, not to any assistant
+ * row (which would render a second left-side card).
+ */
+function stripUserAttachmentIdsFromAssistants(
+  messages: Message[],
+  attachments: Message['attachments'],
+): Message[] {
+  const ids = new Set<string>()
+  for (const att of attachments ?? []) {
+    const id = typeof att?.artifactId === 'string' ? att.artifactId : ''
+    if (id) ids.add(id)
+  }
+  if (ids.size === 0) return messages
+  let changed = false
+  const next = messages.map((m) => {
+    if (m.role !== 'assistant' || !m.artifactIds?.length) return m
+    const filtered = m.artifactIds.filter((id) => !ids.has(id))
+    if (filtered.length === m.artifactIds.length) return m
+    changed = true
+    return { ...m, artifactIds: filtered.length > 0 ? filtered : undefined }
+  })
+  return changed ? next : messages
+}
 // --- workspaceTabOrder helpers (display + activation order only) ---
 
 type TabEntry = { kind: 'artifact' | 'browser' | 'workspace' | 'computer'; id: string }
@@ -828,11 +854,16 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
             s.title === '' && m.role === 'user'
               ? sessionTitleFromMessage(m.content) || (m.attachments?.length ? sessionStampFromTime(now) : '')
               : ''
+          const appended = [...s.messages, action.message]
+          const nextMessages =
+            m.role === 'user' && m.attachments?.length
+              ? stripUserAttachmentIdsFromAssistants(appended, m.attachments)
+              : appended
           return {
             ...s,
             ...(firstSendTitle ? { title: firstSendTitle } : {}),
             updatedAt: action.silent ? s.updatedAt : now,
-            messages: [...s.messages, action.message],
+            messages: nextMessages,
           }
         }),
       }
@@ -880,10 +911,15 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
             if (idx < 0) return s
             const row = { ...s.messages[idx], ...patch }
             const rest = [...s.messages.slice(0, idx), ...s.messages.slice(idx + 1)]
+            const relocated = [...rest, row]
+            const relocatedMessages =
+              row.role === 'user' && row.attachments?.length
+                ? stripUserAttachmentIdsFromAssistants(relocated, row.attachments)
+                : relocated
             let updated = {
               ...s,
               updatedAt: action.silent ? s.updatedAt : now,
-              messages: [...rest, row],
+              messages: relocatedMessages,
             }
             if (updated.pendingArtifactBinds?.length) {
               updated = drainPendingToExistingAssistants(updated)
@@ -896,10 +932,16 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         ...state,
         sessions: state.sessions.map((s) => {
           if (s.id !== action.sessionId) return s
+          const patched = s.messages.map((m) => (m.id === action.messageId ? { ...m, ...patch } : m))
+          const target = patched.find((m) => m.id === action.messageId)
+          const healed =
+            target?.role === 'user' && target.attachments?.length
+              ? stripUserAttachmentIdsFromAssistants(patched, target.attachments)
+              : patched
           let updated = {
             ...s,
             updatedAt: action.silent ? s.updatedAt : now,
-            messages: s.messages.map((m) => (m.id === action.messageId ? { ...m, ...patch } : m)),
+            messages: healed,
           }
           if (updated.pendingArtifactBinds?.length) {
             updated = drainPendingToExistingAssistants(updated)
@@ -1049,6 +1091,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         const isDuplicate = s.artifacts.some((x) => x.id === a.id)
         const now = Date.now()
         let targetMsgId: string | undefined
+        const isUnscopedUpload = !msgId && !action.turnId && !runId && isUserUploadArtifact(a)
         const matchesAttachment = (att: { name: string }, title: string) =>
           att.name === title || att.name.replace(/\.[^.]+$/, '') === title
         if (msgId) {
@@ -1070,9 +1113,15 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
             if (userMessage) targetMsgId = userMessage.id
           }
           // Host-created artifacts without a matching uploaded attachment belong
-          // to latest assistant message so MessageList renders their cards.
-          if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
-          if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'user')?.id
+          // to latest assistant message so MessageList renders their cards. An
+          // unscoped upload artifact is the user bubble's card: never fall
+          // through to an assistant message just because no attachment row has
+          // linked it yet (live channel inbound emits artifact:changed before
+          // user_message).
+          if (!isUnscopedUpload) {
+            if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
+            if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'user')?.id
+          }
         }
         let nextMessages = s.messages
         let didBind = false
@@ -1101,15 +1150,19 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           // chat showed no card and a reload could not heal it either (the
           // heuristic only runs on transcript load and needs a timestamped
           // assistant row). Bind to the newest assistant row instead — that is
-          // the row a user reads the delivery in.
-          targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
-          if (targetMsgId) {
-            didBind = true
-            nextMessages = s.messages.map((m) => {
-              if (m.id !== targetMsgId) return m
-              const mids = m.artifactIds ?? []
-              return mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }
-            })
+          // the row a user reads the delivery in. Unscoped upload artifacts are
+          // the exception: they stay on the user side (stored in s.artifacts)
+          // and must never be bound onto an assistant message.
+          if (!isUnscopedUpload) {
+            targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
+            if (targetMsgId) {
+              didBind = true
+              nextMessages = s.messages.map((m) => {
+                if (m.id !== targetMsgId) return m
+                const mids = m.artifactIds ?? []
+                return mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }
+              })
+            }
           }
         }
         if (!targetMsgId && (action.turnId || runId)) {
