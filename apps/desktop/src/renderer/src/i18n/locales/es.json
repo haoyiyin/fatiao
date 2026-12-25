@@ -144,6 +144,7 @@
   "chat.err.E_MODEL_AUTH": "Error de autenticación del modelo. Comprueba tu API key o vuelve a iniciar sesión.",
   "chat.err.E_MODEL_RATE": "Límite de frecuencia del proveedor del modelo. Inténtalo más tarde.",
   "chat.err.E_MODEL_BALANCE": "La cuenta del modelo no tiene créditos suficientes (el proveedor devolvió saldo insuficiente). Recarga o cambia a otro modelo.",
+  "chat.err.E_MODEL_DAILY_LIMIT": "Se alcanzó el límite diario de uso de este modelo (se restablece mañana). Cambia a otro modelo e inténtalo de nuevo.",
   "chat.err.E_MODEL_UNAVAILABLE": "El modelo elegido no tiene capacidad disponible ahora mismo. Cambia a otro modelo o inténtalo más tarde.",
   "chat.err.E_MODEL_NETWORK": "No se puede conectar con el servicio del modelo. Comprueba tu red y vuelve a intentarlo.",
   "chat.err.E_MODEL_ERROR": "La respuesta del modelo agotó el tiempo de espera o la llamada falló. Reintenta en breve; si persiste, prueba otro modelo en Ajustes → Modelo.",

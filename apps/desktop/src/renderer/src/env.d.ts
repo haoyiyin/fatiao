@@ -961,6 +961,7 @@ interface Window {
     sessionReconcile: (payload: { sessionIds: string[] }) => Promise<unknown>
     sessionListIndex: (payload?: { botId?: string }) => Promise<unknown>
     sessionSetTitle: (payload: { sessionId: string; title: string }) => Promise<unknown>
+    sessionSetModelOverride: (payload: { sessionId: string; modelOverride: { providerId: string; modelId: string } | null }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
     sessionAppendUiEvent: (payload: { sessionId: string; kind: 'msg' | 'ask' | 'title' | 'meta'; id: string; patch: Record<string, unknown> }) => Promise<unknown>

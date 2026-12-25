@@ -479,7 +479,9 @@ export function createHooks(host) {
 
         if (event?.isError === true) {
           const reason = truncate(contentText(event?.content), REASON_MAX)
-          if (looksDenied(reason)) await sendLine(hookCtx, target, `已阻止 ${name || '工具'}：${denialReason(reason)}`)
+          if (progressLevel(hookCtx) !== 'off' && looksDenied(reason)) {
+            await sendLine(hookCtx, target, `已阻止 ${name || '工具'}：${denialReason(reason)}`)
+          }
           return
         }
 
@@ -497,6 +499,7 @@ export function createHooks(host) {
         }
 
         if (!/todo/i.test(name)) return
+        if (progressLevel(hookCtx) === 'off') return
         const st = runState(hookCtx)
         if (st.todoSent) return
         const line = currentTaskLine(tasksFromResult(event))
@@ -536,6 +539,31 @@ export function createHooks(host) {
         }
       } catch (err) {
         log(`agentSettled hook failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+
+    /** Approval prompt / desktop-side resolution: always delivered, even at level off. */
+    async approvalPrompt(hookCtx) {
+      try {
+        const target = channelTarget(hookCtx)
+        if (!target || !sendable(target.bot)) return
+        const text = String(hookCtx?.event?.text || '')
+        if (!text.trim()) return
+        await sendLine(hookCtx, target, text)
+      } catch (err) {
+        log(`approvalPrompt hook failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+
+    async approvalResolved(hookCtx) {
+      try {
+        const target = channelTarget(hookCtx)
+        if (!target || !sendable(target.bot)) return
+        const text = String(hookCtx?.event?.text || '')
+        if (!text.trim()) return
+        await sendLine(hookCtx, target, text)
+      } catch (err) {
+        log(`approvalResolved hook failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     },
   }

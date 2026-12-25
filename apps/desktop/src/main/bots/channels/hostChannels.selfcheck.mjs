@@ -309,7 +309,156 @@ await check('A9 the reply level has one authority: deps.progressLevelFor, no ada
   }
   // The host side: one place decides, and it is a constant.
   const reg = readText(join(HERE, 'registry.js'))
-  assert.ok(/progressLevelFor:\s*\(\)\s*=>\s*'verbose'/.test(reg), 'registry must own the single reply style')
+  assert.ok(/progressLevelFor:\s*\(\)\s*=>\s*'off'/.test(reg), 'registry must own the single reply style (off)')
+})
+
+await check('A9b level off suppresses progress/denial/todo and still delivers final reply + files', async () => {
+  const hooksModules = {
+    qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
+    telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
+    wechat: await import(pathToFileURL(join(HERE, 'wechat', 'hooks.js')).href),
+    signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
+  }
+  const root = mkroot('fatiao-chan-off-')
+  const deliverable = join(root, 'deliverable.txt')
+  writeFileSync(deliverable, 'ok', 'utf8')
+  const dataDir = (ch) => join(root, 'bots', 'channels', ch)
+  for (const ch of CHANNEL_IDS) mkdirSync(dataDir(ch), { recursive: true })
+  writeJson(join(dataDir('signal'), 'bots.json'), {
+    version: 1,
+    nextNum: 2,
+    bots: [{ id: 'acc1', label: 'Signal', enabled: true, createdAt: Date.now(), account: '+15550001111', hasAccount: true }],
+  })
+
+  for (const ch of CHANNEL_IDS) {
+    const sent = []
+    const session = {
+      sessionId: `plugin_sess_bot_off_${ch}`,
+      botId: 'acc1',
+      peerId: 'peer-1',
+      peerKey: 'peer-1',
+      scope: 'c2c',
+      lastMsgId: 'msg-1',
+      lastInboundAt: Date.now(),
+      lastContextToken: 'ctx-token',
+      typingTicket: 'ticket',
+      typingTicketAt: Date.now(),
+    }
+    const bot = {
+      id: 'acc1',
+      label: 'acc1',
+      enabled: true,
+      appId: 'qq-app',
+      appSecret: 'qq-secret',
+      secret: { token: 'tg-token' },
+      maxFileMB: 10,
+    }
+    const recordSend = (kind) => async (arg) => {
+      sent.push({ kind, text: arg?.text, path: arg?.filePath, entry: arg })
+      return {}
+    }
+    const common = {
+      dataRoot: root,
+      dataDir: dataDir(ch),
+      readPackConfig: () => ({ enabled: true }),
+      readChannelConfig: () => ({ enabled: true, baseUrl: 'https://example.invalid', chunkChars: 200, chunkDelayMs: 0, maxFileMB: 10, botAgent: '' }),
+      log: () => {},
+      drain: async () => {},
+      outbox: { enqueue: (_dir, entry) => (sent.push({ kind: entry.kind, text: entry.text, path: entry.path, entry }), 1) },
+    }
+    let host = common
+    if (ch === 'qq') {
+      host = {
+        ...common,
+        bots: { botsFileMtime: () => 1, readBots: () => [bot], findBot: (_bots, id) => (id === 'acc1' ? bot : null) },
+        sessionmap: { readSession: () => session },
+        outbound: {
+          sendText: recordSend('text'),
+          sendMediaFile: recordSend('file'),
+          isDeniedSendPath: () => false,
+          passiveUsable: () => true,
+        },
+      }
+    } else if (ch === 'wechat') {
+      host = {
+        ...common,
+        sessionmap: { readSession: () => session },
+        readAccountConfig: () => ({ botToken: 'wechat-token', baseUrl: 'https://example.invalid' }),
+        readAccountRecord: () => ({ id: 'acc1', enabled: true }),
+        sessionDir: () => dataDir('wechat'),
+        outbound: {
+          sendText: recordSend('text'),
+          sendMediaFile: recordSend('file'),
+          isDeniedSendPath: () => false,
+          sendTyping: async () => {},
+          fetchTypingTicket: async () => '',
+        },
+      }
+    } else if (ch === 'telegram') {
+      host = {
+        ...common,
+        bots: { getBot: () => bot },
+        outbound: {
+          sendText: recordSend('text'),
+          sendMediaFile: recordSend('file'),
+          isDeniedSendPath: () => false,
+        },
+      }
+    }
+    const hooks = hooksModules[ch].createHooks(host)
+    const sid = session.sessionId
+    const ctx = (event) => ({
+      session: { ...session, chatId: 'chat-1', messageThreadId: 0 },
+      agent: { id: 'bot-off' },
+      progress: 'off',
+      api: { cwd: root, sessionId: sid, seat: 'host' },
+      ...(event !== undefined ? { event } : {}),
+    })
+    await hooks.beforeAgentStart(ctx())
+    await hooks.messageEnd(ctx({
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'INTERIM-NARRATION' },
+          { type: 'toolCall', id: 'tc1', name: 'bash', arguments: {} },
+        ],
+      },
+    }))
+    await hooks.toolStart(ctx({ toolName: 'bash', args: {} }))
+    await hooks.toolEnd(ctx({ toolName: 'bash', isError: false, result: 'ok' }))
+    await hooks.toolResult(ctx({
+      toolName: 'bash',
+      isError: true,
+      content: [{ type: 'text', text: '已被阻止：denied blocked' }],
+    }))
+    await hooks.toolResult(ctx({
+      toolName: 'todo',
+      isError: false,
+      content: '',
+      details: { tasks: [{ id: 1, status: 'in_progress', subject: 'Do thing' }] },
+    }))
+    assert.equal(sent.length, 0, `${ch}: level off must not emit progress/denial/todo (got ${JSON.stringify(sent)})`)
+    await hooks.messageEnd(ctx({
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: `FINAL-${ch}\nMEDIA:${deliverable}` }],
+      },
+    }))
+    await hooks.agentSettled(ctx())
+    const textEntry = sent.find((e) => typeof e.text === 'string' && e.text.includes(`FINAL-${ch}`))
+    const fileEntry = sent.find(
+      (e) =>
+        (typeof e.path === 'string' && e.path.includes('deliverable.txt')) ||
+        (e.kind === 'file' && typeof e.entry?.path === 'string' && e.entry.path.includes('deliverable.txt')),
+    )
+    assert.ok(textEntry, `${ch}: final reply must still be delivered at level off`)
+    assert.ok(fileEntry, `${ch}: final file must still be delivered at level off`)
+    assert.equal(
+      sent.some((e) => typeof e.text === 'string' && /INTERIM-NARRATION|已阻止|☐|▸|✓/.test(e.text)),
+      false,
+      `${ch}: unexpected progress-like text at level off`,
+    )
+  }
 })
 
 await check('A10 the QR encoder still produces a scannable matrix (replaces the deleted QrView check)', async () => {

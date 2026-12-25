@@ -134,6 +134,12 @@ export interface ApprovalRunContext {
    * the user; an unattended one is allowed by code.
    */
   attended?: boolean
+  /**
+   * External channel run that can still reach a human through the IM adapter's
+   * approval bridge. Deliberately separate from `attended`: it only unlocks the
+   * Layer-2 approval card, never the desktop-only ask/vault prompts.
+   */
+  approvalInteractive?: boolean
 }
 
 export interface ApprovalRequest {
@@ -513,6 +519,11 @@ export function approvalAuditContextForRun(
 export function isRunAttended(runId: string | undefined): boolean {
   if (!runId) return false
   return runCtx.get(runId)?.attended === true
+}
+
+/** Layer-2 human prompt capability: desktop-attended OR channel-interactive, with a live UI channel. */
+function canPromptForApproval(ctx: ApprovalRunContext | undefined, sessionId: string | undefined): boolean {
+  return (ctx?.attended === true || ctx?.approvalInteractive === true) && hasApprovalChannel(sessionId)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1031,7 +1042,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
       }
     }
 
-    if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+    if (canPromptForApproval(ctx, req.sessionId)) {
       const prompt = await requestUserApproval({
         sessionId: req.sessionId!,
         runId: req.runId,
@@ -1085,7 +1096,8 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
       return { allow: false, source: 'aborted', reason: 'External MCP approval cancelled.' }
     }
 
-    const source: ApprovalSource = ctx?.attended !== true ? 'unattended' : 'rules'
+    const isUnattended = ctx?.attended !== true && ctx?.approvalInteractive !== true
+    const source: ApprovalSource = isUnattended ? 'unattended' : 'rules'
     return deny(
       req,
       state,
@@ -1095,7 +1107,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
         decision: 'deny',
         rule: 'external-mcp',
         memoryTier: 'none',
-        ...(ctx?.attended !== true ? { unattended: true } : {}),
+        ...(isUnattended ? { unattended: true } : {}),
       },
     )
   }
@@ -1136,7 +1148,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
     const credentialLine = credentialSummary
       ? ` Credentials: ${credentialSummary}.`
       : ' Credentials: vault credential injection requested.'
-    if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+    if (canPromptForApproval(ctx, req.sessionId)) {
       const prompt = await requestUserApproval({
         sessionId: req.sessionId!,
         runId: req.runId,
@@ -1192,7 +1204,8 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
       }
       return { allow: false, source: 'aborted', reason: 'Vault credential approval cancelled.' }
     }
-    const source: ApprovalSource = ctx?.attended !== true ? 'unattended' : 'rules'
+    const isUnattended = ctx?.attended !== true && ctx?.approvalInteractive !== true
+    const source: ApprovalSource = isUnattended ? 'unattended' : 'rules'
     return deny(
       req,
       state,
@@ -1202,7 +1215,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
         decision: 'deny',
         rule: 'bash-credentials',
         memoryTier: 'none',
-        ...(ctx?.attended !== true ? { unattended: true } : {}),
+        ...(isUnattended ? { unattended: true } : {}),
       },
     )
   }
@@ -1372,7 +1385,7 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
     if (g.verdict === 'deny') {
       guardianVerdict = 'deny'
       guardianReason = g.reason
-      if (ctx?.attended !== true || !hasApprovalChannel(req.sessionId)) {
+      if (!canPromptForApproval(ctx, req.sessionId)) {
         return deny(
           req,
           state,
@@ -1389,8 +1402,8 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
     }
   }
 
-  // Layer 2: blocking human approval card when attended + channel is live.
-  if (ctx?.attended === true && hasApprovalChannel(req.sessionId)) {
+  // Layer 2: blocking human approval card when attended/channel-interactive + channel is live.
+  if (canPromptForApproval(ctx, req.sessionId)) {
     const oneShot = manualOnly || scanIncomplete || guardianVerdict === 'deny'
     const oneShotReason = manualOnly
       ? ruledEval.manualOnlyReason ?? analysis?.manualOnlyReason ?? 'Manual confirmation required.'
@@ -1498,7 +1511,8 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
   }
 
   // Layer 2 fallback: no human, or no UI channel -> FAIL CLOSED.
-  if (ctx?.attended !== true) {
+  const isUnattended = ctx?.attended !== true && ctx?.approvalInteractive !== true
+  if (isUnattended) {
     return deny(
       req,
       state,

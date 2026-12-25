@@ -25,7 +25,7 @@ import { appendDiag } from './agent/agentDiag'
 // only node builtins, mcp/store|host and the tool registry.
 import { whenMcpReady } from './mcp/runtime'
 import { resolveLlmDataRoot } from './agent/llmConfig'
-import { resolveSessionCwd, getSessionEntry, ensureSessionDir, sessionBotId } from './session/store'
+import { resolveSessionCwd, getSessionEntry, ensureSessionDir, sessionBotId, getSessionModelOverride } from './session/store'
 import { resolveBotId } from './session/paths'
 import { assertBotAcceptingRuns, BotDeletingError } from './bots/lifecycle'
 import { A2A_CALLER_SLUG } from './bots/a2a'
@@ -547,13 +547,20 @@ export function registerAgentIpc(
         // bot store unavailable — fall through to settings/env
       }
 
-      // Prefer bot default over global lastModel when no explicit override
-      const effectiveLastModel = botDefaultModel || s.lastModel
+      // Mirror the desktop composer precedence exactly:
+      // session override → bot default → global lastModel → settings default.
+      let sessionModelOverride: { providerId: string; modelId: string } | null = null
+      try {
+        sessionModelOverride = getSessionModelOverride(sessionId)
+      } catch {
+        // session store unavailable — fall through to bot/settings defaults
+      }
 
       inventedHead = runnable.length > 0 ? runnable[0] : undefined
       effectiveOverride =
-        pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
-        inventedHead
+        pickRunModel([sessionModelOverride, botDefaultModel, s.lastModel, settingsPair(s)], runnable, {
+          invented: inventedHead ?? null,
+        }) ?? inventedHead
       inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
       if (inventedByUs && effectiveOverride?.providerId === 'chatgpt-api' && getChatgptDowngradeBlock()) {
         const healthyFallback = runnable.find((r) => r.providerId !== 'chatgpt-api')
@@ -614,6 +621,7 @@ export function registerAgentIpc(
       ...(approvalReadRoots ? { readRoots: approvalReadRoots } : {}),
       ...(callerSlug ? { callerSlug } : {}),
       ...(attended ? { attended } : {}),
+      ...(effectiveChannelContext ? { approvalInteractive: true } : {}),
       approvals: permissionMode.approvals,
     })
 

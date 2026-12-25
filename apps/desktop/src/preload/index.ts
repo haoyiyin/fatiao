@@ -380,6 +380,8 @@ const api = {
     ipcRenderer.invoke('session:listIndex', payload ?? {}),
   sessionSetTitle: (payload: { sessionId: string; title: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:setTitle', payload),
+  sessionSetModelOverride: (payload: { sessionId: string; modelOverride: { providerId: string; modelId: string } | null }): Promise<unknown> =>
+    ipcRenderer.invoke('session:setModelOverride', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:getDir', payload),
   sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>

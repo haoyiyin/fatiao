@@ -160,6 +160,13 @@ export interface SessionIndexEntry {
    * zero data loss and nothing is rewritten on upgrade.
    */
   botId?: string
+  /**
+   * Per-session explicit model pick from the composer. Persisted so external
+   * channel runs (QQ / WeChat / Telegram / Signal) honour the same model the
+   * user selected in the desktop chat, not just the bot default / global last.
+   * Cleared by deleting the field (never written as null).
+   */
+  modelOverride?: { providerId: string; modelId: string }
 }
 
 // ── Index ──
@@ -1041,6 +1048,77 @@ export function setSessionTitle(sessionId: string, title: string): SetSessionTit
   if (item.draft) delete item.draft
   saveIndex(idx)
   return { changed: true, title: normalized, ...(previous !== undefined ? { previous } : {}) }
+}
+
+function normalizeModelOverride(value: unknown): { providerId: string; modelId: string } | null {
+  if (!value || typeof value !== 'object') return null
+  const rec = value as { providerId?: unknown; modelId?: unknown }
+  const providerId = typeof rec.providerId === 'string' ? rec.providerId.trim() : ''
+  const modelId = typeof rec.modelId === 'string' ? rec.modelId.trim() : ''
+  return providerId && modelId ? { providerId, modelId } : null
+}
+
+/** Read a session's persisted modelOverride; invalid/missing/tombstoned ids read as null. */
+export function getSessionModelOverride(sessionId: string): { providerId: string; modelId: string } | null {
+  try {
+    const safe = assertSafeSessionId(sessionId)
+    const idx = loadIndexOrEmpty()
+    if ((idx.deleted ?? []).includes(safe)) return null
+    const item = idx.items.find((it) => it.sessionId === safe)
+    if (!item) return null
+    return normalizeModelOverride(item.modelOverride)
+  } catch {
+    return null
+  }
+}
+
+export interface SetSessionModelOverrideResult {
+  changed: boolean
+  modelOverride: { providerId: string; modelId: string } | null
+}
+
+/**
+ * Persist (or clear) a session's explicit modelOverride.
+ * - Tombstoned ids never revive.
+ * - A null/normalized-empty value only deletes an existing field (never writes null).
+ * - An existing entry is updated in place; a missing non-main id is refused without
+ *   creating a folder. A missing main-chat id is materialized first.
+ */
+export function setSessionModelOverride(
+  sessionId: string,
+  modelOverride: { providerId: string; modelId: string } | null,
+): SetSessionModelOverrideResult {
+  const safe = assertSafeSessionId(sessionId)
+  const normalized = normalizeModelOverride(modelOverride)
+  const idx = loadIndex()
+  if ((idx.deleted ?? []).includes(safe)) return { changed: false, modelOverride: null }
+  let item = idx.items.find((it) => it.sessionId === safe)
+
+  if (!normalized) {
+    if (!item || item.modelOverride === undefined) return { changed: false, modelOverride: null }
+    delete item.modelOverride
+    saveIndex(idx)
+    return { changed: true, modelOverride: null }
+  }
+
+  if (!item) {
+    if (!isMainChatId(safe)) return { changed: false, modelOverride: null }
+    ensureSessionDir(safe, undefined, undefined, botIdFromMainChatId(safe) ?? DEFAULT_BOT_ID)
+    const fresh = loadIndex()
+    item = fresh.items.find((it) => it.sessionId === safe)
+    if (!item) return { changed: false, modelOverride: null }
+    item.modelOverride = normalized
+    saveIndex(fresh)
+    return { changed: true, modelOverride: normalized }
+  }
+
+  const current = normalizeModelOverride(item.modelOverride)
+  if (current && current.providerId === normalized.providerId && current.modelId === normalized.modelId) {
+    return { changed: false, modelOverride: normalized }
+  }
+  item.modelOverride = normalized
+  saveIndex(idx)
+  return { changed: true, modelOverride: normalized }
 }
 
 /**

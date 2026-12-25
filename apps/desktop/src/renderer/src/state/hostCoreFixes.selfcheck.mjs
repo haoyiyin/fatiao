@@ -101,11 +101,11 @@ function testC7(src) {
   const block = s.slice(attachAt, attachEnd)
   ok(/const mo = resolved \? parseModelValue\(resolved\) : null/.test(block), 'C7: attach-created session passes selected model override')
   ok(!block.includes('modelOverride: null'), 'C7: attach-created session no longer hardcodes modelOverride null')
-  ok(/dispatch\(\{ type: 'session\/create', sessionId: sid, modelOverride: mo, botId: store\.activeBotId \?\? undefined \}\)/.test(block), 'C7: session/create carries selected model + active bot')
+  ok(/dispatch\(\{ type: 'session\/create', sessionId: sid, modelOverride: resolvedFromBotDefault \? null : mo, botId: store\.activeBotId \?\? undefined,? \}\)/.test(block), 'C7: session/create carries selected model + active bot')
   ok(/dispatch\(\{ type: 'session\/setPermissionMode', sessionId: sid, permissionMode \}\)/.test(block), 'C7: attach-created session preserves selected permissionMode')
   ok(block.indexOf('clearHeroDraft()') > block.indexOf("type: 'session/setDraftAttachments'"), 'C7: hero carrier clears after moving the draft')
   ok(block.includes("textRef.current = ''"), 'C7: live hero text ref clears so unmount flush cannot resurrect draft')
-  ok(/\[store\.activeSessionId, store\.activeBotId, dispatch, locale, msg, pendingAttachments, projectPath, resolved, permissionMode, clearHeroDraft\]/.test(s), 'C7: attach callback deps include activeBotId/model/permission/clearHeroDraft')
+  ok(/\[store\.activeSessionId, store\.activeBotId, dispatch, locale, msg, pendingAttachments, projectPath, resolved, resolvedFromBotDefault, permissionMode, clearHeroDraft\]/.test(s), 'C7: attach callback deps include activeBotId/model/permission/clearHeroDraft')
 }
 
 function testC10(src) {
@@ -180,7 +180,7 @@ const SUITE = [
   ['C4', testC4, (s) => { s.sessionContext = s.sessionContext.replace(/if \(!wasActive\) return closed/, '') }],
   ['C5', testC5, (s) => { s.messageList = s.messageList.replace('if (programmaticGenRef.current === gen) programmaticRef.current = false', 'programmaticRef.current = false') }],
   ['C6', testC6, (s) => { s.leftSidebar = s.leftSidebar.replace('target?.botId ?? DEFAULT_BOT_ID', 'target?.botId ?? undefined') }],
-  ['C7', testC7, (s) => { s.newTaskPage = s.newTaskPage.replace('sessionId: sid, modelOverride: mo', 'sessionId: sid, modelOverride: null') }],
+  ['C7', testC7, (s) => { s.newTaskPage = s.newTaskPage.replace(/sessionId: sid,\s*modelOverride: resolvedFromBotDefault \? null : mo/, 'sessionId: sid, modelOverride: null') }],
   ['C10', testC10, (s) => { s.csvEditor = s.csvEditor.replace('const baseR = shift ? sel.r1 : sel.r', 'const baseR = sel.r') }],
   ['C11', testC11, (s) => { s.queueStrip = s.queueStrip.replace(/finally \{\s*\/\/ Unconditionally close edit mode[\s\S]*?setEditingId\(null\)\s*\}/, "finally { committingRef.current = false }") }],
   ['C16', testC16, (s) => { s.storage = s.storage.replace('notifySaveFailureOnce(err2)', "try { localStorage.removeItem(STORAGE_KEY_SESSIONS) } catch {} notifySaveFailureOnce(err2)") }],

@@ -22,6 +22,7 @@ import {
   scheduleSessionDirCleanup,
   isProtectedSessionRelativeDir,
   setSessionTitle,
+  setSessionModelOverride,
   renameProject,
   removeProject,
   projectPathKey,
@@ -624,6 +625,32 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
+
+  // Per-session model override persistence: the composer writes here so
+  // external channel runs (which have no renderer localStorage) see the same model.
+  ipcMain.handle(
+    'session:setModelOverride',
+    async (e, params: unknown): Promise<Result<{ changed: boolean; modelOverride: { providerId: string; modelId: string } | null }>> => {
+      try {
+        if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+          return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+        }
+        const parsed = z
+          .object({
+            sessionId: z.string().min(1),
+            modelOverride: z
+              .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
+              .nullable(),
+          })
+          .safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
+        const res = setSessionModelOverride(parsed.data.sessionId, parsed.data.modelOverride)
+        return success(res)
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
 
   // Adopt: index entries the renderer is missing. Read-only, never adopts orphans.
   // The steady-state draft sweep rides here (QA-1026 §1.3): this handler already

@@ -403,6 +403,53 @@ export function createInboundPipeline(deps) {
     }
 
     try {
+      const agent = resolveAgentForBot(channel, botId)
+      const roomKey = agent ? roomKeyFor(agent.id, channel, botId, peer) : null
+      const sessionId = roomKey ? sessionIdFor(roomKey, channel) : ''
+      const cmdText = String(text).trim().toLowerCase().split(/\s+/)[0]
+      if (cmdText === '/stop' && agent && roomKey) {
+        await handleCommand({ cfg, peer, text, agent, roomKey })
+        return
+      }
+      if (agent && roomKey && sessionId) {
+        const approval = deps.handleApprovalReply?.({
+          sessionId,
+          channel,
+          botId,
+          peerKey: peer,
+          text,
+        })
+        if (approval?.handled) {
+          const msgToken = contextTokenOf(msg)
+          let contextToken = msgToken
+          try {
+            const prev = readSession(deps.dataDir, sessionId)
+            if (prev && msgToken) writeSession(deps.dataDir, sessionId, { lastContextToken: msgToken })
+            if (!contextToken) contextToken = String(prev?.lastContextToken || '')
+          } catch (e) {
+            warn(`approval session update failed: ${e instanceof Error ? e.message : String(e)}`)
+          }
+          if (approval.replyText) {
+            try {
+              if (cfg.enabled && cfg.botToken && typeof sendText === 'function') {
+                await sendText({
+                  baseUrl: cfg.baseUrl,
+                  token: cfg.botToken,
+                  peer,
+                  contextToken: contextToken || undefined,
+                  text: approval.replyText,
+                  chunkChars: cfg.chunkChars,
+                  chunkDelayMs: cfg.chunkDelayMs,
+                  botAgent: cfg.botAgent || undefined,
+                })
+              }
+            } catch (e) {
+              warn(`approval reply failed: ${e instanceof Error ? e.message : String(e)}`)
+            }
+          }
+          return
+        }
+      }
       // Serialize the WHOLE delivery per peer (media download included): the agent
       // must see messages in arrival order, and a media-bearing message must not
       // overtake an earlier text one.

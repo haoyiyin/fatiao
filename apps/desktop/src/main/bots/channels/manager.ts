@@ -38,6 +38,7 @@ import * as registryModule from './registry.js'
 import * as channelsetModule from './channelset.js'
 import * as bindingsModule from './bindings.js'
 import * as onboardingModule from './onboarding.js'
+import { tryHandleChannelApprovalReply } from './approvalBridge'
 
 const {
   appendEvent,
@@ -117,6 +118,13 @@ export interface ChannelHostPorts {
   setSessionTitle?: (args: { sessionId: string; title: string }) => Promise<unknown> | unknown
   hostRequire?: (id: string) => Promise<unknown>
   onStateChanged?: (event: { channel: string; kind: string; botId?: string }) => void
+  handleApprovalReply?: (args: {
+    sessionId: string
+    channel: string
+    botId: string
+    peerKey: string
+    text: string
+  }) => { handled: boolean; resolved?: boolean; replyText?: string }
 }
 
 export interface ChannelManagerOptions {
@@ -368,6 +376,16 @@ export async function initChannelManager(options: ChannelManagerOptions): Promis
       hostRequire: options.ports.hostRequire,
       onStateChanged: options.ports.onStateChanged,
       channels,
+      handleApprovalReply:
+        typeof options.ports.handleApprovalReply === 'function'
+          ? options.ports.handleApprovalReply
+          : (args: {
+              sessionId: string
+              channel: string
+              botId: string
+              peerKey: string
+              text: string
+            }) => tryHandleChannelApprovalReply(args),
     },
     log,
     warn,
