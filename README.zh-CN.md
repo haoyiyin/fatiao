@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haoyiyin/fatiao/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiao?display_name=tag&style=flat-square" alt="最新版本" /></a>
+  <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 协议" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows 与 macOS" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="技术栈" />
@@ -27,7 +27,7 @@
 
 ## 下载安装
 
-打包好的 **Windows (x64)** 与 **macOS (Apple Silicon)** 桌面安装包均发布在 [**GitHub Releases**](https://github.com/haoyiyin/fatiao/releases/latest)：
+打包好的 **Windows (x64)** 与 **macOS (Apple Silicon)** 桌面安装包均发布在 [**GitHub Releases**](https://github.com/haoyiyin/fatiaoagent/releases/latest)：
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
@@ -97,7 +97,7 @@
 ### 开发与校验
 
 ```bash
-git clone https://github.com/haoyiyin/fatiao.git
+git clone https://github.com/haoyiyin/fatiaoagent.git
 cd fatiao
 pnpm install
 

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haoyiyin/fatiao/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiao?display_name=tag&style=flat-square" alt="최신 릴리스" /></a>
+  <a href="https://github.com/haoyiyin/fatiaoagent/releases/latest"><img src="https://img.shields.io/github/v/release/haoyiyin/fatiaoagent?display_name=tag&style=flat-square" alt="최신 릴리스" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 라이선스" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Windows and macOS" />
   <img src="https://img.shields.io/badge/stack-Electron%20%7C%20React%20%7C%20TypeScript-3178c6?style=flat-square" alt="기술 스택" />
@@ -27,7 +27,7 @@
 
 ## 다운로드
 
-사전 빌드된 **Windows (x64)** 및 **macOS (Apple Silicon)** 설치 파일은 [**GitHub Releases**](https://github.com/haoyiyin/fatiao/releases/latest)에서 다운로드할 수 있습니다.
+사전 빌드된 **Windows (x64)** 및 **macOS (Apple Silicon)** 설치 파일은 [**GitHub Releases**](https://github.com/haoyiyin/fatiaoagent/releases/latest)에서 다운로드할 수 있습니다.
 
 | 플랫폼 | 패키지 | 참고 |
 |---|---|---|
@@ -85,7 +85,7 @@
 ## 소스에서 빌드하기
 
 ```bash
-git clone https://github.com/haoyiyin/fatiao.git
+git clone https://github.com/haoyiyin/fatiaoagent.git
 cd fatiao
 pnpm install
 
