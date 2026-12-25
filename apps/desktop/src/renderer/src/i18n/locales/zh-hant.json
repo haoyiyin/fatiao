@@ -648,7 +648,7 @@
   "bot.delete.warn": "刪除後無法復原：此 Bot 的會話、記憶、技能、排程與頻道綁定都會一併移除。",
   "bot.delete.confirm": "刪除 Bot",
   "bot.delete.action": "刪除",
-  "bot.delete.defaultLocked": "預設 Bot 不可刪除",
+  "bot.delete.lastLocked": "至少保留一個 Bot，不可刪除",
   "bot.delete.failed": "刪除失敗",
   "bot.delete.impact.sessions": "全部會話",
   "bot.delete.impact.memory": "全部記憶",

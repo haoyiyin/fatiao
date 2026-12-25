@@ -158,15 +158,30 @@ export function resolveBotId(explicit: unknown, sessionId?: unknown, dataRoot?: 
 /**
  * Drop one bot's memory partition: close every open sqlite handle inside it
  * FIRST (win32 cannot unlink a live WAL), then remove the directory. `default`
- * is refused — it is the pre-#250 install's own data and is never deleted here.
+ * is refused unless the caller explicitly passes `force: true` (the bot-delete
+ * cascade does, after it has verified another bot survives).
  */
 export function deleteBotMemory(
   dataRoot: string,
   botId: string,
+  opts?: { force?: boolean; legacyDir?: string | null },
 ): { ok: boolean; botId: string; dir?: string; error?: string; removed?: boolean } {
   const safe = assertSafeBotId(botId)
   if (safe === DEFAULT_BOT_ID) {
-    return { ok: false, botId: safe, error: 'refusing to delete the default bot memory' }
+    if (opts?.force !== true) {
+      return { ok: false, botId: safe, error: 'refusing to delete the default bot memory' }
+    }
+    if (typeof dataRoot !== 'string' || dataRoot.trim() === '') {
+      return { ok: false, botId: safe, error: 'deleteBotMemory: dataRoot must be a non-empty string' }
+    }
+    const dir = resolve(opts.legacyDir ?? join(resolve(dataRoot), 'agent', 'plugins', 'memory', 'data'))
+    closeMemoryDb(dir)
+    try {
+      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    } catch (err) {
+      return { ok: false, botId: safe, dir, error: err instanceof Error ? err.message : String(err) }
+    }
+    return { ok: true, botId: safe, dir, removed: true }
   }
   // Throws on missing dataRoot — never let `resolve('')` (= cwd) become the
   // parent of a recursive delete.

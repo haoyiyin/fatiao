@@ -532,15 +532,19 @@ check('8 the menu offers 编辑 (onOpenBotConfig) and 删除 (themed confirm) �
   !/groupsMode/.test(botMenuRegion),
   'menu wiring missing from the brand row')
 
-check('8 delete is disabled for the immutable `default` bot (the SAME pure rule as BotConfigView)', () =>
+check('8 delete is locked only for the last remaining bot (the SAME pure rule as BotConfigView)', () =>
   // Behaviour first: the rule itself.
-  botModel.canDeleteBot('default') === false &&
-  botModel.canDeleteBot('bot_abc') === true &&
+  botModel.canDeleteBot('default', 1) === false &&
+  botModel.canDeleteBot('default', 2) === true &&
+  botModel.canDeleteBot('bot_abc', 1) === false &&
+  botModel.canDeleteBot('bot_abc', 2) === true &&
   // …then the menu really consults it, and the handler refuses even if it is bypassed.
-  /const botDeleteAllowed = canDeleteBot\(activeBotId\)/.test(sidebarSrc) &&
+  /const botDeleteAllowed = canDeleteBot\(activeBotId, bots\)/.test(sidebarSrc) &&
   /disabled: !botDeleteAllowed/.test(sidebarSrc) &&
-  /if \(!canDeleteBot\(activeBotId\)\) return/.test(sidebarSrc),
-  'default must be immutable in the menu too (canDeleteBot + disabled + early return)')
+  /if \(!canDeleteBot\(activeBotId, bots\)\) return/.test(sidebarSrc) &&
+  /mainChatAfterBotDelete\(activeBotId, bots\)/.test(sidebarSrc) &&
+  /bot\.delete\.lastLocked/.test(sidebarSrc),
+  'the last-bot rule must drive the menu, the early return and the landing')
 
 check('8 delete confirms through the themed `App.useApp()` modal, never static `Modal.confirm`', () =>
   /const \{ message, modal \} = App\.useApp\(\)/.test(sidebarSrc) &&
@@ -548,7 +552,7 @@ check('8 delete confirms through the themed `App.useApp()` modal, never static `
   !/\bModal\.confirm\(/.test(sidebarSrc) &&
   /okButtonProps: \{ danger: true \}/.test(sidebarSrc) &&
   /window\.api\.bots\.delete\(activeBotId\)/.test(sidebarSrc) &&
-  /onBotDeleted\?\.\(mainChatAfterBotDelete\(activeBotId\)\)/.test(sidebarSrc),
+  /onBotDeleted\?\.\(mainChatAfterBotDelete\(activeBotId, bots\), nextBotId \|\| undefined\)/.test(sidebarSrc),
   'the delete cascade / landing lost its wiring')
 
 check('8 the cascade warning lists every impact row BotConfigView lists', () =>

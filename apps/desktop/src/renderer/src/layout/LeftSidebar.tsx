@@ -51,6 +51,7 @@ import {
   DELETE_IMPACT_KEYS,
   canDeleteBot,
   mainChatAfterBotDelete,
+  nextBotAfterDelete,
 } from '../bots/botConfigModel'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import type { MainView } from './mainView'
@@ -245,6 +246,8 @@ interface LeftSidebarProps {
   onOpenSearchArtifact?: (query: string) => void
   /** Active bot record (the `default` bot when the registry has not answered yet). */
   bot: BotRecord | null
+  /** Full bot list — the last-remaining-bot delete rule needs its length. */
+  bots?: readonly BotRecord[]
   onOpenBotConfig: () => void
   /**
    * #271 — the brand row's 3-dot menu deletes a bot from HERE now (the bottom-right
@@ -252,7 +255,7 @@ interface LeftSidebarProps {
    * hands over the one callback that leaves a deleted bot's context behind.
    * Optional: a sidebar rendered without it still compiles and still opens settings.
    */
-  onBotDeleted?: (nextSessionId: string) => void
+  onBotDeleted?: (nextSessionId: string, nextBotId?: string) => void
   /** #285 — click avatar to generate prompt for this bot. */
   onGenerateAvatar?: (botId: string) => void
 }
@@ -263,6 +266,7 @@ export default function LeftSidebar({
   pluginPageId,
   onOpenSearchArtifact,
   bot,
+  bots = [],
   onOpenBotConfig,
   onBotDeleted,
   onGenerateAvatar,
@@ -776,16 +780,16 @@ export default function LeftSidebar({
    *
    * The bottom-right pencil is gone: `编辑` here is the ONLY bot-settings door in this
    * column, and `删除` is the same destructive action `BotConfigView` offers, built the
-   * same way — `canDeleteBot` decides whether it can fire at all (`default` is
-   * immutable), `DELETE_IMPACT_KEYS` spells out the cascade, and the confirm is the
+   * same way — `canDeleteBot` decides whether it can fire at all (only the last
+   * remaining bot is locked), `DELETE_IMPACT_KEYS` spells out the cascade, and the confirm is the
    * THEMED `App.useApp()` `modal`, never the static `Modal.confirm` (which renders
    * outside this `<App>`'s ConfigProvider and paints a light panel on a dark app).
    */
   const activeBotId = bot?.id ?? botId
-  const botDeleteAllowed = canDeleteBot(activeBotId)
+  const botDeleteAllowed = canDeleteBot(activeBotId, bots)
 
   const requestBotDelete = useCallback(() => {
-    if (!canDeleteBot(activeBotId)) return
+    if (!canDeleteBot(activeBotId, bots)) return
     modal.confirm({
       title: t(locale, 'bot.delete.confirm'),
       okText: t(locale, 'bot.delete.action'),
@@ -807,10 +811,11 @@ export default function LeftSidebar({
           message.error(res?.message || t(locale, 'bot.delete.failed'))
           return
         }
-        onBotDeleted?.(mainChatAfterBotDelete(activeBotId))
+        const nextBotId = nextBotAfterDelete(activeBotId, bots)
+        onBotDeleted?.(mainChatAfterBotDelete(activeBotId, bots), nextBotId || undefined)
       },
     })
-  }, [activeBotId, locale, message, modal, onBotDeleted])
+  }, [activeBotId, bots, locale, message, modal, onBotDeleted])
 
   const [publishModalOpen, setPublishModalOpen] = useState(false)
   const [publishFixedSlug, setPublishFixedSlug] = useState<string | undefined>(undefined)
@@ -835,13 +840,13 @@ export default function LeftSidebar({
       key: 'delete',
       icon: <DeleteOutlined />,
       danger: true,
-      // `default` is immutable, so the item stays on the menu but cannot fire —
-      // the label says why, exactly like the disabled danger-zone button in
-      // BotConfigView.
+      // The last remaining bot cannot be deleted, so the item stays on the menu
+      // but cannot fire — the label says why, exactly like the disabled
+      // danger-zone button in BotConfigView.
       disabled: !botDeleteAllowed,
       label: botDeleteAllowed
         ? t(locale, 'common.delete')
-        : t(locale, 'bot.delete.defaultLocked'),
+        : t(locale, 'bot.delete.lastLocked'),
     },
   ]
 

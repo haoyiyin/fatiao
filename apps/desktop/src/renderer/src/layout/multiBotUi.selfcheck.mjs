@@ -1,13 +1,13 @@
 // why: #252 turned the two-column shell into three columns (52px bot rail +
 //      context-switched 224px sidebar + main stage). The rules that can bite are
 //      product rules, not layout: which destinations are app-global, that a skill
-//      belongs to ONE bot (there is no global skills page), that `default` can never
-//      be deleted, and that an @ mention may only address a bot the current context
-//      can actually route to. Those live in pure modules + source shapes, so this
+//      belongs to ONE bot (there is no global skills page), that any bot (including
+//      `default`) is deletable unless it is the last remaining one, and that an
+//      @ mention may only address a bot the current context can actually route to. Those live in pure modules + source shapes, so this
 //      gate drives the real functions instead of grepping for them.
 // run: node --import tsx apps/desktop/src/renderer/src/layout/multiBotUi.selfcheck.mjs
 // negative controls (each must exit 1):
-//   FATIAO_MBOT_MUT=delete-default   canDeleteBot('default') returns true
+//   FATIAO_MBOT_MUT=delete-last      canDeleteBot reverts to `default` immutable
 //   FATIAO_MBOT_MUT=mention-self     single-chat candidates include the active bot
 //   FATIAO_MBOT_MUT=rail-skills      a global skills row appears on the rail
 //   FATIAO_MBOT_MUT=shadow           the new multi-bot CSS grows a box-shadow
@@ -83,7 +83,13 @@ const rail = await import('./BotRail.tsx')
 const sidebar = await import('./LeftSidebar.tsx')
 const view = await import('./mainView.ts')
 
-const canDeleteBot = MUT === 'delete-default' ? () => true : cfg.canDeleteBot
+const canDeleteBot =
+  MUT === 'delete-last'
+    ? (botId) => {
+        const id = typeof botId === 'string' ? botId : ''
+        return id.length > 0 && id !== 'default'
+      }
+    : cfg.canDeleteBot
 const mentionCandidatesImpl =
   MUT === 'mention-self'
     ? (scope, query) => mentions.mentionCandidates({ ...scope, activeBotId: null }, query)
@@ -186,19 +192,29 @@ check('3 Bot Config has the seven product tabs, in order', () => {
   ])
 })
 
-check('3 `default` can never be deleted (host refuses it too)', () => {
-  assert.equal(canDeleteBot('default'), false)
-  assert.equal(canDeleteBot('bot_abc'), true)
-  assert.equal(canDeleteBot(''), false)
-  assert.equal(canDeleteBot(null), false)
-  assert.equal(cfg.needsDeleteConfirm('default'), false)
-  assert.equal(cfg.needsDeleteConfirm('bot_abc'), true, 'every custom bot delete needs the impact modal')
+check('3 only the last remaining bot is locked — `default` is deletable with a survivor', () => {
+  assert.equal(canDeleteBot('default', 2), true)
+  assert.equal(canDeleteBot('bot_abc', 2), true)
+  assert.equal(canDeleteBot('default', 1), false)
+  assert.equal(canDeleteBot('bot_abc', 1), false)
+  assert.equal(canDeleteBot('default', [{ id: 'default' }]), false)
+  assert.equal(canDeleteBot('default', [{ id: 'default' }, { id: 'bot_abc' }]), true)
+  assert.equal(canDeleteBot('', 2), false)
+  assert.equal(canDeleteBot(null, 2), false)
+  assert.equal(cfg.needsDeleteConfirm('default', 1), false)
+  assert.equal(cfg.needsDeleteConfirm('default', 2), true)
+  assert.equal(cfg.needsDeleteConfirm('bot_abc', 1), false)
+  assert.equal(cfg.needsDeleteConfirm('bot_abc', 2), true, 'every delete needs the impact modal')
 })
 
-check('3 deleting the active bot lands on default’s main chat (never a dead id)', () => {
-  assert.equal(cfg.mainChatAfterBotDelete('bot_abc'), 'main')
-  assert.equal(cfg.mainChatAfterBotDelete('default'), 'main')
-  assert.equal(cfg.mainChatAfterBotDelete(null), 'main')
+check('3 deleting the active bot lands on a surviving bot’s main chat (never a dead id)', () => {
+  const two = [{ id: 'default' }, { id: 'bot_abc' }]
+  assert.equal(cfg.nextBotAfterDelete('bot_abc', two), 'default')
+  assert.equal(cfg.mainChatAfterBotDelete('bot_abc', two), 'main')
+  assert.equal(cfg.nextBotAfterDelete('default', two), 'bot_abc')
+  assert.equal(cfg.mainChatAfterBotDelete('default', two), 'main_bot_abc')
+  assert.equal(cfg.nextBotAfterDelete('bot_a', [{ id: 'bot_a' }, { id: 'bot_b' }]), 'bot_b')
+  assert.equal(cfg.mainChatAfterBotDelete('bot_a', [{ id: 'bot_a' }, { id: 'bot_b' }]), 'main_bot_b')
 })
 
 check('3 the delete confirmation lists the real cascade (sessions/memory/skills/cron/channels/credentials)', () => {
@@ -468,7 +484,7 @@ const i18nSrc = read('i18n', 'i18n.ts')
 const NEW_KEYS = [
   'rail.bots', 'rail.newBot', 'rail.workbench',
   'bot.config', 'bot.tab.general', 'bot.tab.memory', 'bot.tab.skills', 'bot.tab.cron', 'bot.tab.channels',
-  'bot.delete.defaultLocked', 'bot.delete.impact.sessions',
+  'bot.delete.lastLocked', 'bot.delete.impact.sessions',
   'bot.cron.edit', 'bot.cron.save', 'bot.cron.saveFailed', 'bot.cron.removeFailed',
   'mention.title', 'a2a.trace', 'nav.botNoChannel',
   'bot.tab.credentials', 'bot.delete.impact.credentials',
@@ -908,7 +924,7 @@ check('14 delete confirms through the themed `App.useApp()` modal, never static 
     ? src
         .replace(/const \{ message, modal \} = App\.useApp\(\)/, 'const { message } = App.useApp()')
         .replace(/    modal\.confirm\(\{/, '    Modal.confirm({')
-        .replace(/\}, \[botId, locale, message, modal, onDeleted\]\)/, '}, [botId, locale, message, onDeleted])')
+        .replace(/\}, \[botId, bots, locale, message, modal, onDeleted\]\)/, '}, [botId, locale, message, onDeleted])')
     : src
   assert.match(mutated, /const \{ message, modal \} = App\.useApp\(\)/, 'the themed modal comes from the App provider')
   assert.match(mutated, /    modal\.confirm\(\{/, 'delete must call the themed instance')
@@ -916,7 +932,7 @@ check('14 delete confirms through the themed `App.useApp()` modal, never static 
   // `Modal` itself may stay (other dialogs use it); the static CONFIRM may not.
   assert.match(mutated, /okButtonProps: \{ danger: true \}/)
   assert.match(mutated, /onOk: async \(\) => \{/)
-  assert.match(mutated, /\[botId, locale, message, modal, onDeleted\]/, '`modal` must be in the callback deps, or the themed instance is stale')
+  assert.match(mutated, /\[botId, bots, locale, message, modal, onDeleted\]/, '`modal` must be in the callback deps, or the themed instance is stale')
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)

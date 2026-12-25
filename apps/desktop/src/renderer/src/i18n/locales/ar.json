@@ -644,7 +644,7 @@
   "bot.delete.warn": "لا يمكن التراجع: ستمحى محادثات الروبوت وذاكرته ومهاراته ومهامه المجدولة وروابط قنواته.",
   "bot.delete.confirm": "حذف الروبوت",
   "bot.delete.action": "حذف",
-  "bot.delete.defaultLocked": "لا يمكن حذف الروبوت الافتراضي",
+  "bot.delete.lastLocked": "لا يمكن حذف الروبوت الوحيد المتبقي",
   "bot.delete.failed": "تعذر الحذف",
   "bot.delete.impact.sessions": "كل المحادثات",
   "bot.delete.impact.memory": "كل الذاكرة",

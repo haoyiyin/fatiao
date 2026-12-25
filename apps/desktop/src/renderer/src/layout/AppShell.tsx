@@ -17,7 +17,7 @@ import {
 } from './settingsNav'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
+import { MAIN_CHAT_ID, DEFAULT_BOT_ID, botIdFromMainChatId, mainChatId } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
 import { buildBotAvatarPrompt } from '../bots/BotAvatar'
@@ -90,12 +90,19 @@ export default function AppShell(): JSX.Element {
   // `refresh` is what the `bots:changed` push (#255) calls, so a mutation made by
   // an agent tool anywhere in the app re-renders the rail + sidebar + config tabs
   // WITHOUT a reload.
-  const { bots, refresh: refreshBots } = useBots()
+  const { bots, loading: botsLoading, refresh: refreshBots } = useBots()
   useEffect(() => window.api.bots.onChanged(() => refreshBots()), [refreshBots])
   // `default` first, then custom bots by name (`sortBotsForRail` is pure + gated).
   const railBots = sortBotsForRail(bots)
   const activeBotId = store.activeBotId ?? DEFAULT_BOT_ID
   const activeBot = railBots.find((b) => b.id === activeBotId) ?? null
+  // Cold boot / stale selection after `default` was deleted: once the list settles,
+  // land on a real bot instead of showing `bot.notFound` on the dead `default`.
+  useEffect(() => {
+    if (botsLoading || railBots.length === 0) return
+    if (railBots.some((b) => b.id === activeBotId)) return
+    dispatch({ type: 'session/setActiveBot', botId: railBots[0].id })
+  }, [botsLoading, railBots, activeBotId, dispatch])
   const [createBotOpen, setCreateBotOpen] = useState(false)
   const { options: modelOptions } = useChatModelOptions()
   const peerBots = railBots.filter((b) => b.id !== activeBotId)
@@ -541,13 +548,18 @@ export default function AppShell(): JSX.Element {
    * main chat, which `mainChatAfterBotDelete` (pure, gated) names.
    */
   const handleBotDeleted = useCallback(
-    (nextSessionId: string) => {
+    (nextSessionId: string, nextBotId?: string) => {
       refreshBots()
-      dispatch({ type: 'session/setActiveBot', botId: DEFAULT_BOT_ID })
+      const targetBotId =
+        nextBotId ||
+        botIdFromMainChatId(nextSessionId) ||
+        railBots.find((b) => b.id !== activeBotId)?.id ||
+        DEFAULT_BOT_ID
+      dispatch({ type: 'session/setActiveBot', botId: targetBotId })
       if (nextSessionId) dispatch({ type: 'session/select', sessionId: nextSessionId })
       setMainView('chat')
     },
-    [dispatch, refreshBots],
+    [activeBotId, dispatch, railBots, refreshBots],
   )
 
   const overlayPct = clampOverlayPct(
@@ -641,6 +653,7 @@ export default function AppShell(): JSX.Element {
               setMainView('library')
             }}
             bot={activeBot}
+            bots={railBots}
             onOpenBotConfig={() => setMainView('botconfig')}
             onBotDeleted={handleBotDeleted}
             onGenerateAvatar={handleGenerateBotAvatar}

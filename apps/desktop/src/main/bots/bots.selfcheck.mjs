@@ -17,10 +17,11 @@
  *      it is stopped, leaves an un-unresurrectable ghost.
  *
  * Negative controls (mutation) — the parent runs these from a copy:
- *   - drop the `botId === DEFAULT_BOT_ID` guard in deleteBot  -> "default"' RED
+ *   - drop the `remaining < 1` last-bot guard in deleteBot    -> "E_BOT_LAST_ONE" RED
  *   - swap cron/session steps in the body                     -> order RED
  *   - remove `deleting.add(botId)`                            -> blocking RED
  *   - make listBots() not persist the declared record        -> bootstrap RED
+ *   - make listBots() always re-append `default`             -> no-resurrection RED
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -221,10 +222,20 @@ try {
 
     check('4.20 removeBotRecord removes non-default', reloaded2.removeBotRecord(root, 'helper').removed === true)
     check('4.21 removeBotRecord is idempotent', reloaded2.removeBotRecord(root, 'helper').removed === false)
-    check('4.22 removeBotRecord(default) throws', (() => {
-      try { reloaded2.removeBotRecord(root, 'default'); return false } catch { return true }
+    check('4.22 removeBotRecord(default) succeeds when another bot exists',
+      reloaded2.removeBotRecord(root, 'default').removed === true)
+    check('4.23 default is not resurrected after removal',
+      !reloaded2.listBots(root).some((b) => b.id === 'default') && reloaded2.getBot(root, 'default') === undefined)
+    check('4.23a ensureDefaultBot returns a surviving bot without resurrecting default',
+      reloaded2.ensureDefaultBot(root).id !== 'default' && !reloaded2.listBots(root).some((b) => b.id === 'default'))
+    check('4.23b removeBotRecord removes another bot while >=2 remain',
+      reloaded2.removeBotRecord(root, 'helper2').removed === true)
+    check('4.24 removeBotRecord refuses the last remaining bot', (() => {
+      try { reloaded2.removeBotRecord(root, 'explicit'); return false } catch (e) { return /last remaining bot/.test(String(e.message)) }
     })())
-    check('4.23 default survived all removals', reloaded2.listBots(root).some((b) => b.id === 'default'))
+    check('4.25 the last remaining bot is still listed',
+      reloaded2.listBots(root).map((b) => b.id).join(',') === 'explicit',
+      reloaded2.listBots(root).map((b) => b.id).join(','))
   }
 
   // == 5. ordered cascade deletion ==
@@ -338,22 +349,105 @@ try {
     check('5d.2 over-size registry is left untouched by the read', readFileSync(file, 'utf-8') === bytes)
   }
 
+  // == 5e. a valid registry without `default` keeps it absent on read ==
+  {
+    const root = freshRoot('nodefault')
+    mkdirSync(join(root, 'bots'), { recursive: true })
+    const file = botsFilePath(root)
+    const payload = JSON.stringify({
+      version: 1,
+      bots: [{ id: 'solo', name: 'Solo', defaultModel: null, createdAt: 1, updatedAt: 1 }],
+    })
+    writeFileSync(file, payload)
+    const list = listBots(root)
+    check('5e.1 valid registry without default is returned as-is',
+      list.length === 1 && list[0].id === 'solo', list.map((b) => b.id).join(','))
+    check('5e.2 read did not rewrite bots.json', readFileSync(file, 'utf-8') === payload)
+    check('5e.3 getBot(default) is undefined', getBot(root, 'default') === undefined)
+    check('5e.4 ensureDefaultBot returns the survivor without resurrecting default',
+      ensureDefaultBot(root).id === 'solo' && !listBots(root).some((b) => b.id === 'default'))
+    check('5e.5 ensureDefaultBot did not rewrite bots.json', readFileSync(file, 'utf-8') === payload)
+  }
+
 } finally {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true })
 }
 
 
-  // == 6. `default` is immutable: fail closed, no hook runs, no folder removed ==
+  // == 6. deleting the last remaining bot is refused: fail closed, zero hooks ==
   {
     const root = freshRoot('guard')
     listBots(root)
     const calls = []
     const result = await deleteBot(root, DEFAULT_BOT_ID, recordingDeps(calls))
-    check('6.1 deleting `default` returns ok:false', result.ok === false, JSON.stringify(result))
-    check('6.2 it reports E_BOT_DEFAULT_IMMUTABLE', result.fatiaoCode === 'E_BOT_DEFAULT_IMMUTABLE', result.fatiaoCode)
+    check('6.1 deleting the only bot returns ok:false', result.ok === false, JSON.stringify(result))
+    check('6.2 it reports E_BOT_LAST_ONE', result.fatiaoCode === 'E_BOT_LAST_ONE', result.fatiaoCode)
     check('6.3 NO hook ran (fail closed, not fail late)', calls.length === 0, calls.join(','))
     check('6.4 `default` is still in bots.json', listBots(root).some((b) => b.id === 'default'))
     check('6.5 `default` is not flagged deleting', isBotDeleting('default') === false)
+    let recordError = ''
+    try {
+      removeBotRecord(root, DEFAULT_BOT_ID)
+    } catch (error) {
+      recordError = error instanceof Error ? error.message : String(error)
+    }
+    check('6.6 removeBotRecord refuses the last remaining bot', /last remaining bot/.test(recordError), recordError)
+    check('6.7 default still listed after refused record removal',
+      listBots(root).map((b) => b.id).join(',') === DEFAULT_BOT_ID)
+    check('6.8 ensureDefaultBot still returns default', ensureDefaultBot(root).id === DEFAULT_BOT_ID)
+  }
+
+  // == 6b. `default` is deletable when another bot survives, and never resurrected ==
+  {
+    const root = freshRoot('deldefault')
+    listBots(root)
+    createBot(root, { id: 'botA', name: 'Bot A' })
+    const calls = []
+    const result = await deleteBot(root, DEFAULT_BOT_ID, recordingDeps(calls))
+    check('6b.1 deleting `default` with a survivor succeeds', result.ok === true, JSON.stringify(result))
+    const expected = DELETE_BOT_STEPS.filter((step) => step !== 'guard')
+    check('6b.2 full cascade steps reported', (result.steps || []).join('>') === expected.join('>'),
+      (result.steps || []).join('>'))
+    check('6b.3 all hooks ran for `default`',
+      calls.length === 5 && calls.every((c) => c.endsWith(`:${DEFAULT_BOT_ID}`)), calls.join(','))
+    const after = listBots(root)
+    check('6b.4 only botA remains in listBots', after.map((b) => b.id).join(',') === 'botA',
+      after.map((b) => b.id).join(','))
+    check('6b.5 listBots did not resurrect default', !after.some((b) => b.id === DEFAULT_BOT_ID))
+    const raw = JSON.parse(readFileSync(botsFilePath(root), 'utf-8'))
+    check('6b.6 bots.json contains only botA',
+      raw.bots.map((b) => b.id).join(',') === 'botA', raw.bots.map((b) => b.id).join(','))
+    check('6b.7 ensureDefaultBot returns botA without resurrecting default',
+      ensureDefaultBot(root).id === 'botA' && getBot(root, DEFAULT_BOT_ID) === undefined)
+    const calls2 = []
+    const refused = await deleteBot(root, 'botA', recordingDeps(calls2))
+    check('6b.8 deleting the last survivor is refused with E_BOT_LAST_ONE',
+      refused.ok === false && refused.fatiaoCode === 'E_BOT_LAST_ONE', JSON.stringify(refused))
+    check('6b.9 zero hooks ran for the refused last-bot delete', calls2.length === 0, calls2.join(','))
+    check('6b.10 botA still listed', listBots(root).map((b) => b.id).join(',') === 'botA')
+  }
+
+  // == 6c. concurrent delete of the last two bots lets only one proceed ==
+  {
+    const root = freshRoot('race')
+    listBots(root)
+    createBot(root, { id: 'botB', name: 'Bot B' })
+    let release
+    const gate = new Promise((resolveGate) => { release = resolveGate })
+    const calls1 = []
+    const deps1 = { ...recordingDeps(calls1), cancelRuns: async () => { await gate } }
+    const calls2 = []
+    const p1 = deleteBot(root, DEFAULT_BOT_ID, deps1)
+    const p2 = deleteBot(root, 'botB', recordingDeps(calls2))
+    const r2 = await p2
+    check('6c.1 concurrent second delete refused with E_BOT_LAST_ONE',
+      r2.ok === false && r2.fatiaoCode === 'E_BOT_LAST_ONE', JSON.stringify(r2))
+    check('6c.2 second delete ran zero hooks', calls2.length === 0, calls2.join(','))
+    release()
+    const r1 = await p1
+    check('6c.3 first delete completes', r1.ok === true, JSON.stringify(r1))
+    check('6c.4 the surviving bot is still listed',
+      listBots(root).map((b) => b.id).join(',') === 'botB', listBots(root).map((b) => b.id).join(','))
   }
 
   // == 7. deletion blocks new runs for the WHOLE cascade ==
@@ -523,10 +617,10 @@ try {
     }
     check('12.2 setBotHostHooks is the wave seam (exported)',
       /export function setBotHostHooks\(/.test(ipcSource))
-    check('12.3 create/delete guard `default` explicitly',
-      ipcSource.includes('DEFAULT_BOT_ID') && ipcSource.includes('E_BOT_DEFAULT_IMMUTABLE'))
-    check('12.4 registerBotsIpc bootstraps the default bot',
-      ipcSource.includes('ensureDefaultBot'))
+    check('12.3 IPC maps last-remaining store errors to E_BOT_LAST_ONE and no longer hard-blocks default',
+      ipcSource.includes('E_BOT_LAST_ONE') && !ipcSource.includes('E_BOT_DEFAULT_IMMUTABLE'))
+    check('12.4 registerBotsIpc bootstraps via listBots without forcing default',
+      !ipcSource.includes('ensureDefaultBot') && /if \(dataRoot\) listBots\(dataRoot\)/.test(ipcSource))
     // The renderer reaches the registry through ONE named surface, and the
     // preload->main wiring must use the channel names above (a typo there is a
     // silently missing feature, not a type error).

@@ -441,6 +441,49 @@ try {
     const r = deleteBotMemory(tmp, 'botA')
     return r.ok === true && r.removed === true
   })
+  await check('delete: default with force:true closes handles and removes legacy dir only', () => {
+    class FakeDb {
+      constructor(p) {
+        this.path = p
+        this.open = true
+        this.closeCalls = 0
+      }
+      exec() {}
+      close() {
+        this.closeCalls += 1
+        this.open = false
+      }
+    }
+    closeMemoryDb()
+    setMemoryDatabase(FakeDb)
+    const dbLegacy = openMemoryDb(legacyDir)
+    const dbB = openMemoryDb(dirB)
+    const r = deleteBotMemory(tmp, DEFAULT_BOT_ID, { force: true })
+    const closedLegacy = dbLegacy.open === false && dbLegacy.closeCalls === 1
+    const untouchedB = dbB.open === true && dbB.closeCalls === 0
+    setMemoryDatabase(null)
+    closeMemoryDb()
+    return (
+      r.ok === true &&
+      r.removed === true &&
+      closedLegacy &&
+      untouchedB &&
+      !existsSync(legacyDir) &&
+      existsSync(dirB) &&
+      readFileSync(join(dirB, 'MEMORY.md'), 'utf8').includes('BOT_B_FACT')
+    )
+  })
+  await check('delete: default with force:true honours legacyDir override', () => {
+    const custom = mkdtempSync(join(tmpdir(), 'fatiao-memory-default-legacy-'))
+    try {
+      mkdirSync(custom, { recursive: true })
+      writeFileSync(join(custom, 'MEMORY.md'), 'CUSTOM\n')
+      const r = deleteBotMemory(tmp, DEFAULT_BOT_ID, { force: true, legacyDir: custom })
+      return r.ok === true && r.removed === true && !existsSync(custom) && existsSync(dirB)
+    } finally {
+      rmSync(custom, { recursive: true, force: true })
+    }
+  })
 } finally {
   closeMemoryDb()
   setMemoryDatabase(null)

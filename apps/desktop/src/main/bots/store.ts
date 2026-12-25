@@ -10,10 +10,9 @@
 // halfway and then the user has nothing), we *declare* it to belong to the
 // `default` bot:
 //
-//   * `ensureDefaultBot()` runs on every read and adds the immutable `default`
-//     record when it is missing (empty data root, legacy data root, or a
-//     hand-edited `bots.json` that lost the line). It never touches any other
-//     file, never removes a record, and never renames anything;
+//   * `listBots()` seeds the `default` record only when the registry has no
+//     usable records at all (missing, `bots: []`, or corrupt). Once any record
+//     exists it returns the registry as-is without resurrecting `default`;
 //   * `botSessionsDir(dataRoot, 'default')` is the LEGACY `<dataRoot>/sessions`.
 //     The one bot that existed before this issue resolves to exactly the
 //     directory it used before, so zero user data has to move.
@@ -304,12 +303,11 @@ export function listBots(dataRoot: string): BotRecord[] {
   const bots = raw.records
   let changed = false
 
-  // `default` is DECLARED, not migrated: nothing on disk is moved, renamed or
-  // rewritten, so the legacy `<dataRoot>/sessions` tree stays where the default
-  // bot already reads it (`botSessionsDir`). A hand-edited file that lost the
-  // line gets it back at the end; existing records keep their order.
-  const idx = bots.findIndex((b) => b.id === DEFAULT_BOT_ID)
-  if (idx === -1) {
+  // `default` is DECLARED only when the registry has no bot at all (fresh,
+  // missing, empty or corrupt file). Once at least one valid record exists,
+  // including after the user deleted `default`, the registry is authoritative
+  // and we never resurrect `default` or rewrite the file on a read.
+  if (bots.length === 0) {
     const now = Date.now()
     bots.push({
       id: DEFAULT_BOT_ID,
@@ -339,9 +337,13 @@ export function listBots(dataRoot: string): BotRecord[] {
   return bots
 }
 
-/** The default bot, materialized (this is the bootstrap entry point). */
+/**
+ * The default bot when it exists, otherwise the first surviving bot. On a
+ * fresh/empty/corrupt root this materializes `default`; on a root where the
+ * user deleted `default` it returns the surviving bot WITHOUT resurrecting it.
+ */
 export function ensureDefaultBot(dataRoot: string): BotRecord {
-  return getBot(dataRoot, DEFAULT_BOT_ID) as BotRecord
+  return (getBot(dataRoot, DEFAULT_BOT_ID) ?? listBots(dataRoot)[0]) as BotRecord
 }
 
 export function getBot(dataRoot: string, botId: string): BotRecord | undefined {
@@ -417,10 +419,10 @@ export function updateBot(dataRoot: string, botId: string, patch: UpdateBotInput
  */
 export function removeBotRecord(dataRoot: string, botId: string): { removed: boolean } {
   const id = assertSafeBotId(botId)
-  if (id === DEFAULT_BOT_ID) throw new Error('bots store: the default bot cannot be removed')
   const bots = listBots(dataRoot)
+  if (!bots.some((b) => b.id === id)) return { removed: false }
+  if (bots.length <= 1) throw new Error('bots store: the last remaining bot cannot be removed')
   const kept = bots.filter((b) => b.id !== id)
-  if (kept.length === bots.length) return { removed: false }
   writeAll(dataRoot, kept)
   return { removed: true }
 }

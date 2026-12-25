@@ -46,7 +46,8 @@ export function botDeletedFallback(
   const wanted = current || DEFAULT_BOT_ID
   if (!prevIds.includes(wanted)) return null
   if (next.some((bot) => bot.id === wanted)) return null
-  return DEFAULT_BOT_ID
+  if (next.length === 0) return null
+  return next.some((bot) => bot.id === DEFAULT_BOT_ID) ? DEFAULT_BOT_ID : next[0].id
 }
 /* #268:DELETE-BOT-FALLBACK:END */
 

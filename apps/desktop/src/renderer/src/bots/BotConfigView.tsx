@@ -8,9 +8,10 @@
  *   · `settings.model` / provider consoles (host-owned, rail ▸ Settings),
  *   · the global skills page (removed from the rail with #252).
  *
- * The five tabs are `botConfigModel.ts#BOT_CONFIG_TABS`; the delete rules
- * (`default` immutable, custom bot needs confirmation, land on `default`'s main
- * chat afterwards) are the same module, so the view cannot drift from its gate.
+ * The seven tabs are `botConfigModel.ts#BOT_CONFIG_TABS`; the delete rules
+ * (only the last remaining bot is locked, any other bot needs confirmation,
+ * land on a surviving bot's main chat afterwards) are the same module, so the
+ * view cannot drift from its gate.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
@@ -33,6 +34,7 @@ import {
   canDeleteBot,
   mainChatAfterBotDelete,
   needsDeleteConfirm,
+  nextBotAfterDelete,
   isValidDailyAt,
   type BotConfigTab,
   type CronTargetSession,
@@ -85,8 +87,8 @@ export function BotConfigView({
   onCreatePlugin: () => void
   /** Re-read the registry (the caller owns the rail/sidebar lists). */
   onChanged: () => void
-  /** Called after a successful delete; the caller lands on `default`'s main chat. */
-  onDeleted: (nextSessionId: string) => void
+  /** Called after a successful delete; the caller lands on a surviving bot's main chat. */
+  onDeleted: (nextSessionId: string, nextBotId?: string) => void
   onGenerateAvatar?: (botId: string) => void
 }): JSX.Element {
   const { message, modal } = App.useApp()
@@ -155,9 +157,11 @@ export function BotConfigView({
     }
   }, [botId, locale, message, onChanged, name, soul, model, draftAvatar, bot?.avatar, bot?.defaultModel, dispatch])
 
+  const deleteAllowed = canDeleteBot(botId, bots)
+
   const requestDelete = useCallback(() => {
-    if (!canDeleteBot(botId)) return
-    if (!needsDeleteConfirm(botId)) return
+    if (!canDeleteBot(botId, bots)) return
+    if (!needsDeleteConfirm(botId, bots)) return
     // #264 — `modal.confirm` (the `App.useApp()` instance), never the static
     // `Modal.confirm`: the static call renders outside this `<App>`'s ConfigProvider
     // context and drops the dark/light theme tokens (light panel on a dark app).
@@ -182,11 +186,12 @@ export function BotConfigView({
           message.error(messageOf(res) || t(locale, 'bot.delete.failed'))
           return
         }
-        onDeleted(mainChatAfterBotDelete(botId))
+        const nextBotId = nextBotAfterDelete(botId, bots)
+        onDeleted(mainChatAfterBotDelete(botId, bots), nextBotId || undefined)
       },
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, locale, message, modal, onDeleted])
+  }, [botId, bots, locale, message, modal, onDeleted])
 
   return (
     <div className="ft-botconfig">
@@ -275,16 +280,16 @@ export function BotConfigView({
                 {t(locale, 'bot.delete.zone')}
               </Text>
               <Text type="secondary" className="ft-bot-danger-desc">
-                {canDeleteBot(botId) ? t(locale, 'bot.delete.warn') : t(locale, 'bot.delete.defaultLocked')}
+                {deleteAllowed ? t(locale, 'bot.delete.warn') : t(locale, 'bot.delete.lastLocked')}
               </Text>
             </div>
             <Button
               danger
               type="text"
               icon={<DeleteOutlined />}
-              // Disabled — never hidden: the `default` bot must be visibly locked.
-              disabled={!canDeleteBot(botId)}
-              aria-disabled={!canDeleteBot(botId)}
+              // Disabled — never hidden: the last remaining bot must be visibly locked.
+              disabled={!deleteAllowed}
+              aria-disabled={!deleteAllowed}
               onClick={requestDelete}
             >
               {t(locale, 'bot.delete.action')}

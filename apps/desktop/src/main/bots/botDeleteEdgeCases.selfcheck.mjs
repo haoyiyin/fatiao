@@ -31,7 +31,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -242,6 +242,83 @@ try {
     assert.doesNotMatch(mutant, /maxRetries|retryDelay/, 'gate must catch a bare rmSync call')
   })
 
+  // ══ (e) deleting `default` cleans up its own data and refuses the last bot ══
+  await check('[e1] deleting default with a survivor clears its main session, cron jobs, legacy memory and record', async () => {
+    store.createBot(root, { id: 'botA', name: 'Bot A' })
+    await sessionStore.ensureSessionDir('main', 'hello')
+    const mainDir = join(root, 'sessions', 'main')
+    assert.ok(existsSync(mainDir), 'fixture: default main session dir must exist')
+    const legacyMemory = join(root, 'agent', 'plugins', 'memory', 'data')
+    mkdirSync(legacyMemory, { recursive: true })
+    writeFileSync(join(legacyMemory, 'MEMORY.md'), 'DEFAULT_MEM\n', 'utf8')
+    const siblingMemory = join(root, 'bots', 'botA', 'memory')
+    mkdirSync(siblingMemory, { recursive: true })
+    writeFileSync(join(siblingMemory, 'MEMORY.md'), 'SIBLING_MEM\n', 'utf8')
+
+    const automation = await import(pathToFileURL(join(here, '..', 'automation', 'index.ts')).href)
+    automation.configureHostAutomation({
+      dataRoot: root,
+      hostCall: async () => ({ ok: true }),
+    })
+    const port = automation.createHostBotCronPort()
+    await port.create({
+      botId: 'default',
+      goal: 'default job',
+      name: 'DefaultJob',
+      schedule: { kind: 'interval', intervalMs: 60_000 },
+      enabled: false,
+    })
+    const jobA = await port.create({
+      botId: 'botA',
+      goal: 'a job',
+      name: 'AJob',
+      schedule: { kind: 'interval', intervalMs: 60_000 },
+      enabled: false,
+    })
+
+    const calls = []
+    const record = (step) => (botId) => { calls.push(`${step}:${botId}`) }
+    const res = await lifecycle.deleteBot(root, 'default', {
+      cancelRuns: hooks.cancelBotRuns,
+      stopCronJobs: hooks.stopCronJobs,
+      disconnectChannels: hooks.disconnectChannels,
+      deleteSessions: async (botId) => {
+        record('deleteSessions')(botId)
+        await hooks.deleteBotSessions(botId)
+      },
+      cleanupSearchAndArtifacts: hooks.cleanupBotSearchAndArtifacts,
+    })
+    assert.equal(res.ok, true, res.ok ? '' : `${res.fatiaoCode}: ${res.error}`)
+    assert.deepEqual(calls, ['deleteSessions:default'], 'the cascade must reach the default session hook')
+    assert.equal(existsSync(mainDir), false, 'default main session dir survived the delete')
+    assert.equal(existsSync(legacyMemory), false, 'default legacy memory dir survived the delete')
+    assert.equal(existsSync(siblingMemory), true, 'sibling bot memory dir was removed')
+    assert.match(readFileSync(join(siblingMemory, 'MEMORY.md'), 'utf8'), /SIBLING_MEM/)
+    assert.deepEqual(await port.list('default'), [], 'default cron jobs survived the delete')
+    const aJobs = await port.list('botA')
+    assert.equal(aJobs.length, 1, 'sibling bot cron job was touched')
+    assert.equal(aJobs[0].id, jobA.id)
+    assert.equal(store.getBot(root, 'default'), undefined, 'default record survived the delete')
+    const remaining = store.listBots(root).map((bot) => bot.id)
+    assert.ok(remaining.includes('botA') && !remaining.includes('default'), `unexpected survivors: ${remaining.join(',')}`)
+  })
+
+  await check('[e2] once only one bot remains, deleting it is refused with E_BOT_LAST_ONE and runs zero hooks', async () => {
+    const calls = []
+    const record = (step) => () => { calls.push(step) }
+    const res = await lifecycle.deleteBot(root, 'botA', {
+      cancelRuns: record('cancelRuns'),
+      stopCronJobs: record('stopCronJobs'),
+      disconnectChannels: record('disconnectChannels'),
+      deleteSessions: record('deleteSessions'),
+      cleanupSearchAndArtifacts: record('cleanupSearchAndArtifacts'),
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.fatiaoCode, 'E_BOT_LAST_ONE')
+    assert.deepEqual(calls, [], 'a refused last-bot delete must not run any hook')
+    assert.ok(store.getBot(root, 'botA'), 'the last bot was removed')
+  })
+
   // ══ (c) the renderer lands on `default`, never on a dead sub-session ════════
 
   const useBotsPath = join(here, '..', '..', 'renderer', 'src', 'bots', 'useBots.ts')
@@ -273,8 +350,12 @@ try {
     assert.equal(botDeletedFallback('bot-y', ['default', 'bot-y', 'bot-x'], [{ id: 'default' }, { id: 'bot-y' }]), null)
     // first load: nothing is known to have gone away, so nothing is switched
     assert.equal(botDeletedFallback('bot-x', [], [{ id: 'default' }]), null)
-    // `default` is immutable; a list without it must not thrash either
+    // `default` is still there ⇒ nothing to do
     assert.equal(botDeletedFallback('default', ['default'], [{ id: 'default' }]), null)
+    // `default` itself was deleted ⇒ land on the first surviving bot
+    assert.equal(botDeletedFallback('default', ['default', 'bot-x'], [{ id: 'bot-x' }]), 'bot-x')
+    // no bots left ⇒ no switch
+    assert.equal(botDeletedFallback('default', ['default'], []), null)
     // Mutation: drop the `prevIds` guard ⇒ the FIRST load starts switching ⇒ RED.
     const mutantSrc = helperSource(useBotsSrc).replace('  if (!prevIds.includes(wanted)) return null\n', '')
     assert.notEqual(mutantSrc, helperSource(useBotsSrc), 'the prevIds guard must be findable verbatim')

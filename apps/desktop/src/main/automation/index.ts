@@ -200,7 +200,7 @@ export function createHostBotCronPort(): BotCronPort {
 
 /** Bot-delete cascade hook for bots/hooks.ts (#250). */
 export function stopAndRemoveHostBotJobs(botId: string): ReturnType<typeof removeBotJobs> {
-  return removeBotJobs({ botId })
+  return removeBotJobs({ botId, force: true })
 }
 
 // ── Legacy plugin-bridge compatibility shim ──

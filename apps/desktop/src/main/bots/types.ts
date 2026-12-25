@@ -5,8 +5,9 @@
 // selfcheck and both host seats can share one definition.
 //
 // Backward compatibility: every install from before #248 is one bot. That bot
-// is `DEFAULT_BOT_ID` — immutable, never deletable, and the only id that may be
-// written into legacy user files without moving anything.
+// is `DEFAULT_BOT_ID` — reserved for bootstrap/fresh-install seeding and legacy
+// directory mapping, not permanently undeletable: once another bot exists the
+// user may delete it like any other bot (see lifecycle.deleteBot).
 
 export const DEFAULT_BOT_ID = 'default'
 
@@ -53,7 +54,7 @@ export const BOT_NAME_MAX_CHARS = 64
 export const BOT_AVATAR_MAX_CHARS = 262_144
 export const BOT_SOUL_MAX_CHARS = 32_768
 
-/** Bots whose id must never be created/renamed/deleted through the normal paths. */
+/** Reserved bot ids that `createBot` refuses to create; `default` is seeded by the store/bootstrap. */
 export const IMMUTABLE_BOT_IDS: readonly string[] = [DEFAULT_BOT_ID]
 
 /**
