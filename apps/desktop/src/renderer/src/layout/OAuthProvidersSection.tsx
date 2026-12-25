@@ -1635,19 +1635,19 @@ export function OAuthProvidersSection(
       )}
       {fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (
         <div className="ft-oauth-login-card ft-fatiao-login-card" data-ft-fatiao-login-form="1" data-ft-oauth-fatiao-form="1">
-          <div className="ft-oauth-fatiao-form">
-            {!fatiaoActiveConnected && steamAvailable && (
+          {!fatiaoActiveConnected && steamAvailable && (
+            <>
               <div className="ft-oauth-fatiao-steam-direct">
                 <button
                   type="button"
-                  className="ft-oauth-btn ft-oauth-btn-primary"
+                  className="ft-oauth-btn ft-oauth-btn-primary ft-oauth-fatiao-steam-btn"
                   data-ft-oauth-fatiao-steam-direct="1"
                   onClick={() => void handleFatiaoSteamDirectLogin()}
                   disabled={fatiaoLoginInFlight}
                 >
                   <svg
-                    width={14}
-                    height={14}
+                    width={15}
+                    height={15}
                     viewBox="0 0 24 24"
                     fill="currentColor"
                     aria-hidden="true"
@@ -1660,7 +1660,12 @@ export function OAuthProvidersSection(
                   {t(locale, 'oauth.fatiao.steamDirectButton')}
                 </button>
               </div>
-            )}
+              <div className="ft-fatiao-login-divider" data-ft-fatiao-login-divider="1">
+                <span>{t(locale, 'oauth.fatiao.orEmailDivider')}</span>
+              </div>
+            </>
+          )}
+          <div className="ft-oauth-fatiao-form">
             <div className="ft-oauth-fatiao-fields">
               <div className="ft-oauth-form-field">
                 <label>{t(locale, 'oauth.fatiao.email')}</label>
@@ -1669,6 +1674,7 @@ export function OAuthProvidersSection(
                   className="ft-oauth-fatiao-input"
                   data-ft-oauth-email="1"
                   autoComplete="email"
+                  placeholder="name@example.com"
                   value={fatiaoEmail}
                   onChange={(e) => setFatiaoEmail(e.target.value)}
                 />
@@ -1681,6 +1687,7 @@ export function OAuthProvidersSection(
                     className="ft-oauth-fatiao-input"
                     data-ft-oauth-password="1"
                     autoComplete={showBindPasswordFields ? 'new-password' : 'current-password'}
+                    placeholder="••••••••"
                     value={fatiaoPassword}
                     onChange={(e) => setFatiaoPassword(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') void handleFatiaoLogin() }}
@@ -1747,9 +1754,14 @@ export function OAuthProvidersSection(
                 {fatiaoCodeNotice}
               </div>
             )}
-            <div className="ft-oauth-fatiao-hint">
-              {t(locale, isBindEmailForm ? 'oauth.fatiao.bindHint' : 'oauth.fatiao.loginHint')}
-            </div>
+            {(isBindEmailForm || !steamAvailable) && (
+              <div className="ft-oauth-fatiao-hint">
+                {t(locale, isBindEmailForm ? 'oauth.fatiao.bindHint' : 'oauth.fatiao.loginHint')}
+              </div>
+            )}
+          </div>
+          {fatiaoLoginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{fatiaoLoginError}</div>}
+          <div className="ft-fatiao-login-footer" data-ft-fatiao-login-footer="1">
             <div className="ft-fatiao-web-links">
               <button
                 type="button"
@@ -1770,32 +1782,35 @@ export function OAuthProvidersSection(
                 </button>
               )}
             </div>
+            <div className="ft-oauth-form-actions">
+              <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" data-ft-fatiao-collapse="1" onClick={() => closeFatiaoLogin()}>
+                {t(locale, 'oauth.actions.collapse')}
+              </button>
+              <button
+                type="button"
+                className={
+                  !fatiaoActiveConnected && steamAvailable
+                    ? 'ft-oauth-btn ft-oauth-fatiao-submit-secondary'
+                    : 'ft-oauth-btn ft-oauth-btn-primary'
+                }
+                data-ft-oauth-start-login="1"
+                data-ft-oauth-fatiao-submit="1"
+                onClick={() => void handleFatiaoLogin()}
+                disabled={fatiaoLoginInFlight}
+              >
+                {t(
+                  locale,
+                  isBindEmailForm
+                    ? bindExistingAccountMode
+                      ? 'oauth.fatiao.linkExistingSubmit'
+                      : fatiaoBalanceView?.bonusStatus === 'claimable'
+                        ? 'oauth.fatiao.bindEmailSubmit'
+                        : 'oauth.fatiao.bindEmailButton'
+                    : 'oauth.fatiao.loginSubmit',
+                )}
+              </button>
+            </div>
           </div>
-          <div className="ft-oauth-form-actions">
-            <button
-              type="button"
-              className="ft-oauth-btn ft-oauth-btn-primary"
-              data-ft-oauth-start-login="1"
-              data-ft-oauth-fatiao-submit="1"
-              onClick={() => void handleFatiaoLogin()}
-              disabled={fatiaoLoginInFlight}
-            >
-              {t(
-                locale,
-                isBindEmailForm
-                  ? bindExistingAccountMode
-                    ? 'oauth.fatiao.linkExistingSubmit'
-                    : fatiaoBalanceView?.bonusStatus === 'claimable'
-                      ? 'oauth.fatiao.bindEmailSubmit'
-                      : 'oauth.fatiao.bindEmailButton'
-                  : 'oauth.fatiao.loginSubmit',
-              )}
-            </button>
-            <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" data-ft-fatiao-collapse="1" onClick={() => closeFatiaoLogin()}>
-              {t(locale, 'oauth.actions.collapse')}
-            </button>
-          </div>
-          {fatiaoLoginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{fatiaoLoginError}</div>}
         </div>
       )}
     </div>

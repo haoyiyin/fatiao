@@ -2170,6 +2170,13 @@ check('signed-out with Steam renders [data-ft-oauth-fatiao-steam-direct="1"]', b
   check('signed-out Steam direct button renders monochrome svg logo before label text', logoIdx !== -1 && labelIdx !== -1 && logoIdx < labelIdx, JSON.stringify({ logoIdx, labelIdx, children: buttonChildren.map(n => typeof n === 'string' ? n : { type: n?.type, logo: n?.props?.['data-ft-oauth-steam-logo'], ariaHidden: n?.props?.['aria-hidden'] }) }))
   check('steamDirectButton zh copy is shortened', t('zh', 'oauth.fatiao.steamDirectButton') === '用 Steam 登录', JSON.stringify(t('zh', 'oauth.fatiao.steamDirectButton')))
   check('steamDirectButton en copy is shortened', t('en', 'oauth.fatiao.steamDirectButton') === 'Sign in with Steam', JSON.stringify(t('en', 'oauth.fatiao.steamDirectButton')))
+  check('signed-out with Steam renders [data-ft-fatiao-login-divider="1"] with localized copy', byProp(tree, 'data-ft-fatiao-login-divider', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-fatiao-login-divider', '1')[0])).join('') === t('en', 'oauth.fatiao.orEmailDivider'))
+  const footer = byProp(tree, 'data-ft-fatiao-login-footer', '1')
+  const footerTree = footer[0] ? walk(footer[0]) : []
+  const footerEls = elements(footerTree)
+  const collapseIdx = footerEls.findIndex(n => n.props?.['data-ft-fatiao-collapse'] === '1')
+  const submitIdx = footerEls.findIndex(n => n.props?.['data-ft-oauth-fatiao-submit'] === '1')
+  check('Fatiao login footer groups web links and places Collapse before Submit', footer.length === 1 && byProp(footerTree, 'data-ft-fatiao-pricing-link', '1').length === 1 && byProp(footerTree, 'data-ft-fatiao-register-link', '1').length === 1 && collapseIdx >= 0 && submitIdx > collapseIdx, JSON.stringify({ footer: footer.length, collapseIdx, submitIdx }))
 }
 check('signed-out with Steam NEVER renders mode tabs or bind-only fields', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0 && byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
 check('signed-out with Steam still renders email/password and register link', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1 && byProp(tree, 'data-ft-fatiao-register-link', '1').length === 1)

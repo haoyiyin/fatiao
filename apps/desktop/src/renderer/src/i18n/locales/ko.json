@@ -1154,6 +1154,7 @@
   "oauth.fatiao.sectionSubtitle": "FatiaoAI 계정 및 잔액",
   "oauth.fatiao.signInButton": "FatiaoAI에 로그인",
   "oauth.fatiao.steamDirectButton": "Steam으로 로그인",
+  "oauth.fatiao.orEmailDivider": "또는 이메일로 로그인",
   "oauth.fatiao.bindEmailSubmit": "이메일 연동하고 $5 클레임",
   "oauth.sharing.limitsSummary": "동시 {concurrency} · {rpm}/분",
   "oauth.sharing.limitsTriggerAria": "{name}의 공유 동시성 및 요청 속도 제한 설정",

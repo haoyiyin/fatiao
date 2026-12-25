@@ -1154,6 +1154,7 @@
   "oauth.fatiao.sectionSubtitle": "FatiaoAI 帳號與餘額",
   "oauth.fatiao.signInButton": "登入 FatiaoAI",
   "oauth.fatiao.steamDirectButton": "用 Steam 登入",
+  "oauth.fatiao.orEmailDivider": "或使用郵箱登入",
   "oauth.fatiao.bindEmailSubmit": "綁定郵箱並領取 $5",
   "oauth.sharing.limitsSummary": "並發 {concurrency} · {rpm}/分",
   "oauth.sharing.limitsTriggerAria": "設定 {name} 的共享並發與頻率限制",
