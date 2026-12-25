@@ -478,27 +478,37 @@ export type FatiaoCredValidationError =
   | 'passwordTooShort'
   | 'passwordMismatch'
   | 'passwordRequired'
+  | 'sendCodeFirst'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function validateFatiaoCredentialForm(input: {
-  mode: 'steam_bind' | 'email_login'
+  mode: 'steam_bind' | 'steam_link_existing' | 'email_login'
   email: string
   confirmEmail?: string
   password: string
   confirmPassword?: string
   code?: string
+  accountExists?: boolean | null
 }): FatiaoCredValidationError | null {
   const email = String(input.email ?? '').trim()
   if (!EMAIL_PATTERN.test(email)) return 'emailInvalid'
-  if (input.mode === 'steam_bind') {
-    if (email.toLowerCase() !== String(input.confirmEmail ?? '').trim().toLowerCase()) return 'emailMismatch'
-    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
-    if (String(input.password ?? '').length < 8) return 'passwordTooShort'
-    if (input.password !== input.confirmPassword) return 'passwordMismatch'
+  if (input.mode === 'email_login') {
+    if (String(input.password ?? '').length === 0) return 'passwordRequired'
     return null
   }
-  if (String(input.password ?? '').length === 0) return 'passwordRequired'
+  if (input.mode === 'steam_link_existing') {
+    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
+    return null
+  }
+  if (input.accountExists === null) return 'sendCodeFirst'
+  if (input.accountExists === true) {
+    if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
+    return null
+  }
+  if (String(input.code ?? '').trim().length < 4) return 'codeRequired'
+  if (String(input.password ?? '').length < 8) return 'passwordTooShort'
+  if (input.password !== input.confirmPassword) return 'passwordMismatch'
   return null
 }
 
@@ -515,6 +525,10 @@ export const FATIAO_AUTH_ERROR_CODES = [
   'E_CODE_EXPIRED',
   'E_MAIL_DELIVERY_FAILED',
   'E_MAIL_NOT_CONFIGURED',
+  'E_STEAM_ALREADY_LINKED',
+  'E_IDENTITY_TAKEN',
+  'E_NO_STEAM',
+  'E_STATE_INVALID',
 ] as const
 
 export function parseFatiaoAuthErrorCode(raw: string): string | null {
