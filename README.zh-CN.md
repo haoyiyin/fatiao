@@ -98,7 +98,7 @@
 
 ```bash
 git clone https://github.com/haoyiyin/fatiaoagent.git
-cd fatiao
+cd fatiaoagent
 pnpm install
 
 # 启动开发模式
