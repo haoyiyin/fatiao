@@ -59,5 +59,7 @@ check('bubble uses attachments-only rule', /shouldRenderAttachmentsOnly/.test(sr
 check('old swallow branch gone (no "if (!art) return null")', !/if\s*\(!art\)\s*return\s*null/.test(src))
 check('plan computed from attachments + artifacts', /buildAttachmentPlan\(atts, sess\?\.artifacts\)/.test(src))
 check('both edit + normal paths render plan', (src.match(/<AttachmentPlanGroup /g) || []).length >= 2)
+check('card rows pass attachment fileSize + fileName', /fileSize=\{item\.attachment\.size\}/.test(src) && /fileName=\{item\.attachment\.name\}/.test(src))
+check('unlinked fallback aligns with compact bubble (FileOutlined + formatted size)', /<FileOutlined\b/.test(src) && /formatArtifactBytes\(item\.attachment\.size\)/.test(src))
 
 console.log(`attachmentRender.selfcheck: ${n} passed`)

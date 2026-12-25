@@ -650,7 +650,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           if (converted) {
             const next: ArtifactDocumentType = { ...doc, format: converted.format, content: converted.content, updatedAt: Date.now(), pipelineVersion: CURRENT_PIPELINE_VERSION }
             const parsed = ArtifactDocument.safeParse(next)
-            if (parsed.success) { await saveArtifact(parsed.data); const n = getArtifactChangeNotifier(); if(n) n({artifactId: parsed.data.id, sessionId: parsed.data.sessionId}); return success(parsed.data) }
+            if (parsed.success) { await saveArtifact(parsed.data); const n = getArtifactChangeNotifier(); if(n) n({artifactId: parsed.data.id, sessionId: parsed.data.sessionId}); return success(withFileSize(parsed.data)) }
           }
         } catch {}
         // fail-open: return original with read-only hint (no white screen)
@@ -684,7 +684,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           if (doc.content.sub === 'pptx' && saved.content.format === 'deck') {
             try { await persistDeckMedia(saved.id, abs, saved.sessionId) } catch {}
           }
-          return success(saved)
+          return success(withFileSize(saved))
         } catch {
           const fallback = officeFileContent({
             path: doc.content.path,
@@ -693,7 +693,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             size: doc.content.size,
             mime: doc.content.mime,
           })
-          return success(await persist(fallback))
+          const fallbackSaved = await persist(fallback)
+          return success(withFileSize(fallbackSaved))
         }
       }
       // Lazy hydrate file-card office → converted content, KEEP document.format 'file'
@@ -748,7 +749,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
                 }
                 const notifier = getArtifactChangeNotifier()
                 if (notifier) notifier({ artifactId: parsed3.data.id, sessionId: parsed3.data.sessionId })
-                return success(parsed3.data)
+                return success(withFileSize(parsed3.data))
               }
             }
           } catch {
@@ -775,18 +776,18 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
               const MAX_IMG = 12 * 1024 * 1024
               if (statSync(abs).size <= MAX_IMG) {
                 const thumbDataUrl = `data:${imageMime};base64,${readFileSync(abs).toString('base64')}`
-                return success({ ...doc, content: { ...doc.content, thumbDataUrl } })
+                return success(withFileSize({ ...doc, content: { ...doc.content, thumbDataUrl } }))
               }
               // Over-cap image (incl. SVG): never fall through to XML source text preview.
-              return success(doc)
+              return success(withFileSize(doc))
             }
             const abs = resolveFileArtifactAbs(doc)
             const previewText = readTextPreview(abs, fileExt)
-            if (previewText) return success({ ...doc, content: { ...doc.content, previewText } })
+            if (previewText) return success(withFileSize({ ...doc, content: { ...doc.content, previewText } }))
           }
         } catch { /* missing/unreadable file → skeleton */ }
       }
-      return success(doc)
+      return success(withFileSize(doc))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -1016,8 +1017,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return failure('Not an image artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       }
 
+      const fileSize = computeArtifactFileSize(doc)
       if (doc.content.dataUrl !== undefined) {
-        return success({ dataUrl: doc.content.dataUrl })
+        return success({ dataUrl: doc.content.dataUrl, fileSize })
       }
       if (!doc.content.path) {
         return failure('Image artifact has no source', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
@@ -1030,7 +1032,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const ext = extname(abs).toLowerCase().replace('.', '')
       const mime = imageMimeForExt(ext) ?? (ext === 'jpg' ? 'image/jpeg' : `image/${ext}`)
       const dataUrl = `data:${mime};base64,${readFileSync(abs).toString('base64')}`
-      return success({ dataUrl })
+      return success({ dataUrl, fileSize })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -1068,7 +1070,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const fSize = statSync(fAbs).size
         if (fSize > 24 * 1024 * 1024) return failure('保真预览过大，无法预览。', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
         const fBuf = readFileSync(fAbs)
-        return success({ dataUrl: `data:application/pdf;base64,${fBuf.toString('base64')}` })
+        return success({ dataUrl: `data:application/pdf;base64,${fBuf.toString('base64')}`, fileSize: fSize })
       }
 
       // Resolve pdfFile: if stored and exists on disk, use it; otherwise regenerate.
@@ -1103,7 +1105,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
       const buf = readFileSync(abs)
       const dataUrl = `data:application/pdf;base64,${buf.toString('base64')}`
-      return success({ dataUrl })
+      return success({ dataUrl, fileSize: size })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -1271,6 +1273,130 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       throw new Error('File not found')
     }
     return jailed
+  }
+
+  /** Decoded byte length of a data URL, with a text-byte fallback. */
+  function dataUrlByteSize(dataUrl: unknown): number | undefined {
+    if (typeof dataUrl !== 'string' || dataUrl.length === 0) return undefined
+    const comma = dataUrl.indexOf(',')
+    if (comma >= 0) {
+      const meta = dataUrl.slice(0, comma)
+      const payload = dataUrl.slice(comma + 1)
+      if (/;base64/i.test(meta)) {
+        try {
+          return Buffer.from(payload, 'base64').length
+        } catch {
+          return 0
+        }
+      }
+      try {
+        return Buffer.byteLength(decodeURIComponent(payload), 'utf8')
+      } catch {
+        return Buffer.byteLength(payload, 'utf8')
+      }
+    }
+    return Buffer.byteLength(dataUrl, 'utf8')
+  }
+
+  function safeFileSizeOf(abs: string | null | undefined): number | undefined {
+    if (!abs) return undefined
+    try {
+      if (!existsSync(abs)) return undefined
+      const st = statSync(abs)
+      if (!st.isFile()) return undefined
+      return Math.max(0, Math.floor(st.size))
+    } catch {
+      return undefined
+    }
+  }
+
+  function resolveExistingArtifactSize(raw: unknown, sessionId: string): number | undefined {
+    if (typeof raw !== 'string' || !raw) return undefined
+    try {
+      const viaRoot = safeFileSizeOf(resolveArtifactPath(raw))
+      if (viaRoot !== undefined) return viaRoot
+    } catch { /* not dataRoot-relative */ }
+    try {
+      return safeFileSizeOf(resolveArtifactPathForSession(raw, sessionId))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Read-only byte size for the card metadata bar. Never persisted to disk —
+   * computed fresh per IPC response from the loaded artifact document.
+   */
+  function computeArtifactFileSize(doc: ArtifactDocumentType): number {
+    const c = doc.content as unknown as Record<string, unknown>
+    const fmt = String(c['format'] ?? '')
+    if (fmt === 'file') {
+      const sizeRaw = c['size']
+      if (typeof sizeRaw === 'number' && Number.isFinite(sizeRaw) && sizeRaw >= 0) {
+        return Math.max(0, Math.floor(sizeRaw))
+      }
+      try {
+        return safeFileSizeOf(resolveFileArtifactAbs(doc)) ?? 0
+      } catch {
+        return 0
+      }
+    }
+    if (fmt === 'image') {
+      const pathRaw = c['path']
+      if (typeof pathRaw === 'string' && pathRaw) {
+        try {
+          const abs = resolveArtifactPathForSession(pathRaw, doc.sessionId)
+          const statSize = safeFileSizeOf(abs)
+          if (statSize !== undefined) return statSize
+        } catch { /* fall through to dataUrl */ }
+      }
+      return dataUrlByteSize(c['dataUrl']) ?? 0
+    }
+    if (fmt === 'pdf') {
+      const pdfFile = c['pdfFile']
+      if (typeof pdfFile === 'string' && pdfFile) {
+        try {
+          const statSize = safeFileSizeOf(resolveArtifactPath(pdfFile))
+          if (statSize !== undefined) return statSize
+        } catch { /* try fidelity ref */ }
+      }
+      const fidelityRef = (doc as unknown as { fidelityPdfRef?: unknown }).fidelityPdfRef
+      if (typeof fidelityRef === 'string' && fidelityRef) {
+        try {
+          const statSize = safeFileSizeOf(resolveArtifactPath(fidelityRef))
+          if (statSize !== undefined) return statSize
+        } catch { /* fall through to markdown bytes */ }
+      }
+      return Buffer.byteLength(String(c['markdown'] ?? ''), 'utf8')
+    }
+    if (fmt === 'document' || fmt === 'word') {
+      return Buffer.byteLength(String(c['markdown'] ?? ''), 'utf8')
+    }
+    if (fmt === 'html') {
+      return Buffer.byteLength(String(c['html'] ?? ''), 'utf8')
+    }
+    if (fmt === 'spreadsheet' || fmt === 'sheet' || fmt === 'doc' || fmt === 'deck' || fmt === 'office' || fmt === 'app') {
+      const originalRef = (doc as unknown as { originalRef?: unknown }).originalRef
+      const candidates: unknown[] = [originalRef, c['path'], c['originalRef']]
+      for (const cand of candidates) {
+        const statSize = resolveExistingArtifactSize(cand, doc.sessionId)
+        if (statSize !== undefined) return statSize
+      }
+      try {
+        return Buffer.byteLength(JSON.stringify(doc.content) ?? '', 'utf8')
+      } catch {
+        return 0
+      }
+    }
+    try {
+      return Buffer.byteLength(JSON.stringify(doc.content) ?? '', 'utf8')
+    } catch {
+      return 0
+    }
+  }
+
+  function withFileSize<T extends Record<string, unknown>>(doc: T): T & { fileSize: number } {
+    return { ...doc, fileSize: computeArtifactFileSize(doc as unknown as ArtifactDocumentType) }
   }
 
   function resolveOriginalBytesAbs(doc: ArtifactDocumentType): string {

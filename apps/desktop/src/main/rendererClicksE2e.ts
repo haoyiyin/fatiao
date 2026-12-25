@@ -243,24 +243,18 @@ async function webdeckScenario(win: BrowserWindow): Promise<void> {
 }
 
 /**
- * HTML artifact card (see ArtifactChatCard): the whole card must BE a 16:9 thumbnail of
- * the artifact's first screen — no title / snippet / arrow — and clicking it must open
- * the artifact. The harness serves a two-page deck, so "first screen only" is provable.
- *
- * Waits on the harness's `__htmlCardReady`, published after the thumbnail iframe has
- * loaded and painted two frames, so this never races the (large) srcdoc paint.
+ * HTML artifact card: non-previewable HTML takes the compact file bubble (not the
+ * deleted 16:9 iframe thumbnail), preserves the filename extension, shows its size,
+ * and clicking it still opens the artifact.
  */
 async function htmlCardScenario(win: BrowserWindow): Promise<void> {
-  // The card sits below the other panes; its IntersectionObserver keeps it a skeleton
-  // until it is genuinely on screen, so scroll it into view first — that IS the real
-  // behaviour, and helping it another way would hide a broken lazy path.
   await js(win, `(function(){
     const p = document.getElementById('html-card-pane');
     if (p) p.scrollIntoView({ block: 'center' });
     return true;
   })()`)
   const ready = await waitFor(win, `window.__htmlCardReady === true`, 20000)
-  record('htmlCard.ready', ready, 'thumbnail iframe loaded and painted')
+  record('htmlCard.ready', ready, 'compact file bubble mounted')
   if (!ready) return
 
   const info = await js<Record<string, unknown>>(win, `(function(){
@@ -268,26 +262,21 @@ async function htmlCardScenario(win: BrowserWindow): Promise<void> {
       const pane = document.getElementById('html-card-pane');
       const card = pane && pane.querySelector('.ft-artifact-card');
       if (!card) return { err: 'no .ft-artifact-card in #html-card-pane' };
-      const f = card.querySelector('iframe');
+      const name = card.querySelector('.ft-artifact-card-name');
+      const size = card.querySelector('.ft-artifact-card-size');
+      const icon = card.querySelector('.ft-artifact-card-icon');
       const rb = card.getBoundingClientRect();
-      const cs = f ? getComputedStyle(f) : null;
-      const srcdoc = f ? (f.getAttribute('srcdoc') || '') : '';
       return {
-        rootTag: card.tagName,
+        tag: card.tagName,
         role: card.getAttribute('role'),
-        ratio: +(rb.width / rb.height).toFixed(3),
-        hasTitle: !!card.querySelector('.ft-artifact-card-title'),
-        hasSnippet: !!card.querySelector('.ft-artifact-card-preview'),
-        hasArrow: !!card.querySelector('.ft-artifact-card-arrow'),
-        hasBody: !!card.querySelector('.ft-artifact-card-body'),
-        iframe: !!f,
-        sandbox: f ? f.getAttribute('sandbox') : null,
-        pointerEvents: cs ? cs.pointerEvents : null,
-        offsetW: f ? f.offsetWidth : null,
-        offsetH: f ? f.offsetHeight : null,
-        srcdocBytes: srcdoc.length,
-        hasFirstPage: srcdoc.indexOf('COVER PAGE') >= 0,
-        hasSecondPage: srcdoc.indexOf('SECOND PAGE') >= 0,
+        tabIndex: card.getAttribute('tabindex'),
+        isBubble: card.classList.contains('ft-artifact-card--bubble'),
+        hasIframe: !!card.querySelector('iframe'),
+        hasIcon: !!icon,
+        nameText: name ? (name.textContent || '').trim() : null,
+        sizeText: size ? (size.textContent || '').trim() : null,
+        width: +rb.width.toFixed(1),
+        height: +rb.height.toFixed(1),
       };
     } catch (e) { return { err: String(e) }; }
   })()`)
@@ -295,95 +284,45 @@ async function htmlCardScenario(win: BrowserWindow): Promise<void> {
     record('htmlCard.dom', false, `probe err=${String(info.err)}`)
     return
   }
-  record('htmlCard.isDiv', info.rootTag === 'DIV' && info.role === 'button', `tag=${String(info.rootTag)} role=${String(info.role)}`)
+  record('htmlCard.isDiv', info.tag === 'DIV' && info.role === 'button', `tag=${String(info.tag)} role=${String(info.role)}`)
+  record('htmlCard.bubbleMode', info.isBubble === true && info.hasIframe === false, `bubble=${String(info.isBubble)} iframe=${String(info.hasIframe)}`)
+  record('htmlCard.hasIcon', info.hasIcon === true, `FileOutlined=${String(info.hasIcon)}`)
   record(
-    'htmlCard.is16by9',
-    Math.abs(Number(info.ratio) - 16 / 9) < 0.02,
-    `ratio=${String(info.ratio)} (card must be 16:9)`,
+    'htmlCard.namePreservesExtension',
+    typeof info.nameText === 'string' && info.nameText.includes('harness-deck.html'),
+    `name=${JSON.stringify(info.nameText)} (extension must be preserved)`,
   )
+  record('htmlCard.sizeShown', info.sizeText === '4.0 KB', `size=${JSON.stringify(info.sizeText)}`)
   record(
-    'htmlCard.noTitleSnippetArrow',
-    !info.hasTitle && !info.hasSnippet && !info.hasArrow && !info.hasBody,
-    `title=${String(info.hasTitle)} snippet=${String(info.hasSnippet)} arrow=${String(info.hasArrow)}`,
+    'htmlCard.compactWidth',
+    Number(info.width) > 40 && Number(info.width) <= 322,
+    `width=${String(info.width)} height=${String(info.height)} (fit-content, capped at 320px; no 440px lock)`,
   )
-  record(
-    'htmlCard.iframeSandboxed',
-    info.iframe === true && info.sandbox === '' && info.pointerEvents === 'none',
-    `iframe=${String(info.iframe)} sandbox=${JSON.stringify(info.sandbox)} pe=${String(info.pointerEvents)}`,
-  )
-  record(
-    'htmlCard.layoutSurface1920x1080',
-    info.offsetW === 1920 && info.offsetH === 1080,
-    `${String(info.offsetW)}x${String(info.offsetH)} (fixed design surface, scaled by CSS)`,
-  )
-  record(
-    'htmlCard.showsFirstPageOnly',
-    info.hasFirstPage === true && info.hasSecondPage === false,
-    `firstPage=${String(info.hasFirstPage)} secondPage=${String(info.hasSecondPage)} srcdocBytes=${String(info.srcdocBytes)}`,
-  )
-
-  // Overlay filename pill (lane L2): exists, shows the title without its extension,
-  // sits in the card's top-left corner, and does not eat clicks.
-  const nameInfo = await js<Record<string, unknown>>(win, `(function(){
-    try {
-      const pane = document.getElementById('html-card-pane');
-      const card = pane && pane.querySelector('.ft-artifact-card');
-      if (!card) return { err: 'no .ft-artifact-card in #html-card-pane' };
-      const name = card.querySelector('.ft-artifact-card-name');
-      if (!name) return { err: 'no .ft-artifact-card-name overlay' };
-      const rb = card.getBoundingClientRect();
-      const nr = name.getBoundingClientRect();
-      return {
-        text: name.textContent || '',
-        dt: +(nr.top - rb.top).toFixed(1),
-        dl: +(nr.left - rb.left).toFixed(1),
-        pe: getComputedStyle(name).pointerEvents,
-      };
-    } catch (e) { return { err: String(e) }; }
-  })()`)
-  if (nameInfo.err) {
-    record('htmlCard.nameOverlay', false, `probe err=${String(nameInfo.err)}`)
-  } else {
-    const ok =
-      String(nameInfo.text).indexOf('harness-deck') >= 0 &&
-      Math.abs(Number(nameInfo.dt)) <= 24 &&
-      Math.abs(Number(nameInfo.dl)) <= 24 &&
-      nameInfo.pe === 'none'
-    record(
-      'htmlCard.nameOverlay',
-      ok,
-      `text=${JSON.stringify(nameInfo.text)} offset=${String(nameInfo.dl)},${String(nameInfo.dt)} pe=${String(nameInfo.pe)} (top-left pill, click-through)`,
-    )
-  }
 
   const opened = await js<boolean>(win, `(function(){
     const c = document.getElementById('html-card-pane').querySelector('.ft-artifact-card');
     c.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     return window.__htmlCardOpened === true;
   })()`)
-  record('htmlCard.clickOpens', opened, 'clicking the thumbnail opens the artifact')
+  record('htmlCard.clickOpens', opened, 'clicking the bubble opens the artifact')
 }
 
 /**
- * Markdown-document and spreadsheet-workbook cards (lane L3). Both go through the SAME
- * ArtifactChatCard + iframe path as the HTML card, but their srcdoc is built by L1's
- * `buildDocCardThumbSrcDoc` on a 640x360 surface, and the card gains an inline
- * `--ft-card-thumb-w: 640px` so App.css scales that surface. Mirrors htmlCardScenario:
- * scroll the pane into view first (the IntersectionObserver lazy gate is real), wait on
- * the pane's readiness flag, then probe the DOM.
+ * Non-media artifact cards (document/sheet/file/doc-model/deck-model) now take the
+ * compact file bubble with preserved filename extension and metadata bar.
  */
 async function cardThumbScenario(
   win: BrowserWindow,
-  opts: { paneId: string; readyFlag: string; prefix: string; expectThumbVar: string },
+  opts: { paneId: string; readyFlag: string; prefix: string; expectName: string; expectSize: string },
 ): Promise<void> {
-  const { paneId, readyFlag, prefix, expectThumbVar } = opts
+  const { paneId, readyFlag, prefix, expectName, expectSize } = opts
   await js(win, `(function(){
     const p = document.getElementById(${JSON.stringify(paneId)});
     if (p) p.scrollIntoView({ block: 'center' });
     return true;
   })()`)
   const ready = await waitFor(win, `window[${JSON.stringify(readyFlag)}] === true`, 20000)
-  record(`${prefix}.ready`, ready, 'thumbnail iframe loaded and painted')
+  record(`${prefix}.ready`, ready, 'compact file bubble mounted')
   if (!ready) return
 
   const info = await js<Record<string, unknown>>(win, `(function(){
@@ -392,22 +331,20 @@ async function cardThumbScenario(
       if (!pane) return { err: 'no pane ' + ${JSON.stringify(paneId)} };
       const card = pane.querySelector('.ft-artifact-card');
       if (!card) return { err: 'no .ft-artifact-card in ' + ${JSON.stringify(paneId)} };
-      const f = card.querySelector('iframe');
+      const name = card.querySelector('.ft-artifact-card-name');
+      const size = card.querySelector('.ft-artifact-card-size');
+      const icon = card.querySelector('.ft-artifact-card-icon');
       const rb = card.getBoundingClientRect();
-      const cs = f ? getComputedStyle(f) : null;
-      const srcdoc = f ? (f.getAttribute('srcdoc') || '') : '';
       return {
-        ratio: rb.height > 0 ? +(rb.width / rb.height).toFixed(3) : 0,
-        iframe: !!f,
-        sandbox: f ? f.getAttribute('sandbox') : null,
-        pointerEvents: cs ? cs.pointerEvents : null,
-        hasWidthAttr: f ? f.hasAttribute('width') : true,
-        hasHeightAttr: f ? f.hasAttribute('height') : true,
-        styleWidth: f ? f.style.width : null,
-        styleHeight: f ? f.style.height : null,
-        thumbVar: getComputedStyle(card).getPropertyValue('--ft-card-thumb-w').trim(),
-        skeleton: !!card.querySelector('.ft-artifact-card-thumb--skeleton'),
-        srcdocLen: srcdoc.length,
+        isBubble: card.classList.contains('ft-artifact-card--bubble'),
+        hasIframe: !!card.querySelector('iframe'),
+        hasIcon: !!icon,
+        role: card.getAttribute('role'),
+        tabIndex: card.getAttribute('tabindex'),
+        nameText: name ? (name.textContent || '').trim() : null,
+        sizeText: size ? (size.textContent || '').trim() : null,
+        width: +rb.width.toFixed(1),
+        height: +rb.height.toFixed(1),
       };
     } catch (e) { return { err: String(e) }; }
   })()`)
@@ -415,69 +352,56 @@ async function cardThumbScenario(
     record(`${prefix}.dom`, false, `probe err=${String(info.err)}`)
     return
   }
-  if (info.iframe !== true) {
-    const dump = await js<string>(win, `document.getElementById(${JSON.stringify(paneId)}).innerHTML.slice(0, 240)`)
-    record(`${prefix}.domDump`, false, `no iframe; pane html=${JSON.stringify(dump)}`)
-  }
   record(
-    `${prefix}.iframePresent`,
-    info.iframe === true && info.sandbox === '' && info.pointerEvents === 'none',
-    `iframe=${String(info.iframe)} sandbox=${JSON.stringify(info.sandbox)} pe=${String(info.pointerEvents)}`,
+    `${prefix}.bubbleMode`,
+    info.isBubble === true && info.hasIframe === false && info.hasIcon === true,
+    `bubble=${String(info.isBubble)} iframe=${String(info.hasIframe)} icon=${String(info.hasIcon)}`,
   )
-  record(`${prefix}.ratio16by9`, Math.abs(Number(info.ratio) - 16 / 9) < 0.02, `ratio=${String(info.ratio)} (card must be 16:9)`)
   record(
-    `${prefix}.noInlineSize`,
-    info.styleWidth === '' && info.styleHeight === '' && info.hasWidthAttr === false && info.hasHeightAttr === false,
-    `styleW=${JSON.stringify(info.styleWidth)} styleH=${JSON.stringify(info.styleHeight)} attrs=${String(info.hasWidthAttr)}/${String(info.hasHeightAttr)}`,
+    `${prefix}.name`,
+    info.nameText === expectName || String(info.nameText).endsWith(expectName),
+    `name=${JSON.stringify(info.nameText)} (expect ${JSON.stringify(expectName)})`,
   )
-  const thumbVarName = `${prefix}.thumbVar${expectThumbVar.replace(/px$/, '')}`
+  record(`${prefix}.size`, info.sizeText === expectSize, `size=${JSON.stringify(info.sizeText)} (expect ${JSON.stringify(expectSize)})`)
   record(
-    thumbVarName,
-    String(info.thumbVar) === expectThumbVar,
-    `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (surface is ${expectThumbVar} wide)`,
+    `${prefix}.compact`,
+    Number(info.width) > 40 && Number(info.width) <= 322 && Number(info.height) <= 80,
+    `width=${String(info.width)} height=${String(info.height)} (single compact row, no 16:9 lock)`,
   )
-  record(`${prefix}.notSkeleton`, info.skeleton === false, `skeleton=${String(info.skeleton)}`)
-  record(`${prefix}.srcdocNonEmpty`, Number(info.srcdocLen) > 0, `srcdocLen=${String(info.srcdocLen)}`)
+  record(`${prefix}.accessible`, info.role === 'button' && info.tabIndex === '0', `role=${String(info.role)} tabIndex=${String(info.tabIndex)}`)
 }
 
-/**
- * Lane L3 (batch 4): pdf / image chat cards.
- *
- * Unlike the iframe panes these faces are REAL pixels: a pdf.js canvas whose CSS box is
- * the page's aspect ratio (lane L1), and an `<img>` letterboxed inside the thumb box
- * (lane L2). So we can measure the content rect directly and assert the batch invariants:
- *   contained        — the drawn content lies inside the thumb content box (no crop)
- *   aspect/objectFit — pdf keeps the page ratio; image is `object-fit: contain`
- *   pillClear/band   — the filename pill's bottom edge is above the content, and the
- *                      reserved band is at least as tall as that offset
- *   scope            — media cards carry no `--ft-card-thumb-w` (iframe-only var)
- * The measured rows are also printed as the "source aspect -> visible area" table.
- */
 async function probeMediaCard(win: BrowserWindow, paneId: string): Promise<Record<string, unknown>> {
   return js<Record<string, unknown>>(win, `(function(){
     try {
       const pane = document.getElementById(${JSON.stringify(paneId)});
       if (!pane) return { err: 'no pane ' + ${JSON.stringify(paneId)} };
-      const card = pane.querySelector('.ft-artifact-card');
-      const thumb = pane.querySelector('.ft-artifact-card-thumb-img');
+      const card = pane.querySelector('.ft-artifact-card--media');
+      const stage = pane.querySelector('.ft-artifact-card-media');
+      const footer = pane.querySelector('.ft-artifact-card-footer');
       const name = pane.querySelector('.ft-artifact-card-name');
-      const el = pane.querySelector('.ft-pdf-thumb-canvas') || (thumb && thumb.querySelector('img'));
-      if (!card || !thumb || !name || !el) return { err: 'missing nodes in ' + ${JSON.stringify(paneId)} + ' :: ' + pane.innerHTML.slice(0, 200) };
+      const size = pane.querySelector('.ft-artifact-card-size');
+      const save = pane.querySelector('.ft-artifact-card-save');
+      const el = pane.querySelector('.ft-pdf-thumb-canvas') || (stage && stage.querySelector('img'));
+      if (!card || !stage || !footer || !name || !el) {
+        return { err: 'missing nodes in ' + ${JSON.stringify(paneId)} + ' :: ' + pane.innerHTML.slice(0, 240) };
+      }
       const r = (n) => {
         const b = n.getBoundingClientRect();
         return { x: b.x, y: b.y, w: b.width, h: b.height, top: b.top, bottom: b.bottom, left: b.left, right: b.right };
       };
-      const tcs = getComputedStyle(thumb);
       const ecs = getComputedStyle(el);
-      const px = (v) => parseFloat(v) || 0;
       return {
         tag: el.tagName,
-        card: r(card), thumb: r(thumb), name: r(name), el: r(el),
-        padTop: px(tcs.paddingTop), padLeft: px(tcs.paddingLeft), padRight: px(tcs.paddingRight), padBottom: px(tcs.paddingBottom),
+        card: r(card), stage: r(stage), footer: r(footer), name: r(name), el: r(el),
         objectFit: ecs.objectFit,
         intrinsicW: el.tagName === 'CANVAS' ? el.width : el.naturalWidth,
         intrinsicH: el.tagName === 'CANVAS' ? el.height : el.naturalHeight,
-        thumbVar: getComputedStyle(card).getPropertyValue('--ft-card-thumb-w').trim(),
+        stageLoading: stage.classList.contains('ft-artifact-card-media--loading'),
+        sizeText: size ? (size.textContent || '').trim() : '',
+        nameText: name.textContent || '',
+        saveId: save ? save.getAttribute('data-ft-artifact-save') : null,
+        cardClass: card.className,
       };
     } catch (e) { return { err: String(e) }; }
   })()`)
@@ -502,89 +426,94 @@ async function mediaCardScenario(
     record(`${prefix}.dom`, false, `probe err=${String(info.err)}`)
     return
   }
-  const box = (v: unknown): { x: number; y: number; w: number; h: number; top: number; bottom: number; left: number; right: number } =>
-    v as { x: number; y: number; w: number; h: number; top: number; bottom: number; left: number; right: number }
-  const thumb = box(info.thumb)
-  const el = box(info.el)
-  const name = box(info.name)
+  type Box = { x: number; y: number; w: number; h: number; top: number; bottom: number; left: number; right: number }
+  const box = (v: unknown): Box => v as Box
   const card = box(info.card)
-  const padTop = Number(info.padTop)
-  const padLeft = Number(info.padLeft)
-  const padRight = Number(info.padRight)
-  const padBottom = Number(info.padBottom)
-  const boxW = thumb.w - padLeft - padRight
-  const boxH = thumb.h - padTop - padBottom
-  const boxL = thumb.left + padLeft
-  const boxT = thumb.top + padTop
-  const boxR = thumb.right - padRight
-  const boxB = thumb.bottom - padBottom
+  const stage = box(info.stage)
+  const footer = box(info.footer)
+  const name = box(info.name)
+  const el = box(info.el)
   const srcW = Number(info.intrinsicW)
   const srcH = Number(info.intrinsicH)
   const srcAspect = srcW / srcH
 
-  // Which page/image actually landed on the card. Without this, both pdf panes could
-  // silently render the same fixture and every per-pane ratio assertion would still pass.
+  // Expected geometry from the pure contract (max 280x220, min footprint 120x48, no upscale).
+  const scale = Math.min(1, 280 / srcW, 220 / srcH)
+  const expectImgW = Math.max(1, Math.round(srcW * scale))
+  const expectImgH = Math.max(1, Math.round(srcH * scale))
+  const expectBoxW = Math.min(280, Math.max(expectImgW, 120))
+  const expectBoxH = Math.min(220, Math.max(expectImgH, 48))
+
   record(
     `${prefix}.sourceIsFixture`,
     Math.abs(srcW - expectSrc.w) <= 1 && Math.abs(srcH - expectSrc.h) <= 1,
     `source ${srcW}x${srcH} (expected fixture ${expectSrc.w}x${expectSrc.h})`,
   )
-
-  const contained = el.left >= boxL - 0.5 && el.right <= boxR + 0.5 && el.top >= boxT - 0.5 && el.bottom <= boxB + 0.5
+  record(
+    `${prefix}.stageScaledBox`,
+    Math.abs(stage.w - expectBoxW) <= 1.5 && Math.abs(stage.h - expectBoxH) <= 1.5,
+    `stage ${stage.w.toFixed(1)}x${stage.h.toFixed(1)} (expected ${expectBoxW}x${expectBoxH})`,
+  )
+  record(
+    `${prefix}.mediaScaledNoUpscale`,
+    Math.abs(el.w - expectImgW) <= 1.5 && Math.abs(el.h - expectImgH) <= 1.5 &&
+      el.w <= srcW + 0.5 && el.h <= srcH + 0.5 && expectImgW <= 280 && expectImgH <= 220,
+    `${kind} rendered ${el.w.toFixed(1)}x${el.h.toFixed(1)} (expected ${expectImgW}x${expectImgH}, source ${srcW}x${srcH})`,
+  )
   record(
     `${prefix}.contained`,
-    contained,
-    `content ${el.w.toFixed(1)}x${el.h.toFixed(1)} inside box ${boxW.toFixed(1)}x${boxH.toFixed(1)} (nothing outside = no crop)`,
+    el.left >= stage.left - 0.5 && el.right <= stage.right + 0.5 &&
+      el.top >= stage.top - 0.5 && el.bottom <= stage.bottom + 0.5,
+    `content ${el.w.toFixed(1)}x${el.h.toFixed(1)} inside stage ${stage.w.toFixed(1)}x${stage.h.toFixed(1)}`,
   )
-
-  // Predicted painted rect under contain, from the same measured numbers the CSS sees.
-  const fitScale = Math.min(boxW / srcW, boxH / srcH)
-  const fitW = srcW * fitScale
-  const fitH = srcH * fitScale
   if (kind === 'pdf') {
-    // The canvas' CSS box IS the painted page, so the predicted contain is directly checkable.
-    const ratio = el.w / el.h
-    record(`${prefix}.aspectPreserved`, Math.abs(ratio - srcAspect) < 0.02, `canvas ${ratio.toFixed(4)} vs page ${srcAspect.toFixed(4)}`)
     record(
-      `${prefix}.paintedMatchesContain`,
-      Math.abs(el.w - fitW) <= 1.5 && Math.abs(el.h - fitH) <= 1.5,
-      `measured ${el.w.toFixed(1)}x${el.h.toFixed(1)} vs contain ${fitW.toFixed(1)}x${fitH.toFixed(1)}`,
+      `${prefix}.aspectPreserved`,
+      Math.abs(el.w / el.h - srcAspect) < 0.03,
+      `canvas ratio ${(el.w / el.h).toFixed(3)} vs page ${srcAspect.toFixed(3)}`,
     )
-    const slack = Math.min(boxW - el.w, boxH - el.h)
-    record(`${prefix}.fillsExactlyOneAxis`, slack <= 1.5 && slack >= -0.5, `slack=${slack.toFixed(2)}px (one axis touches the box edge)`)
   } else {
     record(`${prefix}.objectFitContain`, String(info.objectFit) === 'contain', `computed object-fit=${String(info.objectFit)}`)
-    record(
-      `${prefix}.imgBoxIsContentBox`,
-      Math.abs(el.w - boxW) <= 1.5 && Math.abs(el.h - boxH) <= 1.5,
-      `img box ${el.w.toFixed(1)}x${el.h.toFixed(1)} == thumb content box ${boxW.toFixed(1)}x${boxH.toFixed(1)}`,
-    )
   }
-
-  const pillBottom = name.bottom - card.top
-  record(`${prefix}.pillClearsContent`, name.bottom <= el.top + 0.5, `pill bottom - content top = ${(name.bottom - el.top).toFixed(2)}px (>=0 means no overlap)`)
-  record(`${prefix}.bandCoversPill`, padTop >= pillBottom - 0.5, `reserved band ${padTop.toFixed(1)}px >= pill bottom ${pillBottom.toFixed(1)}px`)
-  record(`${prefix}.thumbVarUnset`, String(info.thumbVar) === '', `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (media cards consume nothing from it)`)
+  record(
+    `${prefix}.footerBelowStage`,
+    footer.top >= stage.bottom - 0.5 && name.top >= stage.bottom - 0.5,
+    `footer.top=${footer.top.toFixed(1)} stage.bottom=${stage.bottom.toFixed(1)} (metadata bar must not overlap pixels)`,
+  )
+  record(
+    `${prefix}.nameInFooter`,
+    name.top >= footer.top - 0.5 && name.bottom <= footer.bottom + 0.5 && name.left >= footer.left - 0.5,
+    `name ${name.left.toFixed(1)},${name.top.toFixed(1)} ${name.w.toFixed(1)}x${name.h.toFixed(1)} in footer`,
+  )
+  record(
+    `${prefix}.sizeShown`,
+    typeof info.sizeText === 'string' && info.sizeText.length > 0,
+    `size=${JSON.stringify(info.sizeText)}`,
+  )
+  record(
+    `${prefix}.saveButton`,
+    info.saveId === paneId.replace(/^.*-card-/, 'harness-') || (typeof info.saveId === 'string' && info.saveId.length > 0),
+    `data-ft-artifact-save=${JSON.stringify(info.saveId)}`,
+  )
+  record(
+    `${prefix}.cardCompact`,
+    card.w <= 282.5 && card.h >= stage.h + footer.h - 1.5 && !String(info.cardClass).includes('ft-artifact-card--bubble'),
+    `card ${card.w.toFixed(1)}x${card.h.toFixed(1)} (media mode, max 280px box + footer)`,
+  )
 
   mediaRows.push({
     pane: paneId,
     kind,
     source: `${srcW}x${srcH}`,
     srcAspect: srcAspect.toFixed(3),
-    box: `${boxW.toFixed(1)}x${boxH.toFixed(1)}`,
-    painted: `${fitW.toFixed(1)}x${fitH.toFixed(1)}`,
-    measured: kind === 'pdf' ? `${el.w.toFixed(1)}x${el.h.toFixed(1)}` : '(img box)',
-    visibleFraction: ((fitW * fitH) / (boxW * boxH)).toFixed(3),
-    pillClear: name.bottom <= el.top + 0.5 ? 'yes' : 'NO',
+    box: `${stage.w.toFixed(1)}x${stage.h.toFixed(1)}`,
+    painted: `${expectImgW}x${expectImgH}`,
+    measured: `${el.w.toFixed(1)}x${el.h.toFixed(1)}`,
+    visibleFraction: ((el.w * el.h) / (stage.w * stage.h)).toFixed(3),
+    footerClear: footer.top >= stage.bottom - 0.5 ? 'yes' : 'NO',
   })
 }
 
-/**
- * Write the two pdf card fixtures (Letter portrait + a wide landscape page) and hand them
- * to the renderer BEFORE any scenario runs. The media cards fetch their bytes once, on
- * mount, so the fixture map has to exist by then — setting it later would leave them on
- * the skeleton (or, worse, make both panes fall back to the PdfViewer pane's page).
- */
 async function preparePdfCardFixtures(win: BrowserWindow): Promise<void> {
   const letter = writePdfFixture(612, 792)
   const wide = writePdfFixture(1600, 600)
@@ -598,7 +527,6 @@ async function preparePdfCardFixtures(win: BrowserWindow): Promise<void> {
   )
 }
 
-/** Run the two pdf media cards (fixtures already handed over by preparePdfCardFixtures). */
 async function pdfCardScenario(win: BrowserWindow): Promise<void> {
   await mediaCardScenario(win, {
     paneId: 'pdf-card-letter',
@@ -616,7 +544,6 @@ async function pdfCardScenario(win: BrowserWindow): Promise<void> {
   })
 }
 
-/** Run the three image cards (tall 400x900, 16:9 1600x900, landscape 900x400). */
 async function imageCardScenario(win: BrowserWindow): Promise<void> {
   await mediaCardScenario(win, {
     paneId: 'image-card-tall',
@@ -639,17 +566,24 @@ async function imageCardScenario(win: BrowserWindow): Promise<void> {
     kind: 'image',
     expectSrc: { w: 900, h: 400 },
   })
+  await mediaCardScenario(win, {
+    paneId: 'image-card-tiny',
+    readyFlag: '__imageCardTinyReady',
+    prefix: 'imageCardTiny',
+    kind: 'image',
+    expectSrc: { w: 24, h: 24 },
+  })
 }
 
 /** Raw measurement table for the lane report (printed before the summary). */
 function printMediaTable(): void {
   if (mediaRows.length === 0) return
-  console.log('\n=== media thumb measurement table: source aspect -> visible area')
-  console.log('pane                kind   source      aspect  thumb box      painted(contain)  measured       visibleFrac  pillClear')
+  console.log('\n=== media thumb measurement table: source -> scaled stage -> painted')
+  console.log('pane                kind   source      aspect  stage        painted     measured       fillFrac  footerClear')
   for (const r of mediaRows) {
     console.log(
       `${String(r.pane).padEnd(19)} ${String(r.kind).padEnd(6)} ${String(r.source).padEnd(11)} ${String(r.srcAspect).padEnd(7)} ` +
-        `${String(r.box).padEnd(14)} ${String(r.painted).padEnd(17)} ${String(r.measured).padEnd(14)} ${String(r.visibleFraction).padEnd(12)} ${String(r.pillClear)}`,
+        `${String(r.box).padEnd(12)} ${String(r.painted).padEnd(11)} ${String(r.measured).padEnd(14)} ${String(r.visibleFraction).padEnd(9)} ${String(r.footerClear)}`,
     )
   }
 }
@@ -824,11 +758,11 @@ async function main(): Promise<number> {
         await pdfScenario(win)
         await messagesScenario(win)
         await htmlCardScenario(win)
-        await cardThumbScenario(win, { paneId: 'doc-card-pane', readyFlag: '__docCardReady', prefix: 'docCard', expectThumbVar: '640px' })
-        await cardThumbScenario(win, { paneId: 'sheet-card-pane', readyFlag: '__sheetCardReady', prefix: 'sheetCard', expectThumbVar: '640px' })
-        await cardThumbScenario(win, { paneId: 'file-text-pane', readyFlag: '__fileTextReady', prefix: 'fileText', expectThumbVar: '640px' })
-        await cardThumbScenario(win, { paneId: 'doc-model-pane', readyFlag: '__docModelReady', prefix: 'docModel', expectThumbVar: '640px' })
-        await cardThumbScenario(win, { paneId: 'deck-model-pane', readyFlag: '__deckModelReady', prefix: 'deckModel', expectThumbVar: '1920px' })
+        await cardThumbScenario(win, { paneId: 'doc-card-pane', readyFlag: '__docCardReady', prefix: 'docCard', expectName: 'harness-doc.md', expectSize: '2.0 KB' })
+        await cardThumbScenario(win, { paneId: 'sheet-card-pane', readyFlag: '__sheetCardReady', prefix: 'sheetCard', expectName: 'harness-sheet.xlsx', expectSize: '8.0 KB' })
+        await cardThumbScenario(win, { paneId: 'file-text-pane', readyFlag: '__fileTextReady', prefix: 'fileText', expectName: 'harness-notes.txt', expectSize: '1.0 KB' })
+        await cardThumbScenario(win, { paneId: 'doc-model-pane', readyFlag: '__docModelReady', prefix: 'docModel', expectName: 'harness-doc.docx', expectSize: '3.0 KB' })
+        await cardThumbScenario(win, { paneId: 'deck-model-pane', readyFlag: '__deckModelReady', prefix: 'deckModel', expectName: 'harness-deck.pptx', expectSize: '5.0 KB' })
         await pdfCardScenario(win)
         await imageCardScenario(win)
         await composerScenario(win, false)

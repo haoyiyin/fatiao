@@ -77,6 +77,7 @@ declare global {
     __imageCardTallReady?: boolean
     __imageCardWideReady?: boolean
     __imageCardLandReady?: boolean
+    __imageCardTinyReady?: boolean
     /** Main-process-supplied pdf fixtures for the media card panes (id -> dataUrl). */
     __pdfCardDataUrls?: Record<string, string>
   }
@@ -100,6 +101,7 @@ const IMAGE_FIXTURES: Record<string, { w: number; h: number }> = {
   'harness-image-tall': { w: 400, h: 900 },
   'harness-image-wide': { w: 1600, h: 900 },
   'harness-image-land': { w: 900, h: 400 },
+  'harness-image-tiny': { w: 24, h: 24 },
 }
 function makeImageDataUrl(w: number, h: number): string {
   const c = document.createElement('canvas')
@@ -145,17 +147,17 @@ const apiStub = {
       if (byId) return byId
       return id === 'harness-pdf' ? (window as unknown as { __pdfDataUrl?: string }).__pdfDataUrl : undefined
     })
-    return url ? { ok: true, value: { dataUrl: url } } : { ok: false }
+    return url ? { ok: true, value: { dataUrl: url, fileSize: Math.floor((url.length * 3) / 4) } } : { ok: false }
   },
   // Lane L3 media cards. Unlike the pdf viewer pane, a real ArtifactChatCard fetches its
   // bytes once on mount; the fixture map is built at module load so it is always ready.
   artifactGetImage: async ({ id }: { id: string }) => {
     const url = IMAGE_DATA_URLS[id]
-    return url ? { ok: true, value: { dataUrl: url } } : { ok: false }
+    return url ? { ok: true, value: { dataUrl: url, fileSize: Math.floor((url.length * 3) / 4) } } : { ok: false }
   },
   artifactGet: async ({ id }: { id: string }) => {
     if (id === 'harness-html-card') {
-      return { ok: true, value: { content: { format: 'html', html: HARNESS_HTML_ARTIFACT }, sourcePath: 'harness-deck.html' } }
+      return { ok: true, value: { content: { format: 'html', html: HARNESS_HTML_ARTIFACT }, sourcePath: 'harness-deck.html', fileSize: 4096 } }
     }
     // Lane L3 doc/table card panes. NOTE: `format:'document'` with a markdown body — NOT
     // `initialDoc` (a DocModel), which is the retired "doc" family the thumbnail batch
@@ -163,11 +165,11 @@ const apiStub = {
     if (id === 'harness-doc-card') {
       return {
         ok: true,
-        value: { content: { format: 'document', markdown: '# Harness Doc\n\nHello *world*' }, sourcePath: 'harness-doc.md' },
+        value: { content: { format: 'document', markdown: '# Harness Doc\n\nHello *world*' }, sourcePath: 'harness-doc.md', fileSize: 2048 },
       }
     }
     if (id === 'harness-sheet-card') {
-      return { ok: true, value: { content: { format: 'sheet', sheet: initialSheet }, sourcePath: 'harness-sheet.xlsx' } }
+      return { ok: true, value: { content: { format: 'sheet', sheet: initialSheet }, sourcePath: 'harness-sheet.xlsx', fileSize: 8192 } }
     }
     // Lane L3 text/code + native-model panes. `previewText` is exactly what the host
     // attaches in artifact:get for a whitelisted text file (lane L1).
@@ -181,14 +183,15 @@ const apiStub = {
             previewText: '# harness notes\nconst ok = 1 < 2 && "quoted";\nfor (const x of [1, 2, 3]) {\n  // loop body\n}\n',
           },
           sourcePath: 'harness-notes.txt',
+          fileSize: 1024,
         },
       }
     }
     if (id === 'harness-doc-model') {
-      return { ok: true, value: { content: { format: 'doc', doc: initialDoc }, sourcePath: 'harness-doc.docx' } }
+      return { ok: true, value: { content: { format: 'doc', doc: initialDoc }, sourcePath: 'harness-doc.docx', fileSize: 3072 } }
     }
     if (id === 'harness-deck-model') {
-      return { ok: true, value: { content: { format: 'deck', deck: initialDeck }, sourcePath: 'harness-deck.pptx' } }
+      return { ok: true, value: { content: { format: 'deck', deck: initialDeck }, sourcePath: 'harness-deck.pptx', fileSize: 5120 } }
     }
     return { ok: false }
   },
@@ -449,8 +452,6 @@ function HtmlCardPane(): JSX.Element {
     const finish = (): void => {
       if (done) return
       done = true
-      // Publish the overlay name text for the e2e (lane L2). The name span renders
-      // synchronously with the card, so it is present by the time the iframe painted.
       const nameEl = document.querySelector('#html-card-pane .ft-artifact-card-name')
       ;(window as unknown as { __htmlCardNameText?: string | null }).__htmlCardNameText = nameEl
         ? nameEl.textContent || ''
@@ -458,12 +459,10 @@ function HtmlCardPane(): JSX.Element {
       ;(window as unknown as { __htmlCardReady?: boolean }).__htmlCardReady = true
     }
     const timer = setInterval(() => {
-      const f = document.querySelector<HTMLIFrameElement>('#html-card-pane iframe')
-      if (!f) return
+      const card = document.querySelector('#html-card-pane .ft-artifact-card--bubble')
+      if (!card) return
       clearInterval(timer)
-      f.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(finish)), { once: true })
-      // Fallback in case `load` already fired before we attached.
-      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(finish)), 2500)
+      requestAnimationFrame(() => requestAnimationFrame(finish))
     }, 40)
     setTimeout(finish, 15000)
     return () => clearInterval(timer)
@@ -519,12 +518,10 @@ function DocSheetCardPane(props: {
       ;(window as unknown as Record<string, unknown>)[readyKey] = true
     }
     const timer = setInterval(() => {
-      const f = document.querySelector<HTMLIFrameElement>(`#${paneId} iframe`)
-      if (!f) return
+      const card = document.querySelector(`#${paneId} .ft-artifact-card--bubble`)
+      if (!card) return
       clearInterval(timer)
-      f.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(finish)), { once: true })
-      // Fallback in case `load` already fired before we attached.
-      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(finish)), 2500)
+      requestAnimationFrame(() => requestAnimationFrame(finish))
     }, 40)
     setTimeout(finish, 15000)
     return () => clearInterval(timer)
@@ -533,18 +530,18 @@ function DocSheetCardPane(props: {
 }
 
 /**
- * Lane L3 (batch 4): pdf / image chat cards. Unlike the doc/table panes these faces are
- * REAL pixels (a pdf.js canvas / an `<img>`), so readiness is "the painter finished":
- * canvas backing store non-zero and its CSS box laid out, or `img.complete` with a
- * decoded natural size.
+ * Compact media / file card panes. Non-media formats (html/doc/sheet/file/code/deck)
+ * render the compact file bubble; image/pdf render the scaled media stage.
  */
 const pdfCardReady = (root: HTMLElement): boolean => {
-  const c = root.querySelector<HTMLCanvasElement>('.ft-pdf-thumb-canvas')
-  return !!c && c.width > 0 && c.height > 0 && c.getBoundingClientRect().width > 1
+  const c = root.querySelector<HTMLCanvasElement>('.ft-artifact-card-media .ft-pdf-thumb-canvas')
+  const stage = root.querySelector('.ft-artifact-card-media')
+  return !!c && !!stage && !stage.classList.contains('ft-artifact-card-media--loading') && c.width > 0 && c.height > 0
 }
 const imageCardReady = (root: HTMLElement): boolean => {
-  const img = root.querySelector<HTMLImageElement>('.ft-artifact-card-thumb-img img')
-  return !!img && img.complete && img.naturalWidth > 0
+  const img = root.querySelector<HTMLImageElement>('.ft-artifact-card-media img')
+  const stage = root.querySelector('.ft-artifact-card-media')
+  return !!img && !!stage && !stage.classList.contains('ft-artifact-card-media--loading') && img.complete && img.naturalWidth > 0
 }
 
 function MediaCardPane(props: {
@@ -703,6 +700,16 @@ function Root(): JSX.Element {
             title="harness-landscape.png"
             format="image"
             readyKey="__imageCardLandReady"
+            probe={imageCardReady}
+          />
+        </div>
+        <div id="image-card-tiny" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="image-card-tiny"
+            artifactId="harness-image-tiny"
+            title="tiny-icon.png"
+            format="image"
+            readyKey="__imageCardTinyReady"
             probe={imageCardReady}
           />
         </div>
