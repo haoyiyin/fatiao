@@ -71,6 +71,7 @@ import {
 export type BotChangeEvent = { kind: 'created' | 'updated' | 'deleted'; botId: string }
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
+import { setSessionModelOverride } from '../session/store'
 import {
   addBotFact,
   addBotMemory,
@@ -619,7 +620,26 @@ export function registerBotsIpc(
       if (!parsed.success) return invalidParams(parsed.error)
       const dataRoot = currentDataRoot()
       if (!dataRoot) return noDataRoot()
+      const prevBot = getBot(dataRoot, parsed.data.botId)
       const record = updateBot(dataRoot, parsed.data.botId, parsed.data.patch as UpdateBotInput)
+      // Clearing the bot's default model change also clears the bot's main-chat
+      // session override so the old per-session pick never masks the new default.
+      if (parsed.data.patch.defaultModel !== undefined) {
+        const prevModel = prevBot?.defaultModel ?? null
+        const nextModel = record.defaultModel ?? null
+        const changed =
+          !prevModel || !nextModel
+            ? prevModel !== nextModel
+            : prevModel.providerId !== nextModel.providerId || prevModel.modelId !== nextModel.modelId
+        if (changed) {
+          const mainSid = record.id === 'default' ? 'main' : `main_${record.id}`
+          try {
+            setSessionModelOverride(mainSid, null)
+          } catch {
+            // best-effort: a missing session store must not fail the bot update
+          }
+        }
+      }
       // #259 — keep the rail / sidebar live for updates made outside the modal.
       emitBotChangeEvent({ kind: 'profile', botId: record.id, action: 'bot.update' })
       return success(record)

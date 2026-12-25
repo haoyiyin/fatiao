@@ -701,9 +701,16 @@ export default function ChatComposer({
         }
       }
       dispatch({ type: 'session/setModelOverride', sessionId: store.activeSessionId, modelOverride: mo })
+      void window.api?.sessionSetModelOverride?.({ sessionId: store.activeSessionId, modelOverride: mo })
     },
     [store.activeSessionId, dispatch]
   )
+
+  useEffect(() => {
+    if (!store.activeSessionId || !modelOverride) return
+    if (!modelOverride.providerId || !modelOverride.modelId) return
+    void window.api?.sessionSetModelOverride?.({ sessionId: store.activeSessionId, modelOverride })
+  }, [store.activeSessionId, modelOverride])
 
   useEffect(() => {
     if (!store.activeSessionId) return

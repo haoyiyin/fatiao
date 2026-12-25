@@ -27,6 +27,8 @@ const {
   scheduleSessionDirCleanup,
   sessionTitleFrom,
   setSessionTitle,
+  getSessionModelOverride,
+  setSessionModelOverride,
   ensureSessionStagingUploadsDir,
   sessionStagingRootAbs,
   deleteSessionStaging,
@@ -312,6 +314,70 @@ try {
   try { setSessionTitle(tombId, '复活') } catch (err) { setTitleTombThrew = err instanceof Error && err.message === 'session not found' }
   check('setSessionTitle refuses a tombstoned id', setTitleTombThrew)
   check('setSessionTitle never resurrects a tombstone', entryOf(tombId) === null)
+
+  // ── 9d. session modelOverride persistence ──
+  {
+    const moSession = 'sess-model-override-1'
+    ensureSessionDir(moSession, '模型持久化')
+    check('getSessionModelOverride returns null when absent', getSessionModelOverride(moSession) === null)
+    const set1 = setSessionModelOverride(moSession, { providerId: ' prov ', modelId: ' model ' })
+    check(
+      'setSessionModelOverride normalizes and persists a pair',
+      set1.changed === true && set1.modelOverride?.providerId === 'prov' && set1.modelOverride?.modelId === 'model',
+      JSON.stringify(set1),
+    )
+    check(
+      'persisted modelOverride lives on the index row',
+      entryOf(moSession)?.modelOverride?.providerId === 'prov' && entryOf(moSession)?.modelOverride?.modelId === 'model',
+      JSON.stringify(entryOf(moSession)?.modelOverride),
+    )
+    check(
+      'getSessionModelOverride reads the persisted pair',
+      JSON.stringify(getSessionModelOverride(moSession)) === JSON.stringify({ providerId: 'prov', modelId: 'model' }),
+    )
+    const same = setSessionModelOverride(moSession, { providerId: 'prov', modelId: 'model' })
+    check('same modelOverride is idempotent', same.changed === false && same.modelOverride?.modelId === 'model', JSON.stringify(same))
+    const set2 = setSessionModelOverride(moSession, { providerId: 'p2', modelId: 'm2' })
+    check('a changed pair updates and reports changed', set2.changed === true && entryOf(moSession)?.modelOverride?.providerId === 'p2')
+    const cleared = setSessionModelOverride(moSession, null)
+    check('null clears modelOverride', cleared.changed === true && cleared.modelOverride === null)
+    check('clearing deletes the field (never writes null)', entryOf(moSession) && !('modelOverride' in entryOf(moSession)), JSON.stringify(entryOf(moSession)))
+    check('clearing again is a no-op', setSessionModelOverride(moSession, null).changed === false)
+    setSessionModelOverride(moSession, { providerId: 'p3', modelId: 'm3' })
+    const blankClear = setSessionModelOverride(moSession, { providerId: '   ', modelId: 'm3' })
+    check('blank providerId normalizes to null and clears', blankClear.changed === true && !('modelOverride' in entryOf(moSession)))
+
+    const moMissing = 'sess-model-override-missing'
+    const missingRes = setSessionModelOverride(moMissing, { providerId: 'p', modelId: 'm' })
+    check('unknown non-main session is refused', missingRes.changed === false && missingRes.modelOverride === null, JSON.stringify(missingRes))
+    check('unknown non-main session creates no entry or folder', entryOf(moMissing) === null && !existsSync(join(sessionsDir, moMissing)))
+
+    const mainRes = setSessionModelOverride('main', { providerId: 'mp', modelId: 'mm' })
+    check(
+      'main chat auto-initializes its entry and stores modelOverride',
+      mainRes.changed === true && entryOf('main')?.modelOverride?.modelId === 'mm' && existsSync(join(sessionsDir, 'main')),
+      JSON.stringify(mainRes),
+    )
+    const mainBotRes = setSessionModelOverride('main_botA', { providerId: 'bp', modelId: 'bm' })
+    check(
+      'custom main chat carries its bot id when auto-initialized',
+      mainBotRes.changed === true && entryOf('main_botA')?.botId === 'botA' && entryOf('main_botA')?.modelOverride?.providerId === 'bp',
+      JSON.stringify(entryOf('main_botA')),
+    )
+
+    const moTomb = 'sess-model-override-gone'
+    ensureSessionDir(moTomb, '准备删除')
+    deleteSessionDir(moTomb)
+    const tombSet = setSessionModelOverride(moTomb, { providerId: 'p', modelId: 'm' })
+    check('tombstoned session refuses modelOverride and never revives', tombSet.changed === false && tombSet.modelOverride === null && entryOf(moTomb) === null, JSON.stringify(tombSet))
+    check('tombstoned session still reads null', getSessionModelOverride(moTomb) === null)
+    check('tombstoned session stays tombstoned', readIndex().deleted.includes(moTomb))
+
+    check('getSessionModelOverride safely returns null for an invalid id', getSessionModelOverride('../bad') === null)
+    let moInvalidThrew = false
+    try { setSessionModelOverride('../bad', { providerId: 'p', modelId: 'm' }) } catch { moInvalidThrew = true }
+    check('setSessionModelOverride validates the session id', moInvalidThrew)
+  }
 
   // ── 10. attach-before-send staging ──
   const draft = 'sess-draft-1'
