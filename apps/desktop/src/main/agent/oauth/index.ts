@@ -82,7 +82,7 @@ function createSharingManagerForHost(): SharingManager {
     clientVersion: _appVersion,
     credentialStore: _credStore as never,
     getAccessToken: async () => getFreshFatiaoAiAccessToken(_credStore as never, { dataRoot: _dataRoot }),
-    listProviders: async () => listOAuthProviderStatuses().then((rows) => rows.map((r) => ({ providerId: r.providerId, displayName: r.displayName, signedIn: r.signedIn, defaultApi: getOAuthAdapter(r.providerId)?.defaultApi }))),
+    listProviders: async () => listOAuthProviderStatuses().then((rows) => rows.map((r) => ({ providerId: r.providerId, displayName: r.displayName, signedIn: r.signedIn, accountLabel: r.accountLabel, defaultApi: getOAuthAdapter(r.providerId)?.defaultApi }))),
     listAdapterModels: async (providerId) => {
       const adapter = getOAuthAdapter(providerId)
       const cred = _credStore ? await _credStore.read(providerId).catch(() => undefined) : undefined
