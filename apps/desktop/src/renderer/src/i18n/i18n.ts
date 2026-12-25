@@ -105,6 +105,7 @@ export type MessageKey =
   | 'oauth.fatiao.steamDirectButton'
   | 'oauth.fatiao.steamDirectHint'
   | 'oauth.fatiao.bindEmailSubmit'
+  | 'oauth.fatiao.registerLink'
   | 'oauth.fatiao.redeemGiftCardButton'
   | 'oauth.addLogin'
   | 'oauth.mode.used'
@@ -168,8 +169,6 @@ export type MessageKey =
   | 'oauth.authKind.emailPassword'
   // FatiaoAI first-party account: an email + password form instead of a redirect,
   // plus a USD wallet readout (and the Steam-owner $5 credit stages).
-  | 'oauth.fatiao.mode.bind'
-  | 'oauth.fatiao.mode.login'
   | 'oauth.fatiao.email'
   | 'oauth.fatiao.confirmEmail'
   | 'oauth.fatiao.password'
@@ -182,13 +181,9 @@ export type MessageKey =
   | 'oauth.fatiao.bindNewEmailHint'
   | 'oauth.fatiao.linkExistingCodeHint'
   | 'oauth.fatiao.bindEmailButton'
-  | 'oauth.fatiao.linkSteamButton'
-  | 'oauth.fatiao.linkSteamBusy'
-  | 'oauth.fatiao.linkSteamSuccess'
   | 'oauth.fatiao.linkExistingSubmit'
   | 'oauth.fatiao.bindHint'
   | 'oauth.fatiao.loginHint'
-  | 'oauth.fatiao.bindSubmit'
   | 'oauth.fatiao.loginSubmit'
   | 'oauth.fatiao.balance'
   | 'oauth.fatiao.balanceLoading'
@@ -1608,30 +1603,6 @@ export type MessageKey =
   | 'settings.approval.clearAll'
   | 'settings.completionChime'
   | 'settings.completionChimeDesc'
-  | 'settings.apiKeys.title'
-  | 'settings.apiKeys.subtitle'
-  | 'settings.apiKeys.configured'
-  | 'settings.apiKeys.notConfigured'
-  | 'settings.apiKeys.needsEndpoint'
-  | 'settings.apiKeys.modelCount'
-  | 'settings.apiKeys.configure'
-  | 'settings.apiKeys.collapse'
-  | 'settings.apiKeys.apiKeyLabel'
-  | 'settings.apiKeys.apiKeyPlaceholder'
-  | 'settings.apiKeys.apiKeyReplacePlaceholder'
-  | 'settings.apiKeys.endpointLabel'
-  | 'settings.apiKeys.endpointPlaceholder'
-  | 'settings.apiKeys.hostLabel'
-  | 'settings.apiKeys.save'
-  | 'settings.apiKeys.clear'
-  | 'settings.apiKeys.clearConfirm'
-  | 'settings.apiKeys.saved'
-  | 'settings.apiKeys.cleared'
-  | 'settings.apiKeys.saveFailed'
-  | 'settings.apiKeys.clearFailed'
-  | 'settings.apiKeys.loadFailed'
-  | 'settings.apiKeys.emptyKeyError'
-  | 'settings.apiKeys.securityNote'
   | 'common.more'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
@@ -1719,8 +1690,6 @@ const zh: Record<MessageKey, string> = {
   'oauth.authKind.deviceCode': '设备码授权',
   'oauth.authKind.cliBridge': '本地 CLI 授权',
   'oauth.authKind.emailPassword': '邮箱密码登录',
-  'oauth.fatiao.mode.bind': '绑定 Steam 账号',
-  'oauth.fatiao.mode.login': '邮箱登录',
   'oauth.fatiao.email': '邮箱',
   'oauth.fatiao.confirmEmail': '确认邮箱',
   'oauth.fatiao.password': '密码',
@@ -1733,13 +1702,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.bindNewEmailHint': '该邮箱尚未注册，请输入验证码并设置登录密码。',
   'oauth.fatiao.linkExistingCodeHint': '检测到该邮箱已注册 Fatiao AI，输入邮箱验证码即可将当前 Steam 账号关联过去，无需输入密码（纯 Steam 空壳账号会自动安全合并）。',
   'oauth.fatiao.bindEmailButton': '绑定邮箱',
-  'oauth.fatiao.linkSteamButton': '绑定当前 Steam',
-  'oauth.fatiao.linkSteamBusy': '正在绑定 Steam…',
-  'oauth.fatiao.linkSteamSuccess': '已绑定当前 Steam 账号',
+  'oauth.fatiao.registerLink': '前往 Fatiao AI 网站注册',
   'oauth.fatiao.linkExistingSubmit': '验证并绑定',
   'oauth.fatiao.bindHint': '输入邮箱并获取验证码：新邮箱将设置密码并注册，已注册 Fatiao AI 的邮箱可直接用验证码绑定；永久 Steam 拥有者还可在 Fatiao Agent 中领取 $5 余额。',
   'oauth.fatiao.loginHint': '使用 FatiaoAI 邮箱和密码登录。',
-  'oauth.fatiao.bindSubmit': '绑定并登录',
   'oauth.fatiao.loginSubmit': '登录',
   'oauth.fatiao.balance': '余额',
   'oauth.fatiao.balanceLoading': '正在读取余额…',
@@ -2033,7 +1999,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.quota.tooltipPool': '额度池：{pool}',
   'oauth.quota.tooltipModels': '适用模型：{models}',
   'steamBonus.banner.title': '免费领取 $5 余额',
-  'steamBonus.banner.subtitle': '检测到你的 Steam 所有权，绑定 FatiaoAI 账号即可领取。',
+  'steamBonus.banner.subtitle': '检测到你的 Steam 所有权，绑定邮箱即可领取。',
   'steamBonus.banner.claim': '立即领取',
   'steamBonus.banner.dismiss': '暂不领取',
   'nav.sessions': '历史会话',
@@ -3165,30 +3131,6 @@ const zh: Record<MessageKey, string> = {
   'settings.approval.clearAll': '全部清除',
   'settings.completionChime': '完成提示音',
   'settings.completionChimeDesc': '任务完成时播放提示音。',
-  'settings.apiKeys.title': 'API 密钥',
-  'settings.apiKeys.subtitle': '使用内置服务商的 API 密钥调用模型。',
-  'settings.apiKeys.configured': '已配置',
-  'settings.apiKeys.notConfigured': '未配置',
-  'settings.apiKeys.needsEndpoint': '需要端点',
-  'settings.apiKeys.modelCount': '{count} 个模型',
-  'settings.apiKeys.configure': '配置',
-  'settings.apiKeys.collapse': '收起',
-  'settings.apiKeys.apiKeyLabel': 'API 密钥',
-  'settings.apiKeys.apiKeyPlaceholder': '输入 API 密钥',
-  'settings.apiKeys.apiKeyReplacePlaceholder': '已保存，留空保持不变',
-  'settings.apiKeys.endpointLabel': '端点地址',
-  'settings.apiKeys.endpointPlaceholder': 'https://<resource>.openai.azure.com',
-  'settings.apiKeys.hostLabel': '服务域名',
-  'settings.apiKeys.save': '保存',
-  'settings.apiKeys.clear': '清除',
-  'settings.apiKeys.clearConfirm': '确定清除已保存的密钥？',
-  'settings.apiKeys.saved': '已保存',
-  'settings.apiKeys.cleared': '已清除',
-  'settings.apiKeys.saveFailed': '保存失败：{message}',
-  'settings.apiKeys.clearFailed': '清除失败：{message}',
-  'settings.apiKeys.loadFailed': '加载服务商失败：{message}',
-  'settings.apiKeys.emptyKeyError': '请输入 API 密钥',
-  'settings.apiKeys.securityNote': '密钥仅保存在本机主进程的加密存储中，不会回显到界面。',
   'common.more': "更多",
 }
 
@@ -3280,8 +3222,6 @@ const en: Record<MessageKey, string> = {
   'oauth.authKind.deviceCode': 'Device code',
   'oauth.authKind.cliBridge': 'Local CLI',
   'oauth.authKind.emailPassword': 'Email & password',
-  'oauth.fatiao.mode.bind': 'Bind Steam account',
-  'oauth.fatiao.mode.login': 'Email sign-in',
   'oauth.fatiao.email': 'Email',
   'oauth.fatiao.confirmEmail': 'Confirm email',
   'oauth.fatiao.password': 'Password',
@@ -3294,13 +3234,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.bindNewEmailHint': 'This email is not registered yet. Enter the verification code and set a password.',
   'oauth.fatiao.linkExistingCodeHint': 'This email is already registered on Fatiao AI. Enter the verification code to link this Steam account without a password (empty Steam-only accounts merge automatically).',
   'oauth.fatiao.bindEmailButton': 'Bind email',
-  'oauth.fatiao.linkSteamButton': 'Link Steam',
-  'oauth.fatiao.linkSteamBusy': 'Linking Steam…',
-  'oauth.fatiao.linkSteamSuccess': 'Current Steam account linked',
+  'oauth.fatiao.registerLink': 'Register on Fatiao AI',
   'oauth.fatiao.linkExistingSubmit': 'Verify & link',
-  'oauth.fatiao.bindHint': 'Enter your email and request a verification code: new emails set a password, existing Fatiao AI emails link directly with the code, and permanent Fatiao Agent Steam owners can also claim the $5 bonus.',
+  'oauth.fatiao.bindHint': 'Enter your email and request a verification code: new emails set a password, existing Fatiao AI emails link directly with the code, and permanent Fatiao Agent Steam owners can also claim the $5 balance.',
   'oauth.fatiao.loginHint': 'Sign in with your FatiaoAI email and password.',
-  'oauth.fatiao.bindSubmit': 'Bind and sign in',
   'oauth.fatiao.loginSubmit': 'Sign in',
   'oauth.fatiao.balance': 'Balance',
   'oauth.fatiao.balanceLoading': 'Reading balance…',
@@ -3594,7 +3531,7 @@ const en: Record<MessageKey, string> = {
   'oauth.quota.tooltipPool': 'Pool: {pool}',
   'oauth.quota.tooltipModels': 'Models: {models}',
   'steamBonus.banner.title': 'Claim $5 free balance',
-  'steamBonus.banner.subtitle': 'We found your Steam ownership. Bind a FatiaoAI account to claim it.',
+  'steamBonus.banner.subtitle': 'We found your Steam ownership. Bind an email to claim it.',
   'steamBonus.banner.claim': 'Claim now',
   'steamBonus.banner.dismiss': 'Not now',
   'nav.sessions': 'History sessions',
@@ -4720,30 +4657,6 @@ const en: Record<MessageKey, string> = {
   'settings.approval.clearAll': 'Clear all',
   'settings.completionChime': 'Completion chime',
   'settings.completionChimeDesc': 'Play a chime when a task completes.',
-  'settings.apiKeys.title': 'API keys',
-  'settings.apiKeys.subtitle': 'Use API keys for built-in providers.',
-  'settings.apiKeys.configured': 'Configured',
-  'settings.apiKeys.notConfigured': 'Not configured',
-  'settings.apiKeys.needsEndpoint': 'Needs endpoint',
-  'settings.apiKeys.modelCount': '{count} models',
-  'settings.apiKeys.configure': 'Configure',
-  'settings.apiKeys.collapse': 'Collapse',
-  'settings.apiKeys.apiKeyLabel': 'API key',
-  'settings.apiKeys.apiKeyPlaceholder': 'Enter API key',
-  'settings.apiKeys.apiKeyReplacePlaceholder': 'Saved — leave blank to keep',
-  'settings.apiKeys.endpointLabel': 'Endpoint URL',
-  'settings.apiKeys.endpointPlaceholder': 'https://<resource>.openai.azure.com',
-  'settings.apiKeys.hostLabel': 'Service host',
-  'settings.apiKeys.save': 'Save',
-  'settings.apiKeys.clear': 'Clear',
-  'settings.apiKeys.clearConfirm': 'Clear the saved key?',
-  'settings.apiKeys.saved': 'Saved',
-  'settings.apiKeys.cleared': 'Cleared',
-  'settings.apiKeys.saveFailed': 'Save failed: {message}',
-  'settings.apiKeys.clearFailed': 'Clear failed: {message}',
-  'settings.apiKeys.loadFailed': 'Failed to load providers: {message}',
-  'settings.apiKeys.emptyKeyError': 'Enter an API key',
-  'settings.apiKeys.securityNote': 'Keys are stored only in the local encrypted store in the main process and are never shown again.',
   'common.more': "More",
 }
 

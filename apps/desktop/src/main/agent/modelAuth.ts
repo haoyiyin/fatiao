@@ -30,11 +30,6 @@ import { assertResolvedIp } from '../tools/urlGuard'
 import { registerModelProvider } from '../pluginHost/modelPort'
 import { effectiveLimits } from './customModels/store'
 import {
-  API_KEY_PROVIDER_PREFIX,
-  buildApiKeyProviderRuntimeConfigs,
-  migrateLegacyApiKeyProviders,
-} from './apiKeyProviders/index'
-import {
   applyModelCatalogPatch,
   filterRetiredModels,
   modelCatalogOverlayEnabled,
@@ -354,44 +349,6 @@ export async function ensureCustomProvidersRegistered(
   }
   if (!root) return
   const pluginRoot: string = root
-
-  // ── host-owned apikey_* providers (#119) ──
-  try {
-    migrateLegacyApiKeyProviders(root)
-  } catch {
-    /* safe no-op if safeStorage is unavailable in a worker */
-  }
-  const apiKeyRows = buildApiKeyProviderRuntimeConfigs(root)
-  const apiKeyReadyIds = new Set(apiKeyRows.map((row) => row.id))
-  try {
-    for (const p of rt.getProviders()) {
-      if (!p.id.startsWith(API_KEY_PROVIDER_PREFIX)) continue
-      if (apiKeyReadyIds.has(p.id)) continue
-      const heldKey = runtimeHasApiKey(rt, p.id)
-      rt.unregisterProvider(p.id)
-      if (heldKey) {
-        try {
-          await rt.removeRuntimeApiKey(p.id)
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  } catch {
-    /* getProviders missing/throws — skip stale walk */
-  }
-  for (const row of apiKeyRows) {
-    rt.registerProvider(row.id, row.config as any)
-    if (typeof row.apiKey === 'string' && row.apiKey.length > 0) {
-      await rt.setRuntimeApiKey(row.id, row.apiKey)
-    } else if (runtimeHasApiKey(rt, row.id)) {
-      try {
-        await rt.removeRuntimeApiKey(row.id)
-      } catch {
-        /* none stored */
-      }
-    }
-  }
 
   let enabled: Array<{
     slug: string

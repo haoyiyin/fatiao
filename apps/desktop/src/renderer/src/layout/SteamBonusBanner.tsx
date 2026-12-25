@@ -26,10 +26,19 @@ function readSteamEntitled(raw: unknown): boolean {
  * In-app Steam-owner prompt for the FatiaoAI $5 credit.
  *
  * Visibility is pure (`shouldShowSteamBonusBanner`): Steam entitled, FatiaoAI
- * not connected, not dismissed. Clicking Claim jumps straight to
- * Settings ▸ Model ▸ Login with the FatiaoAI bind form pre-selected.
+ * signed in with a claimable bonus and no bound email, not dismissed. Clicking
+ * Claim jumps straight to Settings ▸ Model ▸ Login with the signed-in bind
+ * email form pre-selected.
  */
-export default function SteamBonusBanner({ onClaim, fatiaoAiBonusStatus }: { onClaim?: () => void; fatiaoAiBonusStatus?: import('./quotaRingModel').FatiaoBonusStatus | null } = {}): JSX.Element | null {
+export default function SteamBonusBanner({
+  onClaim,
+  fatiaoAiBonusStatus,
+  fatiaoAiHasEmail,
+}: {
+  onClaim?: () => void
+  fatiaoAiBonusStatus?: import('./quotaRingModel').FatiaoBonusStatus | null
+  fatiaoAiHasEmail?: boolean | null
+} = {}): JSX.Element | null {
   const { settings } = useSettings()
   const locale = settings.locale
   const [steamEntitled, setSteamEntitled] = useState<boolean | null>(null)
@@ -94,7 +103,7 @@ export default function SteamBonusBanner({ onClaim, fatiaoAiBonusStatus }: { onC
     setDismissed(true)
   }, [])
 
-  if (!shouldShowSteamBonusBanner({ steamEntitled, fatiaoAiSignedIn, dismissed, fatiaoAiBonusStatus })) {
+  if (!shouldShowSteamBonusBanner({ steamEntitled, fatiaoAiSignedIn, dismissed, fatiaoAiBonusStatus, fatiaoAiHasEmail })) {
     return null
   }
 
