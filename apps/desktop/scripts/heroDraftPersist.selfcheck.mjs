@@ -337,6 +337,30 @@ check('clearHeroDraft latches the cleared ref so a stale flush cannot resurrect 
   })
 })
 
+check('after clearHeroDraft() whitespace typing keeps the latch, real typing unlatches and persists on the trailing edge', () => {
+  withFakeClock((clock) => {
+    const h = makeHarness(clock)
+    h.lastSave.current = clock.now()
+    h.scheduleHeroDraft('DRAFT_to_be_sent')
+    h.clearHeroDraft()
+    assert.equal(h.cleared.current, true, 'clearHeroDraft latches heroDraftClearedRef true')
+    const before = h.saves.length
+    // (a) whitespace-only typing must not release the latch nor resurrect a draft.
+    h.scheduleHeroDraft('   ')
+    assert.equal(h.cleared.current, true, 'whitespace-only input keeps the cleared latch set')
+    clock.advance(consts.debounce)
+    assert.equal(h.saves.length, before, 'whitespace-only input does not write a draft after clear')
+    // (b) real text typed after the clear unlatches the ref by itself and persists.
+    h.scheduleHeroDraft('new draft after clear')
+    assert.equal(h.cleared.current, false, 'non-blank text unlatches heroDraftClearedRef on scheduleHeroDraft')
+    clock.advance(consts.debounce - 1)
+    assert.equal(h.saves.length, before, 'the new draft is still debouncing on the trailing edge')
+    clock.advance(1)
+    assert.equal(h.saves.length, before + 1, 'the new draft lands one trailing write')
+    assert.equal(h.saves[h.saves.length - 1].text, 'new draft after clear', 'the new draft text is persisted')
+  })
+})
+
 check('MUTATION: deleting the max wait makes the continuous-typing leg save NOTHING', () => {
   const mutated = cadenceSrc.replace(
     /if \(Date\.now\(\) - heroDraftLastSaveAtRef\.current >= HERO_DRAFT_MAX_WAIT_MS\)/,
@@ -347,7 +371,7 @@ check('MUTATION: deleting the max wait makes the continuous-typing leg save NOTH
     `const useCallback = (fn) => fn\nconst HERO_DRAFT_DEBOUNCE_MS = ${consts.debounce}\n` +
       `const HERO_DRAFT_MAX_WAIT_MS = ${consts.maxWait}\n` +
       'const heroDraftPendingRef = { current: null }\nconst heroDraftTimerRef = { current: null }\n' +
-      'const heroDraftLastSaveAtRef = { current: 0 }\nconst saves = []\n' +
+      'const heroDraftLastSaveAtRef = { current: 0 }\nconst heroDraftClearedRef = { current: false }\nconst saves = []\n' +
       'const saveHeroDraft = (t) => { saves.push(t) }\n' +
       `${mutated}\nmodule.exports = { scheduleHeroDraft, saves, lastSave: heroDraftLastSaveAtRef }`,
     { loader: 'ts', format: 'cjs', target: 'node20' },

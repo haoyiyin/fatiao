@@ -317,6 +317,41 @@ assert.equal(
 )
 assert.match(ntpSrc, /saveHeroDraft\(''\)/, 'F1c(§2): the clear routes to removeItem, not an empty string')
 
+// B2 regression: clearHeroDraft() latches heroDraftClearedRef while NewTaskPage stays
+// mounted (e.g. an aborted submit or rapid editing after send). scheduleHeroDraft() must
+// unlatch it for sendable text, otherwise every later keystroke is silently dropped and
+// the new draft never reaches STORAGE_KEY_HERO_DRAFT. The clear latch itself must remain
+// for the post-send unmount window.
+const clearHeroStart = ntpSrc.indexOf('const clearHeroDraft = useCallback')
+assert.ok(clearHeroStart > -1, 'B2: clearHeroDraft is discoverable in NewTaskPage.tsx')
+const clearHeroBody = ntpSrc.slice(clearHeroStart, ntpSrc.indexOf('// Leaving the page', clearHeroStart))
+assert.match(
+  clearHeroBody,
+  /heroDraftClearedRef\.current = true/,
+  'B2: clearHeroDraft still latches the cleared ref on send',
+)
+const scheduleStart = ntpSrc.indexOf('const scheduleHeroDraft = useCallback')
+assert.ok(scheduleStart > -1 && scheduleStart < clearHeroStart, 'B2: scheduleHeroDraft is discoverable before clearHeroDraft')
+const scheduleBody = ntpSrc.slice(scheduleStart, clearHeroStart)
+const resetMatch = scheduleBody.match(
+  /if \(v\.replace\(\/\[\\s\\u200B-\\u200D\\uFEFF\]\/g, ''\)\.length > 0\)\s*heroDraftClearedRef\.current = false/,
+)
+assert.ok(
+  resetMatch,
+  'B2: scheduleHeroDraft resets heroDraftClearedRef=false when non-blank (non-whitespace, non-invisible) text is entered after clearHeroDraft()',
+)
+const flushCallIdx = scheduleBody.indexOf('flushHeroDraft()')
+const debounceIdx = scheduleBody.indexOf('window.setTimeout(')
+assert.ok(
+  resetMatch.index < flushCallIdx && resetMatch.index < debounceIdx,
+  'B2: the cleared-ref reset happens before both the max-wait flush and the debounce timer',
+)
+assert.match(
+  ntpSrc.slice(0, scheduleStart),
+  /if \(heroDraftClearedRef\.current\) return/,
+  'B2: negative control — flushHeroDraft still honors the latch for non-sendable clears',
+)
+
 console.log('PASS F1c hero draft carrier is wired (§2: owned by state/storage.ts, cleared pre-await)')
 
 // ── #210: a FILL landing during mount wins over the draft restore ─────────────────

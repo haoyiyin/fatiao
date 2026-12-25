@@ -186,6 +186,11 @@ export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null
   const scheduleHeroDraft = useCallback(
     (v: string) => {
       heroDraftPendingRef.current = v
+      // A send clears the ref so a racing unmount cannot rewrite the consumed draft.
+      // If the page stays mounted and the user types again, a real non-empty draft
+      // must resume persisting instead of being dropped for the rest of the mount.
+      // Self-contained (no external imports) so the extracted-body selfchecks can evaluate it.
+      if (v.replace(/[\s\u200B-\u200D\uFEFF]/g, '').length > 0) heroDraftClearedRef.current = false
       // §1 cadence: the debounce below is re-armed by every keystroke, so a stream
       // that never pauses would never fire. Past the max wait, land the write now.
       if (Date.now() - heroDraftLastSaveAtRef.current >= HERO_DRAFT_MAX_WAIT_MS) {
