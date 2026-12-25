@@ -2045,6 +2045,18 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     }
   }, [])
 
+  // 挂载时一次性把渲染层已有的会话级 modelOverride 同步到主进程，保证外部 IM 渠道升级/重启后立即生效。
+  useEffect(() => {
+    const sync = window.api?.sessionSetModelOverride
+    if (typeof sync !== 'function') return
+    for (const s of storeRef.current.sessions) {
+      const mo = s.modelOverride
+      if (typeof mo?.providerId === 'string' && mo.providerId && typeof mo.modelId === 'string' && mo.modelId) {
+        void sync({ sessionId: s.id, modelOverride: mo }).catch(() => {})
+      }
+    }
+  }, [])
+
   useEffect(() => {
     const unsub = window.api.onArtifactChanged((payload: unknown) => {
       const p = payload as {
