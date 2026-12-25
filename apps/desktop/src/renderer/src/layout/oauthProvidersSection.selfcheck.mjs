@@ -73,7 +73,6 @@ let sharingSetProviderLimitsHandler = async () => ({ ok: true })
 let sharingSetProviderExcludedModelsHandler = async () => ({ ok: true })
 let sharingRecheckChatgptDowngradeHandler = async () => ({ ok: true })
 let sendBindCodeHandler = async () => ({ ok: true, value: { sent: true, cooldownSeconds: 60 } })
-let fatiaoLinkSteamHandler = async () => ({ ok: true, value: { linked: true, steamPermanent: false, migrated: false } })
 function defaultSharingSnapshot(overrides = {}) {
   return {
     ok: true,
@@ -126,10 +125,6 @@ globalThis.window = {
     modelAuthFatiaoAiSendBindEmailCode: async (email) => {
       calls.push({ method: 'modelAuthFatiaoAiSendBindEmailCode', email })
       return sendBindCodeHandler(email)
-    },
-    modelAuthFatiaoAiLinkSteam: async () => {
-      calls.push({ method: 'modelAuthFatiaoAiLinkSteam' })
-      return fatiaoLinkSteamHandler()
     },
     modelAuthOAuthLogout: async (id) => {
       calls.push({ method: 'logout', id })
@@ -1618,7 +1613,7 @@ const unavailableTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', 
 const unavailablePopover = byType(tree, 'popover').find(n => walk(n).includes(unavailableTrigger))
 check('unavailable state still renders the popover trigger inside <Popover>', !!unavailableTrigger && !!unavailablePopover && byType(tree, 'popover').length === 2)
 
-console.log('[F6] FatiaoAI email/password form in the login card')
+console.log('[F6] FatiaoAI signed-out login card (email + register link, no bind UI)')
 providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 quotasMap = {}
 calls.length = 0
@@ -1630,68 +1625,26 @@ byProp(tree, 'data-ft-fatiao-signin', '1')[0].props.onClick()
 tree = render()
 check('FatiaoAI form is NOT inside the third-party login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `thirdPartyOpen=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
 check('[data-ft-oauth-fatiao-form="1"] renders for FatiaoAI', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
-check('signed-out catalog card renders [data-ft-fatiao-pricing-link="1"]', byProp(tree, 'data-ft-fatiao-pricing-link', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-pricing-link', '1').length}`)
+check('signed-out card NEVER renders mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
+check('signed-out card NEVER renders bind-only fields', byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
+check('signed-out card renders [data-ft-fatiao-pricing-link="1"]', byProp(tree, 'data-ft-fatiao-pricing-link', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-pricing-link', '1').length}`)
 check('signed-out pricing link copy is the localized View Model Pricing', texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('')))
+const registerLink = byProp(tree, 'data-ft-fatiao-register-link', '1')
+check('signed-out card renders [data-ft-fatiao-register-link="1"]', registerLink.length === 1, `count=${registerLink.length}`)
+check('signed-out register link copy is localized', texts(walk(registerLink[0] ?? [])).join('') === `${t('en', 'oauth.fatiao.registerLink')} →`, JSON.stringify(texts(walk(registerLink[0] ?? [])).join('')))
+calls.length = 0
+registerLink[0].props.onClick()
+check('signed-out register link opens Fatiao AI register page', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?step=register&lang=en'), JSON.stringify(calls))
 calls.length = 0
 byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0].props.onClick()
 check('signed-out pricing link opens /price', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=en'), JSON.stringify(calls))
-check('the signed-out card has no docs link (only the one pricing door)', byProp(tree, 'data-ft-fatiao-docs-link', '1').length === 0)
-check('email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
-check('no Steam entitlement probe → email_login mode is preselected', (byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0]?.props.className ?? '').includes('active'), JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').map(n => n.props.className)))
-check('email_login mode hides both confirm fields', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)
-check('email_login mode hides the verification code field and send-code button', byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0)
+check('the signed-out card has no docs link (only pricing + register)', byProp(tree, 'data-ft-fatiao-docs-link', '1').length === 0)
+check('signed-out email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
 check('the submit button is the FatiaoAI one', byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length}`)
-check('submit label is localized (Sign in)', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.loginSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+check('signed-out submit label is localized (Sign in)', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.loginSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
 check('no region select for FatiaoAI', byProp(tree, 'data-ft-oauth-region-select', '1').length === 0)
 
-// switching to the Steam-bind mode shows just email + verification code (no double email, no password before Send Code)
-byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind')[0].props.onClick()
-tree = render()
-check('bind mode never renders [data-ft-oauth-confirm-email]', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-confirm-email', '1').length}`)
-check('bind mode before Send Code shows verification code + send-code button', byProp(tree, 'data-ft-oauth-email-code', '1').length === 1 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 1)
-check('bind mode before Send Code hides password + confirm-password', byProp(tree, 'data-ft-oauth-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)
-check('bind submit label is localized', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
-
-// submitting before Send Code is blocked with localized sendCodeFirst copy
-byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
-tree = render()
-await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
-tree = render()
-const sendFirstErr = byProp(tree, 'data-ft-oauth-login-error', '1')
-check('submit before Send Code shows localized sendCodeFirst error', sendFirstErr.length === 1 && texts(walk(sendFirstErr[0])).join('') === t('en', 'oauth.fatiao.error.sendCodeFirst'), JSON.stringify(sendFirstErr.length === 1 ? texts(walk(sendFirstErr[0])).join('') : null))
-check('validation failure never calls modelAuthOAuthLogin', !calls.some(c => c.method === 'modelAuthOAuthLogin'), JSON.stringify(calls.slice(-3)))
-
-// send code (new email) reveals password fields and localized notice
-sendBindCodeHandler = async () => ({ ok: true, value: { sent: true, cooldownSeconds: 60, accountExists: false } })
-calls.length = 0
-byProp(tree, 'data-ft-oauth-send-code', '1')[0].props.onClick()
-await new Promise(r => setTimeout(r, 5))
-tree = render()
-check('clicking send-code calls modelAuthFatiaoAiSendBindEmailCode with the trimmed email', calls.some(c => c.method === 'modelAuthFatiaoAiSendBindEmailCode' && c.email === 'user@example.com'), JSON.stringify(calls))
-const codeNotice = byProp(tree, 'data-ft-oauth-code-notice', '1')
-check('send-code success shows [data-ft-oauth-code-notice="1"] with localized codeSent copy', codeNotice.length === 1 && texts(walk(codeNotice[0])).join('') === t('en', 'oauth.fatiao.codeSent'), JSON.stringify(codeNotice.length === 1 ? texts(walk(codeNotice[0])).join('') : null))
-const sendCodeAfter = byProp(tree, 'data-ft-oauth-send-code', '1')[0]
-check('send-code enters a 60s countdown with disabled resend label', !!sendCodeAfter && sendCodeAfter.props?.disabled === true && texts(walk(sendCodeAfter)).join('') === t('en', 'oauth.fatiao.resendCodeIn', { seconds: '60' }), JSON.stringify(sendCodeAfter ? { disabled: sendCodeAfter.props?.disabled, label: texts(walk(sendCodeAfter)).join('') } : null))
-check('new-email response reveals password + confirm-password', byProp(tree, 'data-ft-oauth-password', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
-check('new-email response shows bindNewEmailHint and hides existing-account hint', byProp(tree, 'data-ft-oauth-new-email-hint', '1').length === 1 && byProp(tree, 'data-ft-oauth-fatiao-existing-hint', '1').length === 0)
-byProp(tree, 'data-ft-oauth-email-code', '1')[0].props.onChange({ target: { value: '123456' } })
-tree = render()
-byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'short' } })
-tree = render()
-byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'short' } })
-tree = render()
-await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
-tree = render()
-check('a short bind password is rejected with passwordTooShort copy', texts(walk(byProp(tree, 'data-ft-oauth-login-error', '1')[0])).join('') === t('en', 'oauth.fatiao.error.passwordTooShort'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-login-error', '1')[0])).join('')))
-
-// happy path in email_login mode
-byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0].props.onClick()
-tree = render()
-check(
-  'switching the FatiaoAI mode wipes the password fields',
-  byProp(tree, 'data-ft-oauth-password', '1')[0]?.props.value === '' && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0,
-  JSON.stringify(byProp(tree, 'data-ft-oauth-password', '1')[0]?.props.value),
-)
+// signed-out email_login happy path
 byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
 tree = render()
 byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } })
@@ -2085,10 +2038,10 @@ console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Acco
 }
 
 
-console.log('[F8] FatiaoAI row actions, unified bind flow, link current Steam, gift-card modal + Steam direct login')
+console.log('[F8] FatiaoAI row actions, unified bind flow, no desktop Link Steam, gift-card modal + Steam direct login')
+const { shouldShowSteamBonusBanner } = await import('./steamBonusBannerModel.ts')
 window.api.steamProfile = async () => ({ ok: true, value: { entitled: true, reason: 'ok', steamId64: '76561198000000000' } })
 sendBindCodeHandler = async () => ({ ok: true, value: { sent: true, cooldownSeconds: 60, accountExists: false } })
-fatiaoLinkSteamHandler = async () => ({ ok: true, value: { linked: true, steamPermanent: true, migrated: false } })
 // 1. Connected + claimable (Steam-only): persistent Bind email button; gift-card modal; unified bind form
 providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'claimable', availableUsd: 0, totalUsd: 5, steamLinked: true, hasEmail: false })] } }
@@ -2102,7 +2055,9 @@ check('connected FatiaoAI row removes [data-ft-oauth-manage-models] and [data-ft
 const fatiaoRowNode = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
 const fatiaoLeftNode = fatiaoRowNode ? walk(fatiaoRowNode).find(n => String(n.props?.className ?? '').split(' ').includes('ft-oauth-row-left')) : null
 check('FatiaoAI row left side is a plain non-clickable div', !!fatiaoLeftNode && fatiaoLeftNode.props.role === undefined && fatiaoLeftNode.props.tabIndex === undefined && fatiaoLeftNode.props.onClick === undefined && !String(fatiaoLeftNode.props.className).includes('--clickable'), JSON.stringify(fatiaoLeftNode?.props))
-check('SteamBonusBanner card remains mounted as the $5 claim entry', elements(tree).filter(n => typeof n.props?.onClaim === 'function').length === 1, 'banner missing')
+const bannerNode = elements(tree).filter(n => typeof n.props?.onClaim === 'function')
+check('SteamBonusBanner card remains mounted as the $5 claim entry', bannerNode.length === 1, 'banner missing')
+check('SteamBonusBanner receives fatiaoAiHasEmail from the balance view', bannerNode.length === 1 && Object.prototype.hasOwnProperty.call(bannerNode[0].props, 'fatiaoAiHasEmail') && bannerNode[0].props.fatiaoAiHasEmail === false, JSON.stringify(bannerNode[0]?.props))
 const giftCardBtn = byProp(tree, 'data-ft-fatiao-giftcard-open', '1')
 check('connected FatiaoAI row renders the gift-card button with ghost class and localized label',
   giftCardBtn.length === 1 &&
@@ -2123,7 +2078,8 @@ check('clicking [data-ft-fatiao-bind-email] opens [data-ft-fatiao-login-form="1"
 check('connected bind form hides mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
 check('connected bind form never renders [data-ft-oauth-confirm-email]', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
 check('connected bind form before Send Code shows code + send-code and hides password fields', byProp(tree, 'data-ft-oauth-email-code', '1').length === 1 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)
-check('connected bind submit label is bindEmailSubmit', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+check('connected bind form hides the signed-out register link', byProp(tree, 'data-ft-fatiao-register-link', '1').length === 0 && byProp(tree, 'data-ft-fatiao-pricing-link', '1').length === 1)
+check('connected bind submit label is bindEmailSubmit when bonus is claimable', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
 // new unregistered email: Send Code reveals password + confirm-password
 calls.length = 0
 byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
@@ -2161,59 +2117,51 @@ byProp(tree, 'data-ft-oauth-email-code', '1')[0].props.onChange({ target: { valu
 calls.length = 0
 await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
 check('existing-email submit calls steam_link_existing with email+code and NO password key', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_link_existing' && c.options?.email === 'existing@example.com' && c.options?.code === '654321' && !('password' in (c.options ?? {}))), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+
+// 1c. Connected Steam-only with a non-claimable bonus: submit label is bindEmailButton (not "$5")
+quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'stage1_granted', pendingUsd: 4, totalUsd: 5, steamLinked: true, hasEmail: false })] } }
+Runtime.reset(); tree = await mount()
+byProp(tree, 'data-ft-fatiao-bind-email', '1')[0].props.onClick(); tree = render()
+check('non-claimable Steam-only bind submit uses bindEmailButton (no $5 promise)', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailButton'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+
 // 2. Connected + ineligible (Steam-only) still shows the gift-card button + persistent Bind email
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true, hasEmail: false })] } }
 Runtime.reset(); tree = await mount()
 check('connected ineligible Steam-only still renders gift-card button and persistent bind-email',
   byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length === 1 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 1 && byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0,
   JSON.stringify({ gift: byProp(tree, 'data-ft-fatiao-giftcard-open', '1').length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length, link: byProp(tree, 'data-ft-fatiao-link-steam', '1').length }))
-// 2b. Connected email-only without Steam: persistent Link Steam button (busy + success notice + refresh)
+
+// 2b. Connected email-only without Steam: even with local Steam available, NO desktop Steam-binding controls
 providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: false, hasEmail: true })] } }
-let resolveLinkSteam
-fatiaoLinkSteamHandler = () => new Promise((resolve) => { resolveLinkSteam = resolve })
 Runtime.reset(); tree = await mount()
-const linkSteamBtn = byProp(tree, 'data-ft-fatiao-link-steam', '1')
-check('connected email-only row renders [data-ft-fatiao-link-steam="1"] and hides bind-email', linkSteamBtn.length === 1 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0, JSON.stringify({ link: linkSteamBtn.length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length }))
-calls.length = 0
-linkSteamBtn[0].props.onClick(); tree = render()
-const busyLinkBtn = byProp(tree, 'data-ft-fatiao-link-steam', '1')[0]
-check('link-steam button is disabled and shows busy label while in flight', !!busyLinkBtn && busyLinkBtn.props?.disabled === true && texts(walk(busyLinkBtn)).join('') === t('en', 'oauth.fatiao.linkSteamBusy'), JSON.stringify(busyLinkBtn ? { disabled: busyLinkBtn.props?.disabled, label: texts(walk(busyLinkBtn)).join('') } : null))
-resolveLinkSteam?.({ ok: true, value: { linked: true, steamPermanent: false, migrated: false } })
-await new Promise(r => setTimeout(r, 10)); tree = render()
-check('clicking link-steam calls window.api.modelAuthFatiaoAiLinkSteam', calls.some(c => c.method === 'modelAuthFatiaoAiLinkSteam'), JSON.stringify(calls))
-const linkNotice = byProp(tree, 'data-ft-fatiao-link-steam-notice', '1')
-check('link-steam success shows [data-ft-fatiao-link-steam-notice="1"] with localized linkSteamSuccess', linkNotice.length === 1 && texts(walk(linkNotice[0])).join('') === t('en', 'oauth.fatiao.linkSteamSuccess'), JSON.stringify(linkNotice.length === 1 ? texts(walk(linkNotice[0])).join('') : null))
-check('link-steam success refreshes providers and quotas', calls.some(c => c.method === 'listOAuthProviders') && calls.some(c => c.method === 'quotas'), JSON.stringify(calls))
-// link-steam error surfaces localized code copy
-fatiaoLinkSteamHandler = async () => ({ ok: false, message: 'E_IDENTITY_TAKEN: already linked' })
-Runtime.reset(); tree = await mount()
-calls.length = 0
-byProp(tree, 'data-ft-fatiao-link-steam', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 10)); tree = render()
-const linkErr = byProp(tree, 'data-ft-fatiao-link-steam-error', '1')
-check('link-steam error shows [data-ft-fatiao-link-steam-error="1"] with localized E_IDENTITY_TAKEN copy', linkErr.length === 1 && texts(walk(linkErr[0])).join('') === t('en', 'oauth.fatiao.error.E_IDENTITY_TAKEN'), JSON.stringify(linkErr.length === 1 ? texts(walk(linkErr[0])).join('') : null))
-check('link-steam error does not show a success notice', byProp(tree, 'data-ft-fatiao-link-steam-notice', '1').length === 0)
-// 2b-iii. Missing preload link-steam API surfaces localized unavailable error, never success
-fatiaoLinkSteamHandler = async () => ({ ok: true, value: { linked: true, steamPermanent: false, migrated: false } })
-const savedLinkSteam = window.api.modelAuthFatiaoAiLinkSteam; delete window.api.modelAuthFatiaoAiLinkSteam
-Runtime.reset(); tree = await mount(); byProp(tree, 'data-ft-fatiao-link-steam', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 10)); tree = render()
-check('missing link-steam preload shows [data-ft-fatiao-link-steam-error="1"] and no success notice', byProp(tree, 'data-ft-fatiao-link-steam-error', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-fatiao-link-steam-error', '1')[0]))[0]?.includes(t('en', 'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE')) && byProp(tree, 'data-ft-fatiao-link-steam-notice', '1').length === 0)
-window.api.modelAuthFatiaoAiLinkSteam = savedLinkSteam
-// 2c. Connected with BOTH email and Steam (or legacy fixture without hasEmail): hide both actions
-fatiaoLinkSteamHandler = async () => ({ ok: true, value: { linked: true, steamPermanent: true, migrated: false } })
+check('connected email-only row NEVER renders link-steam or bind-email (even with steamAvailable)', byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0 && byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0, JSON.stringify({ link: byProp(tree, 'data-ft-fatiao-link-steam', '1').length, bind: byProp(tree, 'data-ft-fatiao-bind-email', '1').length }))
+check('connected email-only row never renders link-steam error/notice chips', byProp(tree, 'data-ft-fatiao-link-steam-error', '1').length === 0 && byProp(tree, 'data-ft-fatiao-link-steam-notice', '1').length === 0)
+
+// 2c. Connected with BOTH email and Steam (or legacy fixture without hasEmail): hide bind-email too
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true, hasEmail: true })] } }
 Runtime.reset(); tree = await mount()
 check('connected with BOTH email and Steam hides bind-email and link-steam', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0 && byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0)
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true })] } }
 Runtime.reset(); tree = await mount()
 check('legacy connected fixture without hasEmail (steamLinked:true) hides bind-email and link-steam', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0 && byProp(tree, 'data-ft-fatiao-link-steam', '1').length === 0)
-// 3. Signed out + Steam available -> direct button calls steam_ticket
+const sourceForBannerCheck = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
+check('SteamBonusBanner receives fatiaoAiHasEmail prop in source', sourceForBannerCheck.includes('fatiaoAiHasEmail={fatiaoBalanceView?.hasEmail ?? null}'))
+
+// 3. Signed out + Steam available -> direct button calls steam_ticket; no bind UI, no banner
 providersList = []
 quotasMap = {}
 Runtime.reset(); tree = await mount()
+const signedOutBanner = elements(tree).find(n => typeof n.props?.onClaim === 'function')
+check('signed-out section passes fatiaoAiHasEmail to SteamBonusBanner', !!signedOutBanner && Object.prototype.hasOwnProperty.call(signedOutBanner.props, 'fatiaoAiHasEmail') && signedOutBanner.props.fatiaoAiHasEmail === null, JSON.stringify(signedOutBanner?.props))
+check('SteamBonusBanner stays hidden when signed out', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: signedOutBanner?.props?.fatiaoAiBonusStatus ?? null, fatiaoAiHasEmail: signedOutBanner?.props?.fatiaoAiHasEmail ?? null }) === false)
 byProp(tree, 'data-ft-fatiao-signin', '1')[0].props.onClick(); tree = render()
 check('signed-out with Steam renders [data-ft-oauth-fatiao-steam-direct="1"]', byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length}`)
-check('signed-out card keeps email tabs and never renders confirm-email', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 1 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 1 && byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
+check('signed-out with Steam NEVER renders mode tabs or bind-only fields', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0 && byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
+check('signed-out with Steam still renders email/password and register link', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1 && byProp(tree, 'data-ft-fatiao-register-link', '1').length === 1)
+calls.length = 0
+byProp(tree, 'data-ft-fatiao-register-link', '1')[0].props.onClick()
+check('signed-out with Steam register link opens /console?step=register&lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?step=register&lang=en'), JSON.stringify(calls))
 calls.length = 0
 await byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
 check('steam direct click calls modelAuthOAuthLogin steam_ticket without email/password',

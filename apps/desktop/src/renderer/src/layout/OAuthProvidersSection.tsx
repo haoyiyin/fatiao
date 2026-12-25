@@ -283,7 +283,6 @@ export function OAuthProvidersSection(
   /** Dedicated FatiaoAI-section sign-in form (never inside the third-party login card). */
   const [fatiaoLoginOpen, setFatiaoLoginOpen] = useState(false)
   const [fatiaoMode, setFatiaoMode] = useState<FatiaoLoginMode>('email_login')
-  const fatiaoModeTouchedRef = useRef(false)
   const [fatiaoEmail, setFatiaoEmail] = useState('')
   const [fatiaoPassword, setFatiaoPassword] = useState('')
   const [fatiaoConfirmPassword, setFatiaoConfirmPassword] = useState('')
@@ -293,10 +292,8 @@ export function OAuthProvidersSection(
   const [fatiaoCodeNotice, setFatiaoCodeNotice] = useState<string | null>(null)
   const [fatiaoBindAccountExists, setFatiaoBindAccountExists] = useState<boolean | null>(null)
   const [fatiaoBindCheckedEmail, setFatiaoBindCheckedEmail] = useState('')
-  const [fatiaoLinkSteamInFlight, setFatiaoLinkSteamInFlight] = useState(false)
-  const [fatiaoLinkSteamError, setFatiaoLinkSteamError] = useState<string | null>(null)
-  const [fatiaoLinkSteamNotice, setFatiaoLinkSteamNotice] = useState<string | null>(null)
   const [steamAvailable, setSteamAvailable] = useState(false)
+  const fatiaoActiveConnectedRef = useRef(false)
   const clearFatiaoSecrets = useCallback(() => {
     setFatiaoPassword('')
     setFatiaoConfirmPassword('')
@@ -489,14 +486,13 @@ export function OAuthProvidersSection(
     }
   }, [fetchProviders, subscribeQuotas, loadSharingStatus])
 
-  // Steam ownership decides the default FatiaoAI mode. A user who already
-  // picked a mode keeps it (the probe is async and may resolve after a click).
+  // Probe local Steam availability for the signed-out "Continue with Steam"
+  // direct login. This probe never switches the login card into bind mode.
   useEffect(() => {
     let cancelled = false
     const probeSteam = window.api?.steamProfile
     if (typeof probeSteam !== 'function') {
       setSteamAvailable(false)
-      if (!fatiaoModeTouchedRef.current) setFatiaoMode('email_login')
       return
     }
     void probeSteam()
@@ -508,12 +504,10 @@ export function OAuthProvidersSection(
         const reason = profile?.reason ?? res?.reason
         const available = reason !== 'no-steam' && (Boolean(profile?.steamId64 ?? res?.steamId64) || entitled)
         setSteamAvailable(available)
-        if (!fatiaoModeTouchedRef.current) setFatiaoMode(entitled ? 'steam_bind' : 'email_login')
       })
       .catch(() => {
         if (cancelled) return
         setSteamAvailable(false)
-        if (!fatiaoModeTouchedRef.current) setFatiaoMode('email_login')
       })
     return () => {
       cancelled = true
@@ -545,9 +539,10 @@ export function OAuthProvidersSection(
     setPrompt(null)
     setPromptInput('')
     clearFatiaoSecrets()
-    if (options?.steamBind) {
-      fatiaoModeTouchedRef.current = true
+    if (options?.steamBind && fatiaoActiveConnectedRef.current) {
       setFatiaoMode('steam_bind')
+    } else {
+      setFatiaoMode('email_login')
     }
   }, [cancelActiveProviderLogin, clearFatiaoSecrets, fatiaoLoginInFlight, loginInFlight, pending, prompt])
 
@@ -649,18 +644,6 @@ export function OAuthProvidersSection(
 
   const normalizedFatiaoEmail = fatiaoEmail.trim().toLowerCase()
   const bindAccountState = fatiaoBindCheckedEmail && fatiaoBindCheckedEmail === normalizedFatiaoEmail ? fatiaoBindAccountExists : null
-  const showBindPasswordFields = fatiaoMode === 'steam_bind' && bindAccountState === false
-  const bindExistingAccountMode = fatiaoMode === 'steam_bind' && bindAccountState === true
-
-  const switchFatiaoMode = useCallback(
-    (next: FatiaoLoginMode) => {
-      fatiaoModeTouchedRef.current = true
-      setFatiaoMode(next)
-      setFatiaoLoginError(null)
-      clearFatiaoSecrets()
-    },
-    [clearFatiaoSecrets],
-  )
 
   const handleFatiaoSendBindCode = async () => {
     if (fatiaoCodeSending || fatiaoCodeCooldown > 0 || fatiaoLoginInFlight) return
@@ -711,12 +694,12 @@ export function OAuthProvidersSection(
 
   const handleFatiaoLogin = async () => {
     const validationError = validateFatiaoCredentialForm({
-      mode: fatiaoMode,
+      mode: isBindEmailForm ? 'steam_bind' : 'email_login',
       email: fatiaoEmail,
       password: fatiaoPassword,
       confirmPassword: fatiaoConfirmPassword,
       code: fatiaoEmailCode,
-      ...(fatiaoMode === 'steam_bind' ? { accountExists: bindAccountState } : {}),
+      ...(isBindEmailForm ? { accountExists: bindAccountState } : {}),
     })
     if (validationError) {
       setFatiaoLoginError(t(locale, `oauth.fatiao.error.${validationError}`))
@@ -725,12 +708,11 @@ export function OAuthProvidersSection(
 
     const trimmedEmail = fatiaoEmail.trim()
     const trimmedCode = fatiaoEmailCode.trim()
-    const loginOptions =
-      fatiaoMode === 'email_login'
-        ? { method: 'email_login', email: trimmedEmail, password: fatiaoPassword }
-        : bindAccountState === true
-          ? { method: 'steam_link_existing', email: trimmedEmail, code: trimmedCode }
-          : { method: 'steam_bind', email: trimmedEmail, password: fatiaoPassword, code: trimmedCode }
+    const loginOptions = !isBindEmailForm
+      ? { method: 'email_login', email: trimmedEmail, password: fatiaoPassword }
+      : bindAccountState === true
+        ? { method: 'steam_link_existing', email: trimmedEmail, code: trimmedCode }
+        : { method: 'steam_bind', email: trimmedEmail, password: fatiaoPassword, code: trimmedCode }
 
     const mySeq = ++loginSeqRef.current
     const myProviderId = FATIAOAI_OAUTH_PROVIDER_ID
@@ -805,36 +787,6 @@ export function OAuthProvidersSection(
     }
   }
 
-  const handleFatiaoLinkSteam = async () => {
-    if (fatiaoLinkSteamInFlight) return
-    const linkSteam = window.api?.modelAuthFatiaoAiLinkSteam
-    if (typeof linkSteam !== 'function') {
-      setFatiaoLinkSteamNotice(null)
-      setFatiaoLinkSteamError(t(locale, 'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE'))
-      return
-    }
-    setFatiaoLinkSteamInFlight(true)
-    setFatiaoLinkSteamError(null)
-    setFatiaoLinkSteamNotice(null)
-    try {
-      const res = (await linkSteam()) as {
-        ok?: boolean
-        message?: string
-      } | null | undefined
-      if (!res || res.ok === false) {
-        setFatiaoLinkSteamError(fatiaoErrorText(res?.message || 'E_STEAM_TICKET_UNAVAILABLE'))
-        return
-      }
-      setFatiaoLinkSteamNotice(t(locale, 'oauth.fatiao.linkSteamSuccess'))
-      await fetchProviders()
-      await subscribeQuotas(true)
-    } catch (err) {
-      setFatiaoLinkSteamError(fatiaoErrorText(err instanceof Error ? err.message : String(err)))
-    } finally {
-      setFatiaoLinkSteamInFlight(false)
-    }
-  }
-
   const handleStartLogin = async () => {
     let succeeded = false
     const mySeq = ++loginSeqRef.current
@@ -900,8 +852,6 @@ export function OAuthProvidersSection(
       setFatiaoMenuOpen(false)
       setSharingOpen(false)
       setGiftCardOpen(false)
-      setFatiaoLinkSteamError(null)
-      setFatiaoLinkSteamNotice(null)
       setFatiaoBindAccountExists(null)
       setFatiaoBindCheckedEmail('')
     }
@@ -1280,6 +1230,13 @@ export function OAuthProvidersSection(
     fatiaoStatusInfo &&
       (fatiaoStatusInfo.status === 'expired' || fatiaoStatusInfo.status === 'action_required'),
   )
+  const isBindEmailForm = fatiaoActiveConnected && fatiaoMode === 'steam_bind'
+  const showBindPasswordFields = isBindEmailForm && bindAccountState === false
+  const bindExistingAccountMode = isBindEmailForm && bindAccountState === true
+  fatiaoActiveConnectedRef.current = fatiaoActiveConnected
+  useEffect(() => {
+    if (!fatiaoActiveConnected) setFatiaoMode('email_login')
+  }, [fatiaoActiveConnected])
   const sharingAvailableUnits =
     parseUnitsString(sharingStatus?.earnings?.availableUnits) ??
     parseUsdToUnits(sharingStatus?.earnings?.availableUsd ?? '') ??
@@ -1497,7 +1454,7 @@ export function OAuthProvidersSection(
           )}
         </div>
       </div>
-      <SteamBonusBanner onClaim={() => openFatiaoLogin({ steamBind: true })} fatiaoAiBonusStatus={fatiaoBalanceView?.bonusStatus ?? null} />
+      <SteamBonusBanner onClaim={() => openFatiaoLogin({ steamBind: true })} fatiaoAiBonusStatus={fatiaoBalanceView?.bonusStatus ?? null} fatiaoAiHasEmail={fatiaoBalanceView?.hasEmail ?? null} />
       {fatiaoRowVisible && fatiaoStatusInfo && (
         <div className="ft-oauth-row ft-fatiao-row" data-ft-oauth-row={FATIAOAI_OAUTH_PROVIDER_ID} data-ft-fatiao-row="1">
           <div className="ft-oauth-row-left">
@@ -1537,17 +1494,6 @@ export function OAuthProvidersSection(
                 onClick={() => openFatiaoLogin({ steamBind: true })}
               >
                 {t(locale, 'oauth.fatiao.bindEmailButton')}
-              </button>
-            )}
-            {fatiaoActiveConnected && fatiaoBalanceView != null && fatiaoBalanceView.hasEmail !== false && !fatiaoBalanceView.steamLinked && steamAvailable && (
-              <button
-                type="button"
-                className="ft-oauth-btn ft-oauth-btn-primary"
-                data-ft-fatiao-link-steam="1"
-                onClick={() => void handleFatiaoLinkSteam()}
-                disabled={fatiaoLinkSteamInFlight}
-              >
-                {fatiaoLinkSteamInFlight ? t(locale, 'oauth.fatiao.linkSteamBusy') : t(locale, 'oauth.fatiao.linkSteamButton')}
               </button>
             )}
             {fatiaoActiveConnected && (
@@ -1602,16 +1548,6 @@ export function OAuthProvidersSection(
             <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => handleSignOut(FATIAOAI_OAUTH_PROVIDER_ID)}>
               {t(locale, 'oauth.actions.signout')}
             </button>
-            {fatiaoLinkSteamError && (
-              <span className="ft-oauth-error" role="alert" data-ft-fatiao-link-steam-error="1">
-                {fatiaoLinkSteamError}
-              </span>
-            )}
-            {fatiaoLinkSteamNotice && (
-              <span className="ft-oauth-chip" data-ft-fatiao-link-steam-notice="1">
-                {fatiaoLinkSteamNotice}
-              </span>
-            )}
           </div>
         </div>
       )}
@@ -1714,26 +1650,6 @@ export function OAuthProvidersSection(
                 <div className="ft-oauth-fatiao-hint">{t(locale, 'oauth.fatiao.steamDirectHint')}</div>
               </div>
             )}
-            {!fatiaoActiveConnected && (
-            <div className="ft-oauth-fatiao-modes">
-              <button
-                type="button"
-                className={`ft-oauth-fatiao-mode${fatiaoMode === 'steam_bind' ? ' active' : ''}`}
-                data-ft-oauth-fatiao-mode="steam_bind"
-                onClick={() => switchFatiaoMode('steam_bind')}
-              >
-                {t(locale, 'oauth.fatiao.mode.bind')}
-              </button>
-              <button
-                type="button"
-                className={`ft-oauth-fatiao-mode${fatiaoMode === 'email_login' ? ' active' : ''}`}
-                data-ft-oauth-fatiao-mode="email_login"
-                onClick={() => switchFatiaoMode('email_login')}
-              >
-                {t(locale, 'oauth.fatiao.mode.login')}
-              </button>
-            </div>
-            )}
             <div className="ft-oauth-fatiao-fields">
               <div className="ft-oauth-form-field">
                 <label>{t(locale, 'oauth.fatiao.email')}</label>
@@ -1746,7 +1662,7 @@ export function OAuthProvidersSection(
                   onChange={(e) => setFatiaoEmail(e.target.value)}
                 />
               </div>
-              {(fatiaoMode === 'email_login' || showBindPasswordFields) && (
+              {(!isBindEmailForm || showBindPasswordFields) && (
                 <div className="ft-oauth-form-field">
                   <label>{t(locale, 'oauth.fatiao.password')}</label>
                   <input
@@ -1774,7 +1690,7 @@ export function OAuthProvidersSection(
                   />
                 </div>
               )}
-              {fatiaoMode === 'steam_bind' && (
+              {isBindEmailForm && (
                 <div className="ft-oauth-form-field ft-oauth-fatiao-code-field">
                   <label>{t(locale, 'oauth.fatiao.emailCode')}</label>
                   <div className="ft-oauth-fatiao-code-row">
@@ -1805,7 +1721,7 @@ export function OAuthProvidersSection(
                 </div>
               )}
             </div>
-            {fatiaoMode === 'steam_bind' && showBindPasswordFields && (
+            {isBindEmailForm && showBindPasswordFields && (
               <div className="ft-oauth-fatiao-hint" data-ft-oauth-new-email-hint="1">
                 {t(locale, 'oauth.fatiao.bindNewEmailHint')}
               </div>
@@ -1815,22 +1731,34 @@ export function OAuthProvidersSection(
                 {t(locale, 'oauth.fatiao.linkExistingCodeHint')}
               </div>
             )}
-            {fatiaoMode === 'steam_bind' && fatiaoCodeNotice && (
+            {isBindEmailForm && fatiaoCodeNotice && (
               <div className="ft-oauth-fatiao-code-notice" data-ft-oauth-code-notice="1">
                 {fatiaoCodeNotice}
               </div>
             )}
             <div className="ft-oauth-fatiao-hint">
-              {t(locale, fatiaoMode === 'steam_bind' ? 'oauth.fatiao.bindHint' : 'oauth.fatiao.loginHint')}
+              {t(locale, isBindEmailForm ? 'oauth.fatiao.bindHint' : 'oauth.fatiao.loginHint')}
             </div>
-            <button
-              type="button"
-              className="ft-fatiao-web-link"
-              data-ft-fatiao-pricing-link="1"
-              onClick={() => { void openExternal(buildFatiaoWebUrl('/price', locale)) }}
-            >
-              {t(locale, 'oauth.fatiao.links.viewPricing')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
-            </button>
+            <div className="ft-fatiao-web-links">
+              <button
+                type="button"
+                className="ft-fatiao-web-link"
+                data-ft-fatiao-pricing-link="1"
+                onClick={() => { void openExternal(buildFatiaoWebUrl('/price', locale)) }}
+              >
+                {t(locale, 'oauth.fatiao.links.viewPricing')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
+              </button>
+              {!fatiaoActiveConnected && (
+                <button
+                  type="button"
+                  className="ft-fatiao-web-link"
+                  data-ft-fatiao-register-link="1"
+                  onClick={() => { void openExternal(buildFatiaoWebUrl('/console', locale, { query: { step: 'register' } })) }}
+                >
+                  {t(locale, 'oauth.fatiao.registerLink')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="ft-oauth-form-actions">
             <button
@@ -1843,13 +1771,13 @@ export function OAuthProvidersSection(
             >
               {t(
                 locale,
-                bindExistingAccountMode
-                  ? 'oauth.fatiao.linkExistingSubmit'
-                  : fatiaoActiveConnected
-                    ? 'oauth.fatiao.bindEmailSubmit'
-                    : fatiaoMode === 'steam_bind'
-                      ? 'oauth.fatiao.bindSubmit'
-                      : 'oauth.fatiao.loginSubmit',
+                isBindEmailForm
+                  ? bindExistingAccountMode
+                    ? 'oauth.fatiao.linkExistingSubmit'
+                    : fatiaoBalanceView?.bonusStatus === 'claimable'
+                      ? 'oauth.fatiao.bindEmailSubmit'
+                      : 'oauth.fatiao.bindEmailButton'
+                  : 'oauth.fatiao.loginSubmit',
               )}
             </button>
             <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" data-ft-fatiao-collapse="1" onClick={() => closeFatiaoLogin()}>
