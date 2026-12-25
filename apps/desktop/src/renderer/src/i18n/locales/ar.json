@@ -1154,7 +1154,6 @@
   "oauth.fatiao.sectionSubtitle": "حساب FatiaoAI ورصيده",
   "oauth.fatiao.signInButton": "تسجيل الدخول إلى FatiaoAI",
   "oauth.fatiao.steamDirectButton": "تسجيل الدخول مباشرة عبر Steam",
-  "oauth.fatiao.steamDirectHint": "استخدم نماذج FatiaoAI مباشرة بحساب Steam الخاص بك — دون الحاجة إلى البريد الإلكتروني.",
   "oauth.fatiao.bindEmailSubmit": "اربط البريد الإلكتروني واطلب $5",
   "oauth.sharing.limitsSummary": "تزامن {concurrency} · {rpm}/دقيقة",
   "oauth.sharing.limitsTriggerAria": "تعيين حدود التزامن ومعدل الطلبات لمشاركة {name}",

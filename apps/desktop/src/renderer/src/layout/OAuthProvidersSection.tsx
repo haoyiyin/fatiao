@@ -1647,7 +1647,6 @@ export function OAuthProvidersSection(
                 >
                   {t(locale, 'oauth.fatiao.steamDirectButton')}
                 </button>
-                <div className="ft-oauth-fatiao-hint">{t(locale, 'oauth.fatiao.steamDirectHint')}</div>
               </div>
             )}
             <div className="ft-oauth-fatiao-fields">

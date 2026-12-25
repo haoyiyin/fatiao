@@ -1154,7 +1154,6 @@
   "oauth.fatiao.sectionSubtitle": "FatiaoAI 계정 및 잔액",
   "oauth.fatiao.signInButton": "FatiaoAI에 로그인",
   "oauth.fatiao.steamDirectButton": "Steam으로 직접 로그인",
-  "oauth.fatiao.steamDirectHint": "이메일을 연결할 필요 없이 Steam 계정으로 FatiaoAI 모델을 바로 사용할 수 있습니다(무료 모델 포함).",
   "oauth.fatiao.bindEmailSubmit": "이메일 연동하고 $5 클레임",
   "oauth.sharing.limitsSummary": "동시 {concurrency} · {rpm}/분",
   "oauth.sharing.limitsTriggerAria": "{name}의 공유 동시성 및 요청 속도 제한 설정",
