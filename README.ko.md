@@ -86,7 +86,7 @@
 
 ```bash
 git clone https://github.com/haoyiyin/fatiaoagent.git
-cd fatiao
+cd fatiaoagent
 pnpm install
 
 pnpm dev:desktop             # 개발 모드 실행

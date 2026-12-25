@@ -98,7 +98,7 @@ Fatiao enforces strict separation between UI, privileged host policies, credenti
 
 ```bash
 git clone https://github.com/haoyiyin/fatiaoagent.git
-cd fatiao
+cd fatiaoagent
 pnpm install
 
 # Run in development mode
