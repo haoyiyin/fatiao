@@ -466,12 +466,18 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
 interface PdfThumbProps {
   dataUrl: string
   title?: string
+  onPageSize?: (size: { w: number; h: number }) => void
+  onError?: () => void
 }
 
-export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
+export function PdfThumb({ dataUrl, title, onPageSize, onError }: PdfThumbProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const thumbRef = useRef<HTMLSpanElement>(null)
   const thumbRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
+  const onPageSizeRef = useRef(onPageSize)
+  const onErrorRef = useRef(onError)
+  onPageSizeRef.current = onPageSize
+  onErrorRef.current = onError
   const [loaded, setLoaded] = useState(false)
   const [pageSize, setPageSize] = useState<{ w: number; h: number } | null>(null)
   const [boxSize, setBoxSize] = useState<{ w: number; h: number } | null>(null)
@@ -495,7 +501,10 @@ export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
         canvas.width = viewport.width
         canvas.height = viewport.height
         const ctx = canvas.getContext('2d')
-        if (!ctx) return
+        if (!ctx) {
+          onErrorRef.current?.()
+          return
+        }
         // Track + cancel/await any prior render on this canvas before re-rendering.
         const prevTask = thumbRenderTaskRef.current
         if (prevTask) {
@@ -510,9 +519,10 @@ export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
         if (cancelled) return
         setPageSize({ w: viewport.width, h: viewport.height })
         setLoaded(true)
+        onPageSizeRef.current?.({ w: viewport.width, h: viewport.height })
       } catch (err) {
         if (isRenderingCancelled(err)) return
-        // Silently fail
+        if (!cancelled) onErrorRef.current?.()
       }
     })()
     return () => {

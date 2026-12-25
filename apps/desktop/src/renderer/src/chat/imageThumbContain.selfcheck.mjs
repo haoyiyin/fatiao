@@ -1,16 +1,15 @@
-// Selfcheck for the image chat-card thumbnail + the shared pill band (lane L2, batch 4).
+// Selfcheck for the chat-card media preview containment + compact footer geometry.
 //
-// Pure-CSS lane, so the gate is a source guard over App.css + ArtifactChatCard.tsx with
-// numeric assertions on the pill geometry the CSS declares. The real-renderer facts
-// (computed `object-fit`, computed band height, pill↔pixel clearance) are asserted by
-// lane L3's Electron e2e over live DOM.
+// Pure-CSS/source gate over App.css + ArtifactChatCard.tsx. The live DOM facts are
+// asserted by rendererClicksE2e's media panes.
 //
-// Rules under test:
-//   * `.ft-artifact-card-thumb-img img` letterboxes (`object-fit: contain`), never crops.
-//   * the media thumb box reserves the pill band, and the band is DERIVED from the pill's
-//     own CSS geometry (no literal band px anywhere).
-//   * `.ft-artifact-card-name` reads the same variables (single source, cannot drift).
-//   * `--ft-card-thumb-w` is set only for the iframe face.
+// Contract under test:
+//   * media images letterbox (`object-fit: contain`) and never upscale (inline imgW/imgH
+//     come from computeMediaCardSize, CSS caps the stage at 280x220);
+//   * the footer is a real block BELOW the media stage (no absolute filename overlay);
+//   * non-media cards are compact horizontal bubbles (fit-content, max 320px);
+//   * user-bubble attachment groups align flex-end with width:auto (not locked to 440px);
+//   * `container-type: inline-size` / `aspect-ratio: 16/9` are gone from the card.
 //
 // Run: node --import tsx apps/desktop/src/renderer/src/chat/imageThumbContain.selfcheck.mjs
 import { readFileSync } from 'node:fs'
@@ -33,145 +32,156 @@ const assert = (cond, msg) => {
 }
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** Body of the (single) rule whose selector is exactly `sel`. */
 function rule(cssText, sel) {
   const m = new RegExp(esc(sel) + '\\s*\\{([^}]*)\\}').exec(cssText)
   return m ? m[1] : null
 }
 
-const cardBlock = rule(css, '.ft-artifact-card')
-const nameBlock = rule(css, '.ft-artifact-card-name')
-const mediaBlock = rule(css, '.ft-artifact-card-thumb-img')
-const imgBlock = rule(css, '.ft-artifact-card-thumb-img img')
+function cssProblems(c) {
+  const fails = []
+  const card = rule(c, '.ft-artifact-card')
+  if (!card) return ['missing .ft-artifact-card rule']
+  if (/container-type\s*:/.test(card)) fails.push('.ft-artifact-card must not use container-type (collapses under flex-end)')
+  if (/aspect-ratio\s*:\s*16\s*\/\s*9/.test(card)) fails.push('.ft-artifact-card still has the locked 16:9 aspect-ratio')
+  if (/(?:^|[;\n])\s*width:\s*100%/.test(card)) fails.push('.ft-artifact-card must hug its content (width: 100% stretches the old box)')
+  if (/max-width:\s*440px/.test(card)) fails.push('.ft-artifact-card still pins max-width 440px')
+  if (!/width:\s*fit-content/.test(card)) fails.push('.ft-artifact-card must use width: fit-content')
 
-assert(cardBlock !== null, 'App.css must define .ft-artifact-card')
-assert(nameBlock !== null, 'App.css must define .ft-artifact-card-name')
-assert(mediaBlock !== null, 'App.css must define .ft-artifact-card-thumb-img')
-assert(imgBlock !== null, 'App.css must define .ft-artifact-card-thumb-img img')
+  const media = rule(c, '.ft-artifact-card--media')
+  if (!media) fails.push('missing .ft-artifact-card--media rule')
+  else if (!/max-width:\s*min\(280px,\s*100%\)/.test(media)) {
+    fails.push('.ft-artifact-card--media must cap at min(280px, 100%)')
+  }
 
-// ── geometry single source ─────────────────────────────────────────────────
-const VAR_NAMES = [
-  '--ft-card-pill-top',
-  '--ft-card-pill-pad-y',
-  '--ft-card-pill-font-size',
-  '--ft-card-pill-line-ratio',
-  '--ft-card-pill-h',
-  '--ft-card-pill-band',
-]
-for (const v of VAR_NAMES) {
-  assert(new RegExp(esc(v) + '\\s*:').test(cardBlock), `App.css: .ft-artifact-card must declare ${v}`)
+  const bubble = rule(c, '.ft-artifact-card--bubble')
+  if (!bubble) fails.push('missing .ft-artifact-card--bubble rule')
+  else {
+    if (!/flex-direction:\s*row/.test(bubble)) fails.push('.ft-artifact-card--bubble must be a horizontal row')
+    if (!/width:\s*fit-content/.test(bubble)) fails.push('.ft-artifact-card--bubble must use width: fit-content')
+    if (!/max-width:\s*min\(320px,\s*100%\)/.test(bubble)) fails.push('.ft-artifact-card--bubble must cap at min(320px, 100%)')
+  }
+
+  const loading = rule(c, '.ft-artifact-card-media--loading')
+  if (!loading) fails.push('missing .ft-artifact-card-media--loading placeholder rule')
+  else {
+    if (!/width:\s*100%/.test(loading) || !/height:\s*120px/.test(loading)) {
+      fails.push('media loading placeholder must fill the card root width at 120px height')
+    }
+  }
+
+  const img = rule(c, '.ft-artifact-card-media img')
+  if (!img) fails.push('missing .ft-artifact-card-media img rule')
+  else {
+    if (!/display:\s*block/.test(img)) fails.push('media image must be display: block')
+    if (!/object-fit:\s*contain/.test(img)) fails.push('media image must letterbox (object-fit: contain)')
+    if (!/max-width:\s*100%/.test(img)) fails.push('media image must clamp with max-width: 100%')
+    if (/object-fit:\s*cover/.test(img)) fails.push('media image must not crop (object-fit: cover is back)')
+  }
+
+  const footer = rule(c, '.ft-artifact-card-footer')
+  if (!footer) fails.push('missing .ft-artifact-card-footer rule')
+  else if (!/border-top:\s*var\(--ft-/.test(footer)) fails.push('media footer must be a below-stage bar (border-top divider)')
+
+  const name = rule(c, '.ft-artifact-card-name')
+  if (!name) fails.push('missing .ft-artifact-card-name rule')
+  else {
+    if (!/text-overflow:\s*ellipsis/.test(name) || !/overflow:\s*hidden/.test(name)) {
+      fails.push('.ft-artifact-card-name must ellipsis-truncate')
+    }
+    if (/position:\s*absolute/.test(name)) fails.push('.ft-artifact-card-name must not be an absolute overlay')
+    if (/pointer-events:\s*none/.test(name)) fails.push('.ft-artifact-card-name must not be pointer-events:none (no overlay contract)')
+  }
+
+  const size = rule(c, '.ft-artifact-card-size')
+  if (!size) fails.push('missing .ft-artifact-card-size rule')
+
+  const save = rule(c, '.ft-artifact-card-save')
+  if (!save) fails.push('missing .ft-artifact-card-save rule')
+  else if (!/pointer-events:\s*auto/.test(save)) fails.push('.ft-artifact-card-save must be clickable (pointer-events: auto)')
+
+  const group = rule(c, '.ft-artifact-card-group')
+  if (!group) fails.push('missing .ft-artifact-card-group rule')
+  else if (!/align-items:\s*flex-start/.test(group)) {
+    fails.push('.ft-artifact-card-group must align-items: flex-start (cards hug left width)')
+  }
+
+  const userGroup = rule(c, '.ft-bubble-wrap-user .ft-attachment-card-group')
+  if (!userGroup) fails.push('missing .ft-bubble-wrap-user .ft-attachment-card-group rule')
+  else {
+    if (!/align-items:\s*flex-end/.test(userGroup)) fails.push('user attachment group must align-items: flex-end')
+    if (!/width:\s*auto/.test(userGroup)) fails.push('user attachment group must use width: auto')
+    if (!/max-width:\s*100%/.test(userGroup)) fails.push('user attachment group must clamp with max-width: 100%')
+    if (/width:\s*440px/.test(userGroup)) fails.push('user attachment group must not be locked to 440px')
+  }
+  return fails
 }
-const pxVar = (name, block) => {
-  const m = new RegExp(esc(name) + '\\s*:\\s*([0-9.]+)px').exec(block)
-  return m ? parseFloat(m[1]) : null
-}
-const unitVar = (name, block) => {
-  const m = new RegExp(esc(name) + '\\s*:\\s*([0-9.]+)\\s*;').exec(block)
-  return m ? parseFloat(m[1]) : null
-}
-const pillTop = pxVar('--ft-card-pill-top', cardBlock)
-const pillPadY = pxVar('--ft-card-pill-pad-y', cardBlock)
-const pillFontPx = pxVar('--ft-card-pill-font-size', cardBlock)
-const pillLineRatio = unitVar('--ft-card-pill-line-ratio', cardBlock)
-assert(pillTop > 0 && pillPadY > 0 && pillFontPx > 0 && pillLineRatio > 0, 'pill geometry vars must be positive numbers')
 
-const pillHDecl = /--ft-card-pill-h:\s*calc\(([^;]*)\)/.exec(cardBlock)
-assert(pillHDecl !== null, 'pill height must be a calc(), not a literal')
-for (const dep of ['--ft-card-pill-pad-y', '--ft-card-pill-font-size', '--ft-card-pill-line-ratio']) {
-  assert(pillHDecl[1].includes(`var(${dep})`), `pill height calc must derive from var(${dep})`)
-}
+const cssFails = cssProblems(css)
+assert(cssFails.length === 0, `App.css guards: ${cssFails.join('; ')}`)
 
-const bandDecl = /--ft-card-pill-band:\s*calc\(([^;]*)\)/.exec(cardBlock)
-assert(bandDecl !== null, 'pill band must be a calc(), not a literal')
-assert(!/[0-9.]+px/.test(bandDecl[1]), `pill band must not contain a literal px value (got: ${bandDecl[1]})`)
-assert(
-  bandDecl[1].includes('var(--ft-card-pill-top)') && bandDecl[1].includes('var(--ft-card-pill-h)'),
-  'pill band must derive from the pill top inset + pill height',
-)
-
-// Evaluate the CSS numbers: band must clear the pill's own bottom edge.
-const pillH = 2 * pillPadY + pillFontPx * pillLineRatio
-const band = 2 * pillTop + pillH
-assert(Math.abs(pillH - 21) < 1e-9, `pill height must evaluate from its parts (got ${pillH})`)
-assert(Math.abs(band - 37) < 1e-9, `pill band must equal 2*top + pillH (got ${band})`)
-assert(band > pillTop + pillH, `band (${band}) must exceed pill bottom (${pillTop + pillH}) — otherwise the pill sits on content`)
-
-// ── the pill actually consumes those vars ──────────────────────────────────
-assert(
-  new RegExp('top:\\s*var\\(--ft-card-pill-top\\)').test(nameBlock),
-  '.ft-artifact-card-name must position with var(--ft-card-pill-top)',
-)
-assert(
-  /padding:\s*var\(--ft-card-pill-pad-y\)/.test(nameBlock),
-  '.ft-artifact-card-name vertical padding must come from var(--ft-card-pill-pad-y)',
-)
-assert(
-  /font-size:\s*var\(--ft-card-pill-font-size\)/.test(nameBlock),
-  '.ft-artifact-card-name font-size must come from var(--ft-card-pill-font-size)',
-)
-assert(
-  /line-height:\s*var\(--ft-card-pill-line-ratio\)/.test(nameBlock),
-  '.ft-artifact-card-name line-height must come from var(--ft-card-pill-line-ratio)',
-)
-
-// ── media thumb: reserve the band, letterbox the image ─────────────────────
-assert(
-  /padding-top:\s*var\(--ft-card-pill-band\)/.test(mediaBlock),
-  '.ft-artifact-card-thumb-img must reserve the pill band via padding-top: var(--ft-card-pill-band)',
-)
-assert(/box-sizing:\s*border-box/.test(mediaBlock), 'the band must shrink the content box (box-sizing: border-box)')
-assert(
-  /object-fit:\s*contain/.test(imgBlock),
-  '.ft-artifact-card-thumb-img img must letterbox (object-fit: contain)',
-)
-assert(
-  !/object-fit:\s*cover/.test(imgBlock),
-  '.ft-artifact-card-thumb-img img must not crop (object-fit: cover is back)',
-)
-assert(!/height:\s*auto/.test(imgBlock), 'the image box must not fall back to height:auto (breaks the contain box)')
-
-// ── source guards on the card component ────────────────────────────────────
 function cardProblems(src) {
   const out = []
-  if (!/--ft-card-thumb-w/.test(src)) out.push('ArtifactChatCard no longer sets --ft-card-thumb-w')
-  if (!/!pdfSrc && !imageSrc && !thumbImgSrc && htmlSource/.test(src)) {
-    out.push('--ft-card-thumb-w is not gated to the iframe face (pdf/image/thumb consume nothing from it)')
+  if (!/computeMediaCardSize\(/.test(src)) out.push('card no longer computes media size via computeMediaCardSize (no-upscale contract)')
+  if (!/Math\.min\(1,/.test(readFileSync(join(here, 'cardMediaSize.ts'), 'utf8'))) {
+    out.push('computeMediaCardSize lost the Math.min(1, ...) no-upscale clamp')
   }
-  if (!/ft-artifact-card-thumb ft-artifact-card-thumb-img/.test(src)) {
-    out.push('the media thumb wrapper class changed — App.css band target is stale')
+  if (!/ft-artifact-card-media ft-artifact-card-media--loading/.test(src) && !/ft-artifact-card-media--loading/.test(src)) {
+    out.push('loading placeholder class is missing — media collapses before onLoad/onPageSize')
+  }
+  if (!s0HasFooterAfterStage(src)) out.push('media footer is not below the media stage')
+  if (/className="ft-artifact-card-name"/.test(src) === false) out.push('card lost ft-artifact-card-name')
+  if (!/className="ft-artifact-card-size"/.test(src)) out.push('card lost ft-artifact-card-size')
+  if (!/data-ft-artifact-save=\{artifact\.id\}/.test(src)) out.push('card lost data-ft-artifact-save')
+  if (!/ft-artifact-card ft-artifact-card--bubble/.test(src)) out.push('card lost the compact file bubble mode class')
+  if (!/const cardStyle:\s*CSSProperties\s*=\s*\{\s*width:\s*mediaSize\s*\?\s*`\$\{mediaSize\.boxW\}px`\s*:\s*'180px'\s*\}/.test(src)) {
+    out.push('media card root does not bind width from mediaSize.boxW (180px loading)')
+  }
+  if (!/className="ft-artifact-card ft-artifact-card--media"[\s\S]{0,200}style=\{cardStyle\}/.test(src)) {
+    out.push('media card root lacks style={cardStyle} (long footer filename can widen past boxW)')
   }
   return out
 }
-const probs = cardProblems(cardSrc)
-assert(probs.length === 0, `ArtifactChatCard.tsx guards: ${probs.join('; ')}`)
-
-// In-memory negative controls — each must turn the guard red by name.
-function ncCss(label, re, repl, probe) {
-  const mutated = css.replace(re, repl)
-  assert(mutated !== css, `NEGCTL setup: ${label} mutation was a no-op`)
-  assert(probe(mutated), `NEGCTL ${label} -> guard must turn red`)
+function s0HasFooterAfterStage(src) {
+  const stage = src.indexOf('ft-artifact-card-media')
+  const footer = src.indexOf('ft-artifact-card-footer')
+  return stage >= 0 && footer > stage
 }
-ncCss('img object-fit back to cover', /object-fit:\s*contain; \/\* letterbox/, 'object-fit: cover; /* letterbox', (m) =>
-  /object-fit:\s*cover/.test(rule(m, '.ft-artifact-card-thumb-img img') || ''),
-)
-ncCss('media thumb band removed', /padding-top:\s*var\(--ft-card-pill-band\);/, '', (m) =>
-  !/padding-top:\s*var\(--ft-card-pill-band\)/.test(rule(m, '.ft-artifact-card-thumb-img') || ''),
-)
-ncCss('band hard-coded to a literal px', /--ft-card-pill-band:\s*calc\([^;]*\)/, '--ft-card-pill-band: 30px', (m) => {
-  const decl = /--ft-card-pill-band:\s*calc\(([^;]*)\)/.exec(rule(m, '.ft-artifact-card') || '')
-  return decl === null || /[0-9.]+px/.test(decl[1])
-})
-ncCss('pill stops using its own top var', /top:\s*var\(--ft-card-pill-top\)/, 'top: 8px', (m) =>
-  !/top:\s*var\(--ft-card-pill-top\)/.test(rule(m, '.ft-artifact-card-name') || ''),
-)
+
+const cardFails = cardProblems(cardSrc)
+assert(cardFails.length === 0, `ArtifactChatCard.tsx guards: ${cardFails.join('; ')}`)
+
+// Negative controls: each mutation must turn the guard red BY NAME.
+function ncCss(label, from, to, expectedToken) {
+  const mutated = css.replace(from, to)
+  assert(mutated !== css, `NEGCTL setup (${label}): mutation was a no-op`)
+  const fails = cssProblems(mutated)
+  assert(
+    fails.some((f) => f.includes(expectedToken)),
+    `NEGCTL ${label}: expected guard failure containing "${expectedToken}", got ${fails.join('; ')}`,
+  )
+  console.log(`NEGCTL ${label} -> ${fails.find((f) => f.includes(expectedToken))}`)
+}
+ncCss('container-type restored', 'display: flex;\n  flex-direction: column;\n  align-items: stretch;\n  width: fit-content;', 'display: flex;\n  flex-direction: column;\n  align-items: stretch;\n  width: fit-content;\n  container-type: inline-size;', 'container-type')
+ncCss('16:9 lock restored', 'width: fit-content;\n  max-width: 100%;\n  box-sizing: border-box;\n  overflow: hidden;', 'width: fit-content;\n  max-width: 100%;\n  aspect-ratio: 16 / 9;\n  box-sizing: border-box;\n  overflow: hidden;', '16:9')
+ncCss('user group 440 lock restored', 'align-items: flex-end;\n  width: auto;\n  max-width: 100%;', 'align-items: flex-end;\n  width: 440px;\n  max-width: 100%;', '440px')
+ncCss('assistant group stretches again', '.ft-artifact-card-group {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;', '.ft-artifact-card-group {\n  display: flex;\n  flex-direction: column;\n  align-items: stretch;', 'align-items: flex-start')
+ncCss('image crops again', 'object-fit: contain;', 'object-fit: cover;', 'object-fit: cover')
+ncCss('footer loses divider', '  padding: 6px 8px;\n  border-top: var(--ft-border);\n  background: var(--ft-bg-surface);\n}\n.ft-artifact-card-name', '  padding: 6px 8px;\n  border-top: 0;\n  background: var(--ft-bg-surface);\n}\n.ft-artifact-card-name', 'below-stage bar')
+ncCss('loading placeholder collapses', 'width: 100%;\n  height: 120px;', 'width: 0;\n  height: 0;', '120px height')
+
 {
-  const mutatedSrc = cardSrc.replace(/!pdfSrc && !imageSrc && !thumbImgSrc && htmlSource/, 'htmlSource')
-  assert(mutatedSrc !== cardSrc, 'NEGCTL setup: thumb-var gate mutation was a no-op')
-  assert(cardProblems(mutatedSrc).length > 0, 'NEGCTL thumb var ungated on the iframe face -> guard must turn red')
+  const mutated = cardSrc.replaceAll('computeMediaCardSize', 'rawScale')
+  assert(mutated !== cardSrc, 'NEGCTL setup: computeMediaCardSize removal was a no-op')
+  const fails = cardProblems(mutated)
+  assert(fails.some((f) => f.includes('computeMediaCardSize')), 'NEGCTL raw-scale must fail by name')
+  console.log(`NEGCTL raw-scale -> ${fails.find((f) => f.includes('computeMediaCardSize'))}`)
+}
+{
+  const mutated = cardSrc.replace('ft-artifact-card-media--loading', 'ft-artifact-card-media')
+  assert(mutated !== cardSrc, 'NEGCTL setup: loading class removal was a no-op')
+  const fails = cardProblems(mutated)
+  assert(fails.some((f) => f.includes('loading placeholder')), 'NEGCTL loading removal must fail by name')
+  console.log(`NEGCTL loading-class-dropped -> ${fails.find((f) => f.includes('loading placeholder'))}`)
 }
 
-console.log(
-  `pill top=${pillTop} padY=${pillPadY} font=${pillFontPx} ratio=${pillLineRatio} -> pillH=${pillH} band=${band}`,
-)
 console.log(`PASSED ${n} assertions`)

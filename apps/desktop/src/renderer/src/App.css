@@ -3022,45 +3022,28 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-artifact-card-group {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
   margin-bottom: 12px;
   margin-inline-start: 38px;
-  max-width: 440px;
+  max-width: min(440px, 100%);
 }
-/* Whole card IS one 16:9 thumbnail: no title / snippet / arrow (T2 removed that JSX).
-   Scaling is CSS-only: the container declares `container-type: inline-size` and the
-   iframe is laid out at a fixed 1920x1080 design surface, then scaled by
-   100cqw / 1920. No JS measuring, exact at any card width. */
 .ft-artifact-card {
-  /* keep the previous rule's UA-chrome reset: harmless on T2's <div>, and keeps a
-     stray <button> clean if the two lanes are ever seen side by side */
   all: unset;
-  position: relative; /* anchor for .ft-artifact-card-name (must come after all: unset) */
-  /* Pill geometry — single source. The floating filename pill and the media-thumb
-     "band" that has to clear it both read these, so the band can never drift from
-     the pill. Card-space CSS px: the pill is unscaled chrome, not part of the
-     640/1920 design surfaces. (`all: unset` does not reset custom properties.) */
-  --ft-card-pill-top: 8px;
-  --ft-card-pill-pad-y: 3px;
-  --ft-card-pill-font-size: 12px;
-  --ft-card-pill-line-ratio: 1.25;
-  --ft-card-pill-h: calc(
-    2 * var(--ft-card-pill-pad-y) + var(--ft-card-pill-font-size) * var(--ft-card-pill-line-ratio)
-  );
-  /* Height the top of the thumbnail must leave free for the pill = pill top inset +
-     pill height + the same inset again as breathing room. Derived, never a magic box. */
-  --ft-card-pill-band: calc(2 * var(--ft-card-pill-top) + var(--ft-card-pill-h));
-  display: block;
-  padding: 0;
-  overflow: hidden;
-  width: 100%;
-  max-width: 440px; /* keep in sync with the inline maxWidth in ArtifactChatCard.tsx */
-  aspect-ratio: 16 / 9;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: fit-content;
+  max-width: 100%;
   box-sizing: border-box;
-  container-type: inline-size;
+  overflow: hidden;
   background: var(--ft-bg-surface);
   border: var(--ft-border);
   border-radius: var(--ft-radius-md);
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.25;
   cursor: pointer;
   transition: border-color var(--ft-ease), background var(--ft-ease);
 }
@@ -3072,125 +3055,83 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   outline: 2px solid var(--ft-focus);
   outline-offset: 2px;
 }
-/* Floating filename pill: top-left of every card, all formats (incl. skeleton).
-   pointer-events: none keeps the whole card clickable through the pill. */
-.ft-artifact-card-name {
-  position: absolute; top: var(--ft-card-pill-top); left: 8px; z-index: 2;
-  box-sizing: border-box;
-  max-width: calc(100% - 16px);
-  padding: var(--ft-card-pill-pad-y) 8px; border-radius: var(--ft-radius-sm);
-  background: color-mix(in srgb, var(--ft-bg-elevated) 92%, transparent);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
-  border: var(--ft-border-strong); color: var(--ft-text);
-  font-size: var(--ft-card-pill-font-size); line-height: var(--ft-card-pill-line-ratio);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  pointer-events: none;
-  /* Flat sweep (§3): the pill keeps its 1px --ft-border-strong outline above and
-     drops its drop shadow; separation on the thumbnail is carried by the border. */
-  box-shadow: none;
+.ft-artifact-card--media {
+  max-width: min(280px, 100%);
 }
-/* The iframe is a fixed 1920x1080 design surface; only the first 1080px tall slice
-   of it ever shows, so the card is naturally "top-left aligned, overflow cropped".
-   NOTE the `px` in the divisor: `scale()` takes a <number>, so a bare
-   `calc(100cqw / 1920)` would be a <length> and the whole declaration would be
-   invalid (verified: Chromium computes it to `transform: none` → no scaling).
-   Dividing a length by a length yields the unitless number `scale()` needs. */
-.ft-artifact-card > iframe,
-.ft-artifact-card iframe {
-  width: 1920px;
-  height: 1080px;
-  border: 0;
-  display: block;
-  pointer-events: none;
-  transform: scale(calc(100cqw / var(--ft-card-thumb-w, 1920px)));
-  transform-origin: top left;
+.ft-artifact-card--bubble {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: min(320px, 100%);
+  padding: 7px 8px;
 }
-.ft-artifact-card-thumb {
-  display: block; /* T2 may render this as <span>; a bare inline box ignores width/height */
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  border-radius: var(--ft-radius-sm);
-}
-/* Pre-hydration skeleton: fills the whole card with a neutral surface tone.
-   Flat sweep (§3): the old 300%-wide linear-gradient sweep is gone. The skeleton now
-   pulses its background-color between --ft-bg-surface and --ft-bg-hover, so it still
-   reads as "loading" with no gradient and no moving paint. Geometry (inset/box) is
-   unchanged — the artifact-thumb contract pins the card box, not this overlay. */
-.ft-artifact-card-thumb--skeleton {
-  position: relative;
-  background: var(--ft-bg-surface);
-}
-.ft-artifact-card-thumb--skeleton::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background-color: var(--ft-bg-surface);
-  animation: ft-card-thumb-pulse 1.6s ease-in-out infinite;
-}
-@keyframes ft-card-thumb-pulse {
-  0%,
-  100% { background-color: var(--ft-bg-surface); }
-  50% { background-color: var(--ft-bg-hover); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ft-artifact-card-thumb--skeleton::after {
-    animation: none;
-    background-color: var(--ft-bg-surface);
-  }
-}
-/* Image/PDF thumbnails (non-HTML artifacts) are REAL pixels: unlike the srcdoc faces
-   they have no internal top padding to hide behind, so the box itself reserves the
-   pill band (--ft-card-pill-band) — the pill then lands on the card surface, not on
-   the page/image content. */
-.ft-artifact-card-thumb-img {
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  padding-top: var(--ft-card-pill-band);
-}
-.ft-artifact-card-thumb-img img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain; /* letterbox: the whole image stays visible, never cropped */
-  border-radius: var(--ft-radius-sm);
-}
-
-.ft-artifact-card[data-ft-has-save="1"] .ft-artifact-card-name {
-  max-width: calc(100% - 48px);
-}
-.ft-artifact-card-ext {
-  position: absolute;
-  bottom: 8px;
-  right: 8px;
-  z-index: 2;
-  pointer-events: none;
-  padding: 0 5px;
-  border-radius: var(--ft-radius-sm);
-  border: var(--ft-border);
-  background: var(--ft-bg-surface);
+.ft-artifact-card-icon {
+  flex: 0 0 auto;
+  font-size: 16px;
   color: var(--ft-text-secondary);
-  font-size: 10px;
-  line-height: var(--ft-card-pill-line-ratio);
-  letter-spacing: 0.02em;
+}
+.ft-artifact-card-media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--ft-bg-surface);
+}
+.ft-artifact-card-media--loading {
+  width: 100%;
+  height: 120px;
+}
+.ft-artifact-card-media img {
+  display: block;
+  object-fit: contain;
+  max-width: 100%;
+}
+.ft-artifact-card-loading {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--ft-bg-surface);
+}
+.ft-artifact-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-top: var(--ft-border);
+  background: var(--ft-bg-surface);
+}
+.ft-artifact-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ft-text);
+  font-size: 12px;
+}
+.ft-artifact-card-size {
+  flex: 0 0 auto;
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
 }
 .ft-artifact-card-save {
-  position: absolute;
-  top: var(--ft-card-pill-top);
-  right: 8px;
-  z-index: 3;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   box-sizing: border-box;
   border-radius: var(--ft-radius-sm);
-  background: color-mix(in srgb, var(--ft-bg-elevated) 92%, transparent);
-  border: var(--ft-border-strong);
+  background: transparent;
+  border: var(--ft-border);
   color: var(--ft-text);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   pointer-events: auto;
@@ -3210,53 +3151,50 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-attachment-card-group {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
-  max-width: 440px;
+  max-width: min(440px, 100%);
   margin-top: 4px;
 }
-/* QA-1029b Lane G — DO NOT TIDY THIS RULE AWAY.
-   In a USER bubble the wrap is a COLUMN flex container with `align-items: flex-end`, so this
-   group is a flex ITEM on the cross axis; `.ft-artifact-card` is `width: 100%` +
-   `aspect-ratio: 16/9` + `container-type: inline-size`. A percentage width contributes nothing
-   to the group's own size and the container-type removes the card's contents from the intrinsic
-   contribution, so the card collapsed to 3.55 x 2 px (invisible, unclickable) against 440x248 for
-   the same card in an assistant bubble.
-   MEASURED IN THE LIVE RENDERER (macOS, HEAD 6cad91f, injected fixtures):
-     align-self: stretch + width: 100%  -> group 4 px,   card 4x2 px     (bug intact)
-     align-self: stretch only           -> group 4 px,   card 4x2 px     (bug intact)
-     width: 440px + max-width: 100%     -> group 440 px, card 440x248 px (fixed)
-   A DEFINITE width is therefore the fix; `stretch` alone is not. Scoped to the GROUP so the text
-   bubble still hugs the right edge (the wrap keeps `align-items: flex-end`), and
-   `.ft-artifact-card` / the file-row `.ft-attachment-card` stay untouched (the thumbnail contract
-   depends on them). */
 .ft-bubble-wrap-user .ft-attachment-card-group {
-  width: 440px; /* keep in sync with .ft-artifact-card's max-width */
-  max-width: 100%; /* narrow windows: never overflow the wrap */
+  align-items: flex-end;
+  width: auto;
+  max-width: 100%;
 }
 .ft-attachment-card {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  width: fit-content;
+  max-width: min(320px, 100%);
+  padding: 7px 8px;
   background: var(--ft-bg-surface);
   border: var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  max-width: 440px;
+  border-radius: var(--ft-radius-md);
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.25;
   box-sizing: border-box;
 }
+.ft-attachment-icon {
+  flex: 0 0 auto;
+  font-size: 16px;
+  color: var(--ft-text-secondary);
+}
 .ft-attachment-name {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ft-text);
 }
 .ft-attachment-size {
-  flex-shrink: 0;
-  font-size: 12px;
+  flex: 0 0 auto;
+  font-size: 11px;
   color: var(--ft-text-secondary);
+  white-space: nowrap;
 }
 .ft-attachment-card-clickable {
   cursor: pointer;

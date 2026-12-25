@@ -12,10 +12,11 @@ import {
 } from 'react'
 import { App, Button } from 'antd'
 import { applyReactionChange, buildReactionUiPatch } from '@fatiao/shared'
-import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
+import { CopyOutlined, EditOutlined, FileOutlined } from '@ant-design/icons'
 import ArtifactChatCard from './ArtifactChatCard'
 import type { Artifact, Message, Session, KBTextSegment, RefSegment } from '../types/session'
 import { buildAttachmentPlan, shouldRenderAttachmentsOnly, type AttachmentPlanItem } from './attachmentCards'
+import { formatArtifactBytes } from './cardMediaSize'
 import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
 // #177：`ProactiveCardHeader` 已删，所以 `evidenceTarget` / `isProactiveMessage` /
 // `proactiveMeta` 都不再被这个文件用到（proactiveMessage.ts 本体保留，纯映射
@@ -360,12 +361,6 @@ function formatDuration(ms: number): string {
   return `${m}m ${String(r).padStart(2, '0')}s`
 }
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
-
 function roleClass(role: Message['role']): string {
   const base = 'ft-bubble'
   switch (role) {
@@ -411,15 +406,17 @@ function AttachmentPlanGroup({ plan, label, onOpenCard }: { plan: AttachmentPlan
           <ArtifactChatCard
             key={item.attachment.id}
             artifact={item.artifact}
+            fileSize={item.attachment.size}
+            fileName={item.attachment.name}
             onOpen={() => onOpenCard(item.artifact.id)}
           />
         ) : (
           <div key={item.attachment.id} className="ft-attachment-card">
-            <PaperClipOutlined />
+            <FileOutlined className="ft-attachment-icon" aria-hidden="true" />
             <span className="ft-attachment-name" title={item.attachment.name}>
               {item.attachment.name}
             </span>
-            <span className="ft-attachment-size">{formatBytes(item.attachment.size)}</span>
+            <span className="ft-attachment-size">{formatArtifactBytes(item.attachment.size)}</span>
           </div>
         ),
       )}
