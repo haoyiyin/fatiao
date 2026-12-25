@@ -1,9 +1,9 @@
 // bots/channels/manager.ts — the host channel gateway (#251).
 //
-// The standalone `agents` pack is retired: its four channel adapters, its
+// The standalone `agents` pack is retired: its three channel adapters, its
 // binding store and its per-channel account handling now live in this directory
 // and are driven by the HOST, so there is exactly ONE bot entity. A bot created
-// on the desktop Bot page is the same bot a Telegram / WeChat / QQ / Signal
+// on the desktop Bot page is the same bot a Telegram / WeChat / QQ
 // peer talks to: same id, same `bots/<id>/memory`, same skills, same soul.
 //
 // WHAT THIS MODULE OWNS
@@ -38,7 +38,13 @@ import * as registryModule from './registry.js'
 import * as channelsetModule from './channelset.js'
 import * as bindingsModule from './bindings.js'
 import * as onboardingModule from './onboarding.js'
-import { tryHandleChannelApprovalReply } from './approvalBridge'
+import {
+  setChannelApprovalMessageMeta,
+  tryHandleChannelApprovalAction,
+  tryHandleChannelApprovalReply,
+  type ChannelApprovalActionArgs,
+  type ChannelApprovalActionResult,
+} from './approvalBridge'
 
 const {
   appendEvent,
@@ -124,7 +130,10 @@ export interface ChannelHostPorts {
     botId: string
     peerKey: string
     text: string
+    locale?: string
   }) => { handled: boolean; resolved?: boolean; replyText?: string }
+  handleApprovalAction?: (args: ChannelApprovalActionArgs) => ChannelApprovalActionResult
+  setApprovalMessageMeta?: (requestId: string, meta: Record<string, unknown>) => void
 }
 
 export interface ChannelManagerOptions {
@@ -198,7 +207,7 @@ export interface ChannelStatusView {
 // ── Paths ───────────────────────────────────────────────────────────────────
 
 export const CHANNELS_DIR_NAME = 'channels'
-export const SHIPPED_CHANNELS = ['qq', 'signal', 'telegram', 'wechat'] as const
+export const SHIPPED_CHANNELS = ['qq', 'telegram', 'wechat'] as const
 
 /** `<dataRoot>/bots/channels` — bindings, contexts, per-channel accounts, gateway config. */
 export function channelsRootFor(dataRoot: string): string {
@@ -385,7 +394,17 @@ export async function initChannelManager(options: ChannelManagerOptions): Promis
               botId: string
               peerKey: string
               text: string
+              locale?: string
             }) => tryHandleChannelApprovalReply(args),
+      handleApprovalAction:
+        typeof options.ports.handleApprovalAction === 'function'
+          ? options.ports.handleApprovalAction
+          : (args: ChannelApprovalActionArgs) => tryHandleChannelApprovalAction(args),
+      setApprovalMessageMeta:
+        typeof options.ports.setApprovalMessageMeta === 'function'
+          ? options.ports.setApprovalMessageMeta
+          : (requestId: string, meta: Record<string, unknown>) =>
+              setChannelApprovalMessageMeta(requestId, meta),
     },
     log,
     warn,
@@ -987,8 +1006,6 @@ export const RENDERER_CHANNEL_METHODS: readonly string[] = [
   'openPlatform',
   'testConnection',
   'diagnose',
-  'runtimeInstall',
-  'runtimeDelete',
   'sync',
   'drainOutbox',
 ]

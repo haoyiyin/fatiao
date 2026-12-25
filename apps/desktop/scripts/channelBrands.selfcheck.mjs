@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // channelBrands.selfcheck — shipped channel catalog lock after removing Feishu/Lark.
 //
-// The host ships exactly four channel adapters now (`qq`, `signal`, `telegram`,
-// `wechat`). The Feishu/Lark twin and its service hosts are gone. This file locks:
+// The host ships exactly three channel adapters now (`qq`, `telegram`, `wechat`).
+// The Feishu/Lark twin and the Signal adapter are gone. This file locks:
 //
 //   (a) the old standalone pack directories AND the removed `feishu/` adapter
 //       directory no longer exist;
@@ -10,7 +10,7 @@
 //       source / scripts / resources (this file excepted);
 //   (c) staticChannels / manager / sessiontitle / CONTRACT no longer carry
 //       feishu/lark entries;
-//   (d) registry discovery finds exactly the four adapters, id === directory;
+//   (d) registry discovery finds exactly the three adapters, id === directory;
 //   (e) session ids come from one producer (`sessionmap-core.js`,
 //       `plugin_sess_bot_`) and every room key embeds the channel, so two
 //       channels never collide.
@@ -28,7 +28,7 @@ const PACKS_DIR = join(REPO, 'apps', 'desktop', 'resources', 'plugins')
 // #251: the `agents` pack is gone; its adapters are host code. Same guards, new home.
 const PACK = join(REPO, 'apps', 'desktop', 'src', 'main', 'bots', 'channels')
 const SELF = fileURLToPath(import.meta.url)
-const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
+const CHANNEL_IDS = ['qq', 'telegram', 'wechat']
 
 const OLD_PACKS = ['wechat-channel', 'telegram-channel', 'qq-channel', 'feishu-channel', 'signal-channel', 'lark-channel']
 
@@ -81,6 +81,7 @@ for (const slug of OLD_PACKS) {
   ok(!statSync(join(PACKS_DIR, slug), { throwIfNoEntry: false }), `no ${slug} directory in resources/plugins`)
 }
 ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must not exist')
+ok(!existsSync(join(PACK, 'signal')), 'the removed signal adapter directory must not exist')
 
 {
   const roots = [
@@ -123,7 +124,7 @@ ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must
   ok(offenders.length === 0, `Feishu/Lark service hosts must be gone:\n    ${offenders.join('\n    ')}`)
 }
 
-// ── (c) static lists / labels / contract carry only the four channels ───────
+// ── (c) static lists / labels / contract carry only the three channels ──────
 
 {
   for (const rel of ['staticChannels.ts', 'manager.ts', 'sessiontitle.js', 'channelset.js', 'CONTRACT.md']) {
@@ -138,7 +139,7 @@ ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must
   ok(!/\.\/feishu\/index\.js/.test(statics), 'staticChannels.ts must not import the removed feishu adapter')
 }
 
-// ── (d) registry discovery finds exactly the four adapters ──────────────────
+// ── (d) registry discovery finds exactly the three adapters ─────────────────
 
 {
   const { discoverChannels } = await import(pathToFileURL(join(PACK, 'registry.js')).href)
@@ -182,7 +183,7 @@ ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must
   for (const channel of CHANNEL_IDS) {
     ids.add(newSessionId(roomKeyFor('a1', channel, 'b1', 'peer')))
   }
-  ok(ids.size === CHANNEL_IDS.length, 'the same peer yields four different session ids (one per channel)')
+  ok(ids.size === CHANNEL_IDS.length, 'the same peer yields three different session ids (one per channel)')
   ok(/^plugin_sess_bot_[0-9a-f]{16}$/.test(newSessionId('a1|telegram|b1|peer')), 'session ids use the new single prefix')
 }
 

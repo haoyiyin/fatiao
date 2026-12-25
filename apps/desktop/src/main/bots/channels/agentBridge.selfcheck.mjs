@@ -4,7 +4,7 @@
 // Run: node --import tsx apps/desktop/src/main/bots/channels/agentBridge.selfcheck.mjs
 //
 // WHY THIS GATE EXISTS
-//   The four IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
+//   The three IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
 //   toolStart, toolEnd, toolResult, agentSettled), the channel prompt appendix
 //   and the `channel.send_file` host tool must be wired through the host agent
 //   loop without exposing credentials to the sandboxed worker. A regression here
@@ -20,7 +20,7 @@
 //   5. pending onboarding guidance is appended to the channel prompt appendix;
 //   6. `channel.send_file` routes to the active channel runtime and refuses a
 //      desktop session cleanly;
-//   7. all four SHIPPED adapters' real hooks objects deliver their final reply
+//   7. all three SHIPPED adapters' real hooks objects deliver their final reply
 //      when driven through the observer with mocked outbound/outbox capture.
 
 import assert from 'node:assert/strict'
@@ -38,10 +38,13 @@ const { withAgentSessionId } = await import(
 const { getTool, unregister } = await import(
   pathToFileURL(join(HERE, '..', '..', 'tools', 'registry.ts')).href
 )
+const approvalBridge = await import(pathToFileURL(join(HERE, 'approvalBridge.ts')).href)
+const approvalUi = await import(
+  pathToFileURL(join(HERE, '..', '..', 'agent', 'approvalUi.ts')).href
+)
 
 const realHookModules = {
   qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
-  signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
   telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
   wechat: await import(pathToFileURL(join(HERE, 'wechat', 'hooks.js')).href),
 }
@@ -77,7 +80,7 @@ function writeJson(file, value) {
   writeFileSync(file, JSON.stringify(value, null, 2), 'utf8')
 }
 
-function makeFakeStaticChannels(order, calls) {
+function makeFakeStaticChannels(order, calls, approvalHooks = {}) {
   const runtime = {
     start: async () => {},
     stop: async () => {},
@@ -107,6 +110,16 @@ function makeFakeStaticChannels(order, calls) {
       async agentSettled(ctx) {
         order.push('agentSettled')
         calls.push({ hook: 'agentSettled', ctx })
+      },
+      async approvalPrompt(ctx) {
+        order.push('approvalPrompt')
+        calls.push({ hook: 'approvalPrompt', ctx })
+        if (typeof approvalHooks.onPrompt === 'function') await approvalHooks.onPrompt(ctx)
+      },
+      async approvalResolved(ctx) {
+        order.push('approvalResolved')
+        calls.push({ hook: 'approvalResolved', ctx })
+        if (typeof approvalHooks.onResolved === 'function') await approvalHooks.onResolved(ctx)
       },
     },
     tools: {
@@ -143,12 +156,13 @@ const ports = {
   const root = mkroot('fatiao-agentbridge-fake-')
   const order = []
   const calls = []
+  const approvalHooks = {}
   writeGatewayOff(root)
   try {
     await manager.initChannelManager({
       dataRoot: root,
       channelsDir: '',
-      staticChannels: makeFakeStaticChannels(order, calls),
+      staticChannels: makeFakeStaticChannels(order, calls, approvalHooks),
       ports,
       log: () => {},
       warn: () => {},
@@ -393,7 +407,7 @@ const ports = {
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt', caption: 'hi' }).success, true)
       assert.equal(def.schema.safeParse({ path: '' }).success, false)
       assert.ok(!def.description.includes('飞书') && !def.description.includes('Lark'))
-      assert.ok(def.description.includes('QQ') && def.description.includes('Signal') && def.description.includes('Telegram') && def.description.includes('微信'))
+      assert.ok(def.description.includes('QQ') && def.description.includes('Telegram') && def.description.includes('微信'))
       assert.ok(def.schema.safeParse({ path: '' }).error.issues[0].message.length > 0)
 
       order.length = 0
@@ -532,6 +546,112 @@ const ports = {
       assert.equal(refusedAfter.ok, false, 'channel.send_file must be refused after context cleanup')
       assert.ok(mainObserver, 'channel observer should have run')
     })
+
+    await check('A10 approval_resolved before approvalPrompt finishes still delivers message meta', async () => {
+      const runRace = async (mode) => {
+        order.length = 0
+        calls.length = 0
+        const requestId = `req-race-${mode}`
+        const meta = {
+          chatId: 'chat-race',
+          messageThreadId: 0,
+          messageId: 9001,
+          promptText: 'prompt',
+        }
+        let releasePrompt = () => {}
+        const promptGate = new Promise((resolve) => {
+          releasePrompt = resolve
+        })
+        let markPromptEntered = () => {}
+        const promptEntered = new Promise((resolve) => {
+          markPromptEntered = resolve
+        })
+        approvalHooks.onPrompt = async (ctx) => {
+          const id = String(ctx?.event?.request?.requestId || '')
+          markPromptEntered()
+          await promptGate
+          if (id) approvalBridge.setChannelApprovalMessageMeta(id, meta)
+        }
+        try {
+          const obs = bridge.createChannelRunObserver({ sessionId: SID, botId: BOT_ID, cwd: root })
+          await obs.onBeforeStart()
+          if (mode === 'channel') {
+            approvalUi.beginApprovalRunContext(SID, `run-${mode}`, (e) => obs.onEvent(e))
+            const pending = approvalUi.requestUserApproval({
+              sessionId: SID,
+              runId: `run-${mode}`,
+              toolName: 'bash',
+              title: 'Race channel',
+              command: 'touch race-channel.txt',
+              description: 'selfcheck',
+              allowSession: true,
+              allowPermanent: true,
+            })
+            await promptEntered
+            const reply = approvalBridge.tryHandleChannelApprovalReply({
+              sessionId: SID,
+              channel: 'fakechan',
+              botId: 'acc1',
+              peerKey: 'peer-1',
+              text: '1',
+            })
+            assert.equal(reply.handled, true)
+            assert.equal(reply.resolved, true)
+            assert.equal((await pending).outcome, 'approved_once')
+          } else {
+            const request = {
+              requestId,
+              toolName: 'bash',
+              title: 'Race desktop',
+              allowSession: true,
+              allowPermanent: true,
+              expiresAt: Date.now() + 60_000,
+            }
+            obs.onEvent({
+              sessionId: SID,
+              runId: `run-${mode}`,
+              kind: 'approval_request',
+              ts: 1,
+              requestId,
+              approvalRequest: request,
+            })
+            await promptEntered
+            obs.onEvent({
+              sessionId: SID,
+              runId: `run-${mode}`,
+              kind: 'approval_resolved',
+              ts: 2,
+              requestId,
+              approvalResolved: {
+                requestId,
+                toolName: 'bash',
+                outcome: 'approved_once',
+                choice: 'once',
+              },
+            })
+          }
+          releasePrompt()
+          await obs.onSettled()
+          const resolvedCall = calls.find((c) => c.hook === 'approvalResolved')
+          assert.ok(resolvedCall, `${mode}: approvalResolved hook was not invoked`)
+          assert.equal(resolvedCall.ctx.event.answeredFromChannel, mode === 'channel')
+          assert.deepEqual(resolvedCall.ctx.event.meta, meta, `${mode}: meta was dropped`)
+          if (mode === 'desktop') {
+            assert.ok(
+              String(resolvedCall.ctx.event.text).includes('已在桌面端通过审批'),
+              'desktop: resolution receipt text missing',
+            )
+          } else {
+            assert.equal(resolvedCall.ctx.event.text, '', 'channel text reply must not resend receipt')
+          }
+        } finally {
+          if (mode === 'channel') approvalUi.endApprovalRunContext(SID)
+          delete approvalHooks.onPrompt
+        }
+      }
+      await runRace('desktop')
+      await runRace('channel')
+    })
   } finally {
     unregister('channel.send_file')
     await manager.shutdownChannelManager()
@@ -540,29 +660,14 @@ const ports = {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// B. The four SHIPPED adapters' real hooks objects with mocked transports.
+// B. The three SHIPPED adapters' real hooks objects with mocked transports.
 // ════════════════════════════════════════════════════════════════════════════
 {
   const root = mkroot('fatiao-agentbridge-real-')
-  const captured = { qq: [], signal: [], telegram: [], wechat: [] }
+  const captured = { qq: [], telegram: [], wechat: [] }
   const dataDir = (ch) => join(root, 'bots', 'channels', ch)
   for (const ch of Object.keys(captured)) mkdirSync(dataDir(ch), { recursive: true })
   writeGatewayOff(root)
-  // Signal's hooks read the real per-account bots.json from its dataDir.
-  writeJson(join(dataDir('signal'), 'bots.json'), {
-    version: 1,
-    nextNum: 2,
-    bots: [
-      {
-        id: 'acc1',
-        label: 'Signal test',
-        enabled: true,
-        createdAt: Date.now(),
-        account: '+15550001111',
-        hasAccount: true,
-      },
-    ],
-  })
 
   const qqBot = {
     id: 'acc1',
@@ -610,13 +715,6 @@ const ports = {
         isDeniedSendPath: () => false,
         passiveUsable: () => true,
       },
-    }),
-    signal: realHookModules.signal.createHooks({
-      dataDir: dataDir('signal'),
-      readPackConfig: () => ({ enabled: true }),
-      readChannelConfig: () => ({ enabled: true }),
-      log: () => {},
-      outbox: { enqueue: (_dir, entry) => (captured.signal.push(entry), 1) },
     }),
     telegram: realHookModules.telegram.createHooks({
       dataRoot: root,

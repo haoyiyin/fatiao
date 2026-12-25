@@ -30,10 +30,15 @@ import {
   type ChannelRuntimeLike,
 } from './manager'
 import {
+  buildChannelApprovalButtons,
   clearChannelApproval,
   clearSessionChannelApprovals,
+  formatChannelApprovalMarkdown,
   formatChannelApprovalPrompt,
+  formatChannelApprovalResolved,
   registerChannelApproval,
+  resolveApprovalLocale,
+  takeChannelApprovalMessageMeta,
 } from './approvalBridge'
 
 interface ChannelHooks {
@@ -293,29 +298,53 @@ export function createChannelRunObserver(opts: {
             request,
           })
         }
-        const text = formatChannelApprovalPrompt(request)
-        enqueue(() => hooks.approvalPrompt?.(makeHookCtx({ request, text })))
+        const locale = resolveApprovalLocale()
+        const buttons = buildChannelApprovalButtons(request, locale)
+        const text = formatChannelApprovalPrompt(request, locale)
+        const interactiveText = formatChannelApprovalPrompt(request, locale, {
+          interactiveButtons: true,
+        })
+        const markdownText = formatChannelApprovalMarkdown(request, locale)
+        enqueue(() =>
+          hooks.approvalPrompt?.(
+            makeHookCtx({ request, text, interactiveText, markdownText, buttons, locale }),
+          ),
+        )
         return
       }
       if (event.kind === 'approval_resolved' && event.approvalResolved) {
         const resolved = event.approvalResolved
         const prev = clearChannelApproval(resolved.requestId)
-        if (prev && !prev.answeredFromChannel) {
-          let text = ''
-          if (resolved.outcome === 'timeout') {
-            text = '审批已超时，已自动拒绝。'
-          } else if (
-            resolved.outcome === 'approved_once' ||
-            resolved.outcome === 'approved_session' ||
-            resolved.outcome === 'approved_always'
-          ) {
-            text = '已在桌面端通过审批，继续执行。'
-          } else if (resolved.outcome === 'denied') {
-            text = '已在桌面端拒绝审批。'
-          }
-          if (text) {
-            enqueue(() => hooks.approvalResolved?.(makeHookCtx({ resolved, text })))
-          }
+        if (!prev) return
+        if (!prev.answeredFromChannel) {
+          enqueue(() => {
+            const meta = takeChannelApprovalMessageMeta(resolved.requestId) ?? prev.meta
+            const text = formatChannelApprovalResolved(resolved.outcome)
+            if (text || meta) {
+              return hooks.approvalResolved?.(
+                makeHookCtx({
+                  resolved,
+                  text,
+                  answeredFromChannel: false,
+                  meta,
+                }),
+              )
+            }
+          })
+        } else if (!prev.answeredViaAction) {
+          enqueue(() => {
+            const meta = takeChannelApprovalMessageMeta(resolved.requestId) ?? prev.meta
+            if (meta) {
+              return hooks.approvalResolved?.(
+                makeHookCtx({
+                  resolved,
+                  text: '',
+                  answeredFromChannel: true,
+                  meta,
+                }),
+              )
+            }
+          })
         }
         return
       }
@@ -430,7 +459,7 @@ export function registerChannelTools(): void {
   register({
     name: 'channel.send_file',
     description:
-      '在当前外部渠道会话（QQ、Signal、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
+      '在当前外部渠道会话（QQ、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
     schema: SendFileSchema,
     fn: async (args: unknown) => {
       const sessionId = getCurrentAgentSessionId()

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // channelUiConsistency.selfcheck — the channel seam after the `agents` pack died.
 //
-// #251 folded the four channel adapters into the host (`src/main/bots/channels/`)
+// #251 folded the three channel adapters into the host (`src/main/bots/channels/`)
 // and deleted the pack. The cross-channel gate that used to police the pack's
 // single `ui/client.js` now polices the opposite: there must be NO pack UI and NO
 // pack metadata left, the desktop renders channels itself, and the packaged
@@ -10,9 +10,9 @@
 //   1. no channel pack, no `agents` pack: `resources/plugins/<id>` must not exist,
 //      and nothing under `bots/channels/` may be a plugin (`plugin.json`,
 //      `backend.js`, `ui/client.js` would re-open the retired pack path);
-//   2. `staticChannels.ts` statically imports all four adapters — the packaged
+//   2. `staticChannels.ts` statically imports all three adapters — the packaged
 //      main is ONE rollup file with no `channels/` tree on disk, so a missing
-//      static import = five channels silently absent from the build;
+//      static import = three channels silently absent from the build;
 //   3. `SHIPPED_CHANNEL_IDS` === `manager.SHIPPED_CHANNELS` === the directories,
 //      so the build, the manager and the disk cannot drift;
 //   4. one QR vocabulary: the wire is `qr:{size,rows}`, the channels root owns the
@@ -34,7 +34,7 @@ const DESKTOP = resolve(HERE, '..', '..')
 const REPO = resolve(DESKTOP, '..', '..')
 const PACKS = join(DESKTOP, 'resources', 'plugins')
 const CHANNELS = join(HERE, 'bots', 'channels')
-const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
+const CHANNEL_IDS = ['qq', 'telegram', 'wechat']
 
 let pass = 0
 let fail = 0
@@ -60,9 +60,10 @@ const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s
 
 // ── (1) no pack survives ────────────────────────────────────────────────────
 
-for (const id of [...CHANNEL_IDS, 'feishu', 'agents', 'agent-bot']) {
+for (const id of [...CHANNEL_IDS, 'feishu', 'signal', 'agents', 'agent-bot']) {
   ok(!existsSync(join(PACKS, id)), `resources/plugins/${id} must not exist`)
 }
+ok(!existsSync(join(CHANNELS, 'signal')), 'the removed signal adapter directory must not exist')
 for (const banned of ['plugin.json', 'backend.js', 'ui', 'locales.json']) {
   ok(!existsSync(join(CHANNELS, banned)), `bots/channels/${banned} must not exist (no pack metadata)`)
 }
@@ -71,7 +72,7 @@ for (const id of CHANNEL_IDS) {
   ok(!existsSync(join(CHANNELS, id, 'ui')), `${id}: no ui/ dir`)
 }
 
-// ── (2) the packaged build still ships four adapters ────────────────────────
+// ── (2) the packaged build still ships three adapters ───────────────────────
 
 {
   const statics = stripComments(read(join(CHANNELS, 'staticChannels.ts')))
@@ -100,7 +101,7 @@ for (const id of CHANNEL_IDS) {
     .sort()
   ok(
     JSON.stringify(disk) === JSON.stringify(CHANNEL_IDS),
-    'the channel directories are exactly the four shipped ids',
+    'the channel directories are exactly the three shipped ids',
     disk.join(', '),
   )
   ok(
@@ -115,7 +116,7 @@ for (const id of CHANNEL_IDS) {
   )
   ok(
     Object.keys(statics.STATIC_CHANNELS).sort().join(',') === CHANNEL_IDS.join(','),
-    'STATIC_CHANNELS must carry exactly the four module namespaces',
+    'STATIC_CHANNELS must carry exactly the three module namespaces',
   )
   for (const id of CHANNEL_IDS) {
     const mod = statics.STATIC_CHANNELS[id]
@@ -161,7 +162,7 @@ for (const id of CHANNEL_IDS) {
   ok(manager.isRendererChannelMethod('botsAddAll') === false, 'botsAddAll is not a real adapter method')
   ok(manager.isRendererChannelMethod('toString') === false, 'Object.prototype names are refused')
 
-  // Every real PORT A method declared by the four shipped adapters must be
+  // Every real PORT A method declared by the three shipped adapters must be
   // reachable; a missing one turns the matching UI button into a refusal.
   const expectedMethods = [
     'status',
@@ -186,13 +187,12 @@ for (const id of CHANNEL_IDS) {
     'openLoginUrl',
     'openBotFather',
     'openPlatform',
-    'runtimeInstall',
-    'runtimeDelete',
     'sync',
     'drainOutbox',
   ]
   const missingExpected = expectedMethods.filter((name) => !methods.includes(name))
   ok(missingExpected.length === 0, 'every required adapter PORT A method is allowlisted', missingExpected.join(', '))
+  ok(!methods.includes('runtimeInstall') && !methods.includes('runtimeDelete'), 'removed signal runtime methods are not allowlisted')
   const discovered = new Set()
   for (const id of CHANNEL_IDS) {
     const source = read(join(CHANNELS, id, 'index.js'))
@@ -220,7 +220,8 @@ for (const id of CHANNEL_IDS) {
   ok(!/runtime\.service\(/.test(ipc), 'the IPC handler must not call an adapter directly')
   ok(/hostRequire:\s*async \(id\)/.test(ipc) && /id === 'electron'/.test(ipc) && /\{ shell \}/.test(ipc), 'hostRequire exposes electron.shell for openExternal services')
   ok(/channels:changed/.test(ipc), 'channel mutations broadcast channels:changed')
-  ok(/MUTATING_CHANNEL_METHODS/.test(ipc) && /'botsUpdate'/.test(ipc) && /'runtimeInstall'/.test(ipc), 'mutating service methods are broadcast')
+  ok(/MUTATING_CHANNEL_METHODS/.test(ipc) && /'botsUpdate'/.test(ipc) && /'pairCancel'/.test(ipc), 'mutating service methods are broadcast')
+  ok(!/'runtimeInstall'|'runtimeDelete'/.test(ipc), 'removed signal runtime methods are not mutating/broadcast')
   const preload = read(join(DESKTOP, 'src', 'preload', 'index.ts'))
   ok(/channels:\s*\{/.test(preload), 'preload exposes a `channels` block')
   ok(/channels:changed/.test(preload) && /onChanged:/.test(preload), 'preload exposes channels.onChanged on channels:changed')

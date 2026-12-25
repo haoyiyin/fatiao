@@ -162,7 +162,7 @@ export interface SessionIndexEntry {
   botId?: string
   /**
    * Per-session explicit model pick from the composer. Persisted so external
-   * channel runs (QQ / WeChat / Telegram / Signal) honour the same model the
+   * channel runs (QQ / WeChat / Telegram) honour the same model the
    * user selected in the desktop chat, not just the bot default / global last.
    * Cleared by deleting the field (never written as null).
    */

@@ -294,23 +294,23 @@ try {
   await check('B2 parseChannelApprovalReply recognizes all reply forms', () => {
     const opts = { allowSession: true, allowPermanent: true }
     const once = [
-      '1', '允许', '本次允许', '允许一次', '同意', '批准', '通过', '放行', '确认',
+      '1', '允许', '允許', '本次允许', '本次允許', '允许一次', '同意', '批准', '通过', '放行', '确认',
       '好', '好的', '可以', '行', 'y', 'yes', 'ok', 'allow', 'approve',
       '/approve', '/allow', '/yes', '1.',
     ]
     for (const text of once) {
       assert.deepEqual(approvalBridge.parseChannelApprovalReply(text, opts), { matched: true, choice: 'once' }, text)
     }
-    const session = ['2', '本会话允许', '会话允许', '本会话', '本次会话允许', 'session', '/approve session']
+    const session = ['2', '本会话允许', '会话允许', '本会话', '本次会话允许', '本工作階段允許', '本工作階段', 'session', '/approve session']
     for (const text of session) {
       assert.deepEqual(approvalBridge.parseChannelApprovalReply(text, opts), { matched: true, choice: 'session' }, text)
     }
-    const always = ['3', '始终允许', '永久允许', '总是允许', 'always', '/approve always']
+    const always = ['3', '始终允许', '永久允许', '总是允许', '始終允許', 'always', '/approve always']
     for (const text of always) {
       assert.deepEqual(approvalBridge.parseChannelApprovalReply(text, opts), { matched: true, choice: 'always' }, text)
     }
     const deny = [
-      '0', '拒绝', '不同意', '不允许', '不通过', '否', '不', '取消',
+      '0', '拒绝', '拒絕', '不同意', '不允许', '不允許', '不通过', '否', '不', '取消',
       'n', 'no', 'deny', 'reject', '/deny', '/reject', '/no',
     ]
     for (const text of deny) {
@@ -404,11 +404,11 @@ try {
     {
       const sid = 's-deny-reason'
       const { promise, request } = await openPendingApproval({ sessionId: sid })
-      approvalBridge.registerChannelApproval({ sessionId: sid, channel: 'signal', botId: 's1', peerKey: 'p3', request })
+      approvalBridge.registerChannelApproval({ sessionId: sid, channel: 'qq', botId: 'q1', peerKey: 'p3', request })
       const r = approvalBridge.tryHandleChannelApprovalReply({
         sessionId: sid,
-        channel: 'signal',
-        botId: 's1',
+        channel: 'qq',
+        botId: 'q1',
         peerKey: 'p3',
         text: '拒绝 不要修改',
       })
@@ -491,6 +491,222 @@ try {
     })
     assert.equal(r.handled, false)
     assert.equal(approvalBridge.clearChannelApproval(requestId), null)
+  })
+
+  await check('C6 approval locale resolution covers BCP-47 aliases and fallbacks', () => {
+    const r = approvalBridge.resolveApprovalLocale
+    assert.equal(r('zh_TW'), 'zh-hant')
+    assert.equal(r('zh-HK'), 'zh-hant')
+    assert.equal(r('zh-Hant-TW'), 'zh-hant')
+    assert.equal(r('zh_CN'), 'zh')
+    assert.equal(r('zh-SG'), 'zh')
+    assert.equal(r('zh-Hans'), 'zh')
+    assert.equal(r('en-US'), 'en')
+    assert.equal(r('ja_JP'), 'ja')
+    assert.equal(r('ko'), 'ko')
+    assert.equal(r('ru-RU'), 'ru')
+    assert.equal(r('vi'), 'vi')
+    assert.equal(r('ar-SA'), 'ar')
+    assert.equal(r('es-MX'), 'es')
+    assert.equal(r('fr-FR'), 'en')
+    assert.equal(r(''), 'zh')
+    assert.equal(r(null), 'zh')
+    const prev = process.env['FATIAO_UI_LOCALE']
+    process.env['FATIAO_UI_LOCALE'] = 'es-ES'
+    try {
+      assert.equal(r(), 'es')
+    } finally {
+      if (prev === undefined) delete process.env['FATIAO_UI_LOCALE']
+      else process.env['FATIAO_UI_LOCALE'] = prev
+    }
+  })
+
+  await check('C7 all 9 locales render copy, <=10-unit button labels and bounded callback data', () => {
+    const locales = ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
+    const req = sampleRequest({ requestId: 'req-123' })
+    for (const locale of locales) {
+      const prompt = approvalBridge.formatChannelApprovalPrompt(req, locale)
+      const interactive = approvalBridge.formatChannelApprovalPrompt(req, locale, { interactiveButtons: true })
+      const markdown = approvalBridge.formatChannelApprovalMarkdown(req, locale)
+      const resolved = approvalBridge.formatChannelApprovalResolved('timeout', locale)
+      assert.ok(prompt.trim().length > 0, `${locale}: empty prompt`)
+      assert.ok(interactive.trim().length > 0, `${locale}: empty interactive prompt`)
+      assert.ok(markdown.includes('**'), `${locale}: markdown header missing`)
+      assert.ok(resolved.trim().length > 0, `${locale}: empty timeout copy`)
+      assert.ok(prompt.includes('Run shell command'), `${locale}: title missing`)
+      assert.ok(prompt.includes('bash'), `${locale}: tool missing`)
+      assert.ok(!prompt.includes('| ---'), `${locale}: markdown table leaked`)
+      if (locale !== 'zh' && locale !== 'zh-hant') {
+        assert.equal(prompt.includes('需要审批'), false, `${locale}: simplified Chinese header leaked`)
+        assert.equal(prompt.includes('工具：'), false, `${locale}: simplified Chinese label leaked`)
+      }
+      if (!['zh', 'zh-hant', 'ja'].includes(locale)) {
+        assert.equal(/[\u4e00-\u9fff]/.test(prompt), false, `${locale}: unexpected Chinese copy`)
+        assert.equal(/[\u4e00-\u9fff]/.test(resolved), false, `${locale}: unexpected Chinese resolution`)
+      }
+      const buttons = approvalBridge.buildChannelApprovalButtons(req, locale)
+      assert.deepEqual(buttons.map((b) => b.choice), ['once', 'session', 'always', 'deny'])
+      for (const b of buttons) {
+        assert.ok(b.label.length > 0 && b.label.length <= 10, `${locale}: label ${b.label} > 10`)
+        assert.ok(b.visitedLabel.length > 0 && b.visitedLabel.length <= 10, `${locale}: visited ${b.visitedLabel} > 10`)
+        assert.ok(Buffer.byteLength(b.callbackData, 'utf8') <= 64, `${locale}: callback data too long`)
+        assert.ok(b.unsupportTips.trim().length > 0, `${locale}: unsupportTips missing`)
+        const parsed = approvalBridge.parseApprovalCallbackData(b.callbackData)
+        assert.equal(parsed?.choice, b.choice, `${locale}: callback choice mismatch`)
+      }
+    }
+    const limited = approvalBridge.buildChannelApprovalButtons(
+      sampleRequest({ requestId: 'req-limited', allowSession: false, allowPermanent: false }),
+      'en',
+    )
+    assert.deepEqual(limited.map((b) => b.choice), ['once', 'deny'])
+    assert.equal(limited[0].style, 'primary')
+    assert.equal(limited[1].style, 'danger')
+    assert.equal(limited[0].replyCommand, '1')
+    assert.equal(limited[1].replyCommand, '0')
+  })
+
+  await check('C7b markdown prompt uses replyButtons in zh and en while plain prompt keeps replyPlain', () => {
+    const req = sampleRequest({ requestId: 'req-markdown-copy' })
+    const zhMd = approvalBridge.formatChannelApprovalMarkdown(req, 'zh')
+    const enMd = approvalBridge.formatChannelApprovalMarkdown(req, 'en')
+    assert.ok(zhMd.includes('请点击下方按钮，或回复：'), 'zh markdown missing replyButtons copy')
+    assert.ok(!zhMd.split('\n').includes('请回复：'), 'zh markdown still uses replyPlain')
+    assert.ok(enMd.includes('Tap a button below, or reply:'), 'en markdown missing replyButtons copy')
+    assert.ok(!enMd.split('\n').includes('Reply with:'), 'en markdown still uses replyPlain')
+    assert.ok(
+      approvalBridge.formatChannelApprovalPrompt(req, 'zh').split('\n').includes('请回复：'),
+      'zh plain prompt must keep replyPlain',
+    )
+    assert.ok(
+      approvalBridge.formatChannelApprovalPrompt(req, 'en').split('\n').includes('Reply with:'),
+      'en plain prompt must keep replyPlain',
+    )
+  })
+
+  await check('C8 non-ASCII/long request ids map through short callback tokens', () => {
+    const id = `请求-${'x'.repeat(80)}`
+    const req = sampleRequest({ requestId: id })
+    assert.ok(Buffer.byteLength(id, 'utf8') > 56)
+    const first = approvalBridge.buildChannelApprovalButtons(req, 'en')
+    const second = approvalBridge.buildChannelApprovalButtons(req, 'en')
+    assert.equal(first[0].callbackData, second[0].callbackData, 'token must be stable for one request')
+    assert.ok(Buffer.byteLength(first[0].callbackData, 'utf8') <= 64)
+    const parsed = approvalBridge.parseApprovalCallbackData(first[0].callbackData)
+    assert.equal(parsed?.choice, 'once')
+    const res = approvalBridge.tryHandleChannelApprovalAction({
+      sessionId: 'missing-session',
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'p1',
+      callbackData: first[0].callbackData,
+      locale: 'en',
+    })
+    assert.equal(res.handled, true)
+    assert.equal(res.resolved, false)
+    assert.equal(res.requestId, id)
+    assert.ok(res.replyText.includes('expired'))
+  })
+
+  await check('C9 callback action resolves with metadata, enforces identity and reports stale clicks', async () => {
+    resetApproval()
+    const sid = 's-action-1'
+    const { promise, requestId, request } = await openPendingApproval({ sessionId: sid })
+    approvalBridge.registerChannelApproval({
+      sessionId: sid,
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'chat:42',
+      request,
+    })
+    const meta = { chatId: '42', messageThreadId: 0, messageId: 777, promptText: 'prompt' }
+    approvalBridge.setChannelApprovalMessageMeta(requestId, meta)
+    const buttons = approvalBridge.buildChannelApprovalButtons(request, 'en')
+    const onceBtn = buttons.find((b) => b.choice === 'once')
+    assert.ok(onceBtn)
+    const wrong = approvalBridge.tryHandleChannelApprovalAction({
+      sessionId: sid,
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'chat:43',
+      callbackData: onceBtn.callbackData,
+      locale: 'en',
+    })
+    assert.equal(wrong.handled, false)
+    assert.equal(approvalUi.pendingApprovalCount(sid), 1)
+    const res = approvalBridge.tryHandleChannelApprovalAction({
+      sessionId: sid,
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'chat:42',
+      callbackData: onceBtn.callbackData,
+      locale: 'en',
+    })
+    assert.equal(res.handled, true)
+    assert.equal(res.resolved, true)
+    assert.equal(res.requestId, requestId)
+    assert.equal(res.answeredViaAction, true)
+    assert.ok(res.replyText.includes('Allowed'))
+    assert.deepEqual(res.meta, meta)
+    assert.equal((await promise).outcome, 'approved_once')
+    assert.equal(
+      approvalBridge.takeChannelApprovalMessageMeta(requestId),
+      undefined,
+      'callback action must consume the side-map metadata',
+    )
+    const cleared = approvalBridge.clearChannelApproval(requestId)
+    assert.deepEqual(cleared, { answeredFromChannel: true, answeredViaAction: true, meta })
+    const late = approvalBridge.tryHandleChannelApprovalAction({
+      sessionId: sid,
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'chat:42',
+      callbackData: onceBtn.callbackData,
+      locale: 'en',
+    })
+    assert.equal(late.handled, true)
+    assert.equal(late.resolved, false)
+    assert.ok(late.replyText.includes('expired'))
+  })
+
+  await check('C10 side-map metadata survives entry clearing, is taken once, capped and reset', () => {
+    resetApproval()
+    const rid = 'req-meta-race'
+    const req = sampleRequest({ requestId: rid })
+    approvalBridge.registerChannelApproval({
+      sessionId: 's-meta-race',
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'p1',
+      request: req,
+    })
+    assert.deepEqual(approvalBridge.clearChannelApproval(rid), { answeredFromChannel: false })
+    const meta = { chatId: '42', messageId: 777 }
+    approvalBridge.setChannelApprovalMessageMeta(rid, meta)
+    meta.messageId = 0
+    assert.deepEqual(
+      approvalBridge.takeChannelApprovalMessageMeta(rid),
+      { chatId: '42', messageId: 777 },
+      'meta must survive clearChannelApproval and be copied on write',
+    )
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta(rid), undefined, 'take must consume')
+
+    approvalBridge.setChannelApprovalMessageMeta('', { messageId: 1 })
+    approvalBridge.setChannelApprovalMessageMeta('req-array-meta', [])
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('req-array-meta'), undefined)
+
+    approvalBridge.__resetChannelApprovalBridgeForTest()
+    for (let i = 0; i < 256; i++) {
+      approvalBridge.setChannelApprovalMessageMeta(`cap-${i}`, { messageId: i })
+    }
+    approvalBridge.setChannelApprovalMessageMeta('cap-256', { messageId: 256 })
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('cap-0'), undefined, 'oldest meta must evict')
+    assert.deepEqual(approvalBridge.takeChannelApprovalMessageMeta('cap-1'), { messageId: 1 })
+    assert.deepEqual(approvalBridge.takeChannelApprovalMessageMeta('cap-256'), { messageId: 256 })
+
+    approvalBridge.setChannelApprovalMessageMeta('req-reset', { messageId: 9 })
+    approvalBridge.__resetChannelApprovalBridgeForTest()
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('req-reset'), undefined, 'reset must clear side map')
   })
 
   // ══════════════════════════════════════════════════════════════════════

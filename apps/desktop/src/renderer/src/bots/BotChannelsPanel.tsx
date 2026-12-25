@@ -1,6 +1,6 @@
 /**
- * Bot Config ▸ Channels — real configuration and pairing for the five shipped
- * IM channels (QQ, WeChat, Telegram, Signal).
+ * Bot Config ▸ Channels — real configuration and pairing for the three shipped
+ * IM channels (QQ, WeChat, Telegram).
  *
  * Every status label is honest: a bound shell without credentials/login reads
  * `setup_required`, never `connected`. Secrets are only ever typed into
@@ -24,7 +24,6 @@ const { TextArea } = Input
 export type ChannelUiStatus =
   | 'connected'
   | 'waiting_qr'
-  | 'downloading'
   | 'connecting'
   | 'error'
   | 'paused'
@@ -33,14 +32,6 @@ export type ChannelUiStatus =
 interface QrMatrixLike {
   size: number
   rows: string[]
-}
-
-type ChannelRuntimeLike = {
-  supported?: boolean
-  ready?: boolean
-  progress?: unknown
-  downloadBytes?: number
-  [key: string]: unknown
 }
 
 type ChannelPairingLike = {
@@ -56,7 +47,6 @@ interface ChannelDetailLike {
   state?: string
   qr?: QrMatrixLike | null
   pairing?: ChannelPairingLike
-  runtime?: ChannelRuntimeLike | null
   bots?: ChannelAccountView[]
   accounts?: ChannelAccountView[]
   [key: string]: unknown
@@ -70,7 +60,6 @@ type AccountLike = Partial<ChannelAccountView> & {
 const CHANNEL_STATUS_KEYS: Record<ChannelUiStatus, string> = {
   connected: 'bot.channels.status.connected',
   waiting_qr: 'bot.channels.status.waiting_qr',
-  downloading: 'bot.channels.status.downloading',
   connecting: 'bot.channels.status.connecting',
   error: 'bot.channels.status.error',
   paused: 'bot.channels.status.paused',
@@ -91,13 +80,11 @@ const SETUP_KEYS: Record<string, string> = {
   qq: 'bot.channels.setup.qq',
   wechat: 'bot.channels.setup.wechat',
   telegram: 'bot.channels.setup.telegram',
-  signal: 'bot.channels.setup.signal',
 }
 
 const STATUS_COLOR: Record<ChannelUiStatus, string> = {
   connected: 'success',
   waiting_qr: 'processing',
-  downloading: 'processing',
   connecting: 'processing',
   error: 'error',
   paused: 'default',
@@ -179,8 +166,6 @@ export function classifyChannelStatus(
     return 'waiting_qr'
   }
 
-  const runtime = asRecord(detail?.runtime)
-  if (state === 'downloading' || Boolean(runtime?.progress)) return 'downloading'
   if (state === 'connecting' || state === 'starting' || state === 'reconnecting') {
     return 'connecting'
   }
@@ -1172,380 +1157,10 @@ function TelegramConfig({
   )
 }
 
-interface SignalRuntimeLike extends ChannelRuntimeLike {
-  supported?: boolean
-  ready?: boolean
-  progress?: { phase?: string; label?: string; percent?: number } | null
-  downloadBytes?: number
-}
-
-interface SignalStatusValue {
-  qr?: QrMatrixLike | null
-  pairing?: (ChannelPairingLike & { botId?: string }) | null
-  runtime?: SignalRuntimeLike | null
-  bots?: Array<{ id?: string; hasAccount?: boolean; connected?: boolean }>
-}
-
-interface SignalPairingResult {
-  status?: string
-  botId?: string
-  draftId?: string
-  adopted?: boolean
-  qr?: QrMatrixLike | null
-}
-
-function extractSignalQr(status: SignalStatusValue | null | undefined): QrMatrixLike | null {
-  if (!status) return null
-  if (status.qr && isQrMatrix(status.qr)) return status.qr
-  if (status.pairing?.qr && isQrMatrix(status.pairing.qr)) return status.pairing.qr
-  return null
-}
-
-function SignalConfig({
-  botId,
-  account,
-  accountId,
-  detail,
-  locale,
-  onChanged,
-  onPairedComplete,
-  changeSeq,
-  registerStop,
-}: ConfigProps): JSX.Element {
-  const { message } = App.useApp()
-  const flow = useChannelFlow()
-  useStopRegistration(flow.stopAll, registerStop)
-  const [runtime, setRuntime] = useState<SignalRuntimeLike | null>(
-    (detail?.runtime as SignalRuntimeLike | undefined) || null,
-  )
-  const [dmPolicy, setDmPolicy] = useState<'allowlist' | 'open'>(
-    account?.dmPolicy === 'open' ? 'open' : 'allowlist',
-  )
-  const [allowedText, setAllowedText] = useState(allowlistToText(account?.allowedUserIds))
-  const [installing, setInstalling] = useState(false)
-  const [sawProgress, setSawProgress] = useState(false)
-  const sawProgressRef = useRef(false)
-  const [pair, setPair] = useState<{
-    active: boolean
-    qr: QrMatrixLike | null
-    phase: string
-    error: string
-  }>({ active: false, qr: null, phase: 'wait', error: '' })
-  const sawPairingRef = useRef(false)
-  const runtimePollRef = useRef(false)
-  const [busy, setBusy] = useState('')
-
-  const pollRuntime = async (flowId: number): Promise<void> => {
-    if (flow.pollBusyRef.current) return
-    flow.pollBusyRef.current = true
-    try {
-      const res = await runService<SignalStatusValue>('signal', 'status', {})
-      if (!flow.aliveRef.current || flow.flowRef.current !== flowId) return
-      if (!res.ok || !res.value) return
-      const rt = res.value.runtime || null
-      setRuntime(rt)
-      if (rt?.progress) {
-        sawProgressRef.current = true
-        setSawProgress(true)
-      }
-      if (rt?.ready) {
-        runtimePollRef.current = false
-        flow.stopAll()
-        setInstalling(false)
-        onChanged()
-        return
-      }
-      if (sawProgressRef.current && !rt?.progress) {
-        runtimePollRef.current = false
-        flow.stopAll()
-        setInstalling(false)
-        onChanged()
-      }
-    } finally {
-      flow.pollBusyRef.current = false
-    }
-  }
-
-  const startRuntimePoll = (flowId: number): void => {
-    if (runtimePollRef.current) return
-    runtimePollRef.current = true
-    flow.every(() => void pollRuntime(flowId), 800)
-  }
-
-  useEffect(() => {
-    let alive = true
-    void runService<SignalStatusValue>('signal', 'status', {}).then((res) => {
-      if (!alive || !res.ok || !res.value) return
-      if (res.value.runtime) {
-        setRuntime(res.value.runtime)
-        if (res.value.runtime.progress && !res.value.runtime.ready) {
-          sawProgressRef.current = true
-          setSawProgress(true)
-          setInstalling(true)
-          startRuntimePoll(flow.flowRef.current)
-        }
-      }
-    })
-    return () => {
-      alive = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId])
-
-  useEffect(() => {
-    let alive = true
-    void runService<{ text?: string; dmPolicy?: string }>('signal', 'allowlistText', {
-      botId: accountId,
-    }).then((res) => {
-      if (!alive || !res.ok || !res.value) return
-      if (res.value.dmPolicy === 'open' || res.value.dmPolicy === 'allowlist') {
-        setDmPolicy(res.value.dmPolicy)
-      }
-      if (res.value.text !== undefined) setAllowedText(allowlistToText(res.value.text))
-    })
-    return () => {
-      alive = false
-    }
-  }, [accountId])
-
-  const installRuntime = async (): Promise<void> => {
-    const flowId = flow.begin()
-    runtimePollRef.current = false
-    sawProgressRef.current = false
-    setSawProgress(false)
-    setInstalling(true)
-    setBusy('runtime')
-    try {
-      const res = await runService<SignalStatusValue>('signal', 'runtimeInstall', {})
-      if (!flow.aliveRef.current || flow.flowRef.current !== flowId) return
-      if (!res.ok) {
-        setInstalling(false)
-        message.error(res.message || t(locale, 'bot.channels.actionFailed'))
-        return
-      }
-      if (res.value?.runtime) {
-        setRuntime(res.value.runtime)
-        if (res.value.runtime.progress) {
-          sawProgressRef.current = true
-          setSawProgress(true)
-        }
-      }
-      startRuntimePoll(flowId)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const pollPairing = async (flowId: number): Promise<void> => {
-    if (flow.pollBusyRef.current) return
-    flow.pollBusyRef.current = true
-    try {
-      const [statusRes, pairRes] = await Promise.all([
-        runService<SignalStatusValue>('signal', 'status', {}),
-        runService<SignalPairingResult>('signal', 'pairingResult', {}),
-      ])
-      if (!flow.aliveRef.current || flow.flowRef.current !== flowId) return
-      const statusValue = statusRes.ok ? statusRes.value : null
-      const pairValue = pairRes.ok ? pairRes.value : null
-      if (statusValue?.runtime) setRuntime(statusValue.runtime)
-      const qr = extractSignalQr(statusValue)
-      const hasPairing = Boolean(statusValue?.pairing) || Boolean(qr)
-      if (hasPairing) sawPairingRef.current = true
-      if (qr) setPair((prev) => ({ ...prev, qr }))
-
-      if (lower(pairValue?.status) === 'confirmed') {
-        const adoptedId = typeof pairValue?.botId === 'string' ? pairValue.botId : ''
-        if (pairValue?.adopted === true && adoptedId && adoptedId !== accountId) {
-          try {
-            const raw = await window.api.channels.bind({ botId, channel: 'signal', accountId: adoptedId })
-            if (!flow.aliveRef.current) return
-            if (!isOkEnvelope(raw)) {
-              message.error(messageOf(raw) || t(locale, 'bot.channels.bindFailed'))
-              flow.stopAll()
-              return
-            }
-            flow.stopAll()
-            setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
-            message.success(t(locale, 'bot.channels.adopted'))
-            if (onPairedComplete) onPairedComplete()
-            else onChanged()
-            return
-          } catch (error) {
-            if (!flow.aliveRef.current) return
-            message.error(error instanceof Error ? error.message : t(locale, 'bot.channels.bindFailed'))
-            flow.stopAll()
-            return
-          }
-        }
-        flow.stopAll()
-        setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
-        if (onPairedComplete) onPairedComplete()
-        else onChanged()
-        return
-      }
-
-      if (sawPairingRef.current && !hasPairing) {
-        const row = statusValue?.bots?.find((item) => item.id === accountId)
-        if (row?.hasAccount || row?.connected) {
-          flow.stopAll()
-          setPair((prev) => ({ ...prev, active: false, qr: null, phase: 'confirmed' }))
-          if (onPairedComplete) onPairedComplete()
-          else onChanged()
-        }
-      }
-    } finally {
-      flow.pollBusyRef.current = false
-    }
-  }
-
-  useEffect(() => {
-    if (changeSeq && changeSeq > 0 && pair.active) {
-      void pollPairing(flow.flowRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [changeSeq])
-
-  const startPairing = async (): Promise<void> => {
-    const flowId = flow.begin()
-    sawPairingRef.current = false
-    setPair({ active: true, qr: null, phase: 'wait', error: '' })
-    setBusy('pair')
-    try {
-      const res = await runService<SignalStatusValue>('signal', 'pairStart', { botId: accountId })
-      if (!flow.aliveRef.current || flow.flowRef.current !== flowId) return
-      if (!res.ok) {
-        setPair((prev) => ({ ...prev, active: false, phase: 'error', error: res.message }))
-        message.error(res.message || t(locale, 'bot.channels.actionFailed'))
-        return
-      }
-      const qr = extractSignalQr(res.value)
-      if (qr || res.value?.pairing) sawPairingRef.current = true
-      if (res.value?.runtime) setRuntime(res.value.runtime)
-      setPair({ active: true, qr, phase: 'wait', error: '' })
-      flow.every(() => void pollPairing(flowId), 800)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const cancelPairing = async (): Promise<void> => {
-    flow.stopAll()
-    sawPairingRef.current = false
-    setPair((prev) => ({ ...prev, active: false, qr: null }))
-    const res = await runService('signal', 'pairCancel', { botId: accountId, keepDraft: true })
-    if (!flow.aliveRef.current) return
-    if (!res.ok) message.error(res.message || t(locale, 'bot.channels.actionFailed'))
-    else onChanged()
-  }
-
-  const savePolicy = async (): Promise<void> => {
-    setBusy('policy')
-    try {
-      const res = await runService('signal', 'globalSet', {
-        botId: accountId,
-        dmPolicy,
-        allowedUserIds: allowedText,
-      })
-      if (!flow.aliveRef.current) return
-      if (!res.ok) {
-        message.error(res.message || t(locale, 'bot.channels.saveFailed'))
-        return
-      }
-      message.success(t(locale, 'bot.channels.saved'))
-      onChanged()
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const progress = runtime?.progress || null
-  const downloadMB = Math.round((Number(runtime?.downloadBytes) || 0) / (1024 * 1024))
-
-  return (
-    <>
-      {runtime && runtime.supported === false ? (
-        <Alert type="warning" showIcon message={t(locale, 'bot.channels.unsupportedRuntime')} />
-      ) : null}
-
-      {runtime && runtime.supported !== false && !runtime.ready ? (
-        <div className="ft-bot-channel-section">
-          <Alert
-            type="info"
-            showIcon
-            message={t(locale, 'bot.channels.runtimeMissing', { size: downloadMB })}
-          />
-          <div className="ft-bot-channel-actions">
-            <Button
-              size="small"
-              loading={installing || busy === 'runtime'}
-              onClick={() => void installRuntime()}
-            >
-              {t(locale, 'bot.channels.installRuntime')}
-            </Button>
-          </div>
-          {progress ? (
-            <Text className="ft-bot-channel-meta">
-              {t(locale, 'bot.channels.runtimeProgress', {
-                percent: Math.max(0, Math.min(100, Math.round(Number(progress.percent) || 0))),
-              })}
-            </Text>
-          ) : sawProgress ? (
-            <Text className="ft-bot-channel-meta">{t(locale, 'bot.channels.runtimeProgress', { percent: 100 })}</Text>
-          ) : null}
-        </div>
-      ) : null}
-
-      {runtime?.ready ? (
-        <div className="ft-bot-channel-section">
-          <Text className="ft-bot-channel-meta">{t(locale, 'bot.channels.runtimeReady')}</Text>
-          <div className="ft-bot-channel-actions">
-            <Button
-              size="small"
-              loading={busy === 'pair' || pair.active}
-              onClick={() => void startPairing()}
-            >
-              {t(locale, 'bot.channels.scanToLink')}
-            </Button>
-            {pair.active ? (
-              <Button size="small" onClick={() => void cancelPairing()}>
-                {t(locale, 'common.cancel')}
-              </Button>
-            ) : null}
-          </div>
-          {pair.active || pair.qr || pair.phase === 'confirmed' || pair.phase === 'error' ? (
-            <div className="ft-bot-channel-section">
-              <QrMatrix qr={pair.qr} label={t(locale, 'bot.channels.qrHint')} />
-              {pair.qr ? <Text className="ft-bot-channel-meta">{t(locale, 'bot.channels.qrHint')}</Text> : null}
-              <Text className="ft-bot-channel-meta">
-                {t(locale, PHASE_KEYS[pair.phase] || PHASE_KEYS.wait)}
-              </Text>
-              {pair.phase === 'expired' ? (
-                <Text className="ft-bot-channel-meta">{t(locale, 'bot.channels.qrExpired')}</Text>
-              ) : null}
-              {pair.error ? <Alert type="error" showIcon message={pair.error} /> : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      <PolicyEditor
-        locale={locale}
-        dmPolicy={dmPolicy}
-        onDmPolicyChange={setDmPolicy}
-        allowedText={allowedText}
-        onAllowedTextChange={setAllowedText}
-        onSave={() => void savePolicy()}
-        saving={busy === 'policy'}
-      />
-    </>
-  )
-}
-
 function BoundChannelConfig(props: ConfigProps & { channel: string }): JSX.Element {
   if (props.channel === 'qq') return <QqConfig {...props} />
   if (props.channel === 'wechat') return <WechatConfig {...props} />
   if (props.channel === 'telegram') return <TelegramConfig {...props} />
-  if (props.channel === 'signal') return <SignalConfig {...props} />
   return <div className="ft-empty-line">{t(props.locale, 'bot.channels.empty')}</div>
 }
 

@@ -34,6 +34,7 @@ import {
   ERR_TRANSIENT,
   classifyError,
   mediaFileTypeForPath,
+  MSG_MARKDOWN,
   MSG_MEDIA,
   MSG_TEXT,
   PASSIVE_WINDOW_MS,
@@ -249,6 +250,54 @@ export async function sendText({
     }
   }
   return { chunks: planned.map((p) => p.text), sent: passiveSent + activeSent, passiveSent, activeSent }
+}
+
+/**
+ * Sends a QQ Markdown message (msg_type 2) with an optional command keyboard.
+ * The body carries `markdown.content` (never a top-level `content`). Passive
+ * replies that have gone stale downgrade to an active message once, matching
+ * `sendText`.
+ */
+export async function sendMarkdownWithKeyboard({
+  creds,
+  scope = 'c2c',
+  peer,
+  markdown,
+  keyboard,
+  msgId,
+  passive = true,
+  sleep,
+  signal,
+  log,
+}) {
+  const c = credsOf(creds)
+  const wait = typeof sleep === 'function' ? sleep : defaultSleep
+  let usePassive = Boolean(passive && msgId)
+  for (let attempt = 0; ; attempt++) {
+    const body = {
+      msg_type: MSG_MARKDOWN,
+      markdown: { content: String(markdown || '') },
+      ...(keyboard ? { keyboard } : {}),
+      ...(usePassive ? { msg_id: msgId, msg_seq: nextMsgSeq() } : {}),
+    }
+    try {
+      await sendBody({ creds: c, scope, peer, body, sleep: wait, signal, log })
+      return {
+        msg_type: MSG_MARKDOWN,
+        sent: 1,
+        passiveSent: usePassive ? 1 : 0,
+        activeSent: usePassive ? 0 : 1,
+      }
+    } catch (e) {
+      const lane = e?.lane ?? classifyError(e)
+      if (lane === ERR_PASSIVE_EXPIRED && usePassive && attempt === 0) {
+        log?.(`passive markdown reply refused (${describeSendError(e)}); resending as an active message`)
+        usePassive = false
+        continue
+      }
+      throw e
+    }
+  }
 }
 
 /**
