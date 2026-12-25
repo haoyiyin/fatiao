@@ -178,6 +178,14 @@ export type MessageKey =
   | 'oauth.fatiao.sendCode'
   | 'oauth.fatiao.resendCodeIn'
   | 'oauth.fatiao.codeSent'
+  | 'oauth.fatiao.codeSentExisting'
+  | 'oauth.fatiao.bindNewEmailHint'
+  | 'oauth.fatiao.linkExistingCodeHint'
+  | 'oauth.fatiao.bindEmailButton'
+  | 'oauth.fatiao.linkSteamButton'
+  | 'oauth.fatiao.linkSteamBusy'
+  | 'oauth.fatiao.linkSteamSuccess'
+  | 'oauth.fatiao.linkExistingSubmit'
   | 'oauth.fatiao.bindHint'
   | 'oauth.fatiao.loginHint'
   | 'oauth.fatiao.bindSubmit'
@@ -199,6 +207,7 @@ export type MessageKey =
   | 'oauth.fatiao.error.passwordMismatch'
   | 'oauth.fatiao.error.codeRequired'
   | 'oauth.fatiao.error.passwordRequired'
+  | 'oauth.fatiao.error.sendCodeFirst'
   | 'oauth.fatiao.error.E_EMAIL_TAKEN'
   | 'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND'
   | 'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED'
@@ -210,6 +219,10 @@ export type MessageKey =
   | 'oauth.fatiao.error.E_CODE_EXPIRED'
   | 'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED'
   | 'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED'
+  | 'oauth.fatiao.error.E_STEAM_ALREADY_LINKED'
+  | 'oauth.fatiao.error.E_IDENTITY_TAKEN'
+  | 'oauth.fatiao.error.E_NO_STEAM'
+  | 'oauth.fatiao.error.E_STATE_INVALID'
   | 'oauth.fatiao.topup.button'
   | 'oauth.fatiao.topup.title'
   | 'oauth.fatiao.topup.balance'
@@ -1716,7 +1729,15 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.sendCode': '发送验证码',
   'oauth.fatiao.resendCodeIn': '{seconds}s 后重发',
   'oauth.fatiao.codeSent': '验证码已发送到该邮箱，10 分钟内有效。',
-  'oauth.fatiao.bindHint': '把 FatiaoAI 账号绑定到你的 Steam 所有权，即可领取 $5 余额。',
+  'oauth.fatiao.codeSentExisting': '检测到该邮箱已注册 Fatiao AI，验证码已发送，输入验证码即可绑定（无需输入密码）',
+  'oauth.fatiao.bindNewEmailHint': '该邮箱尚未注册，请输入验证码并设置登录密码。',
+  'oauth.fatiao.linkExistingCodeHint': '检测到该邮箱已注册 Fatiao AI，输入邮箱验证码即可将当前 Steam 账号关联过去，无需输入密码（纯 Steam 空壳账号会自动安全合并）。',
+  'oauth.fatiao.bindEmailButton': '绑定邮箱',
+  'oauth.fatiao.linkSteamButton': '绑定当前 Steam',
+  'oauth.fatiao.linkSteamBusy': '正在绑定 Steam…',
+  'oauth.fatiao.linkSteamSuccess': '已绑定当前 Steam 账号',
+  'oauth.fatiao.linkExistingSubmit': '验证并绑定',
+  'oauth.fatiao.bindHint': '输入邮箱并获取验证码：新邮箱将设置密码并注册，已注册 Fatiao AI 的邮箱可直接用验证码绑定；永久 Steam 拥有者还可在 Fatiao Agent 中领取 $5 余额。',
   'oauth.fatiao.loginHint': '使用 FatiaoAI 邮箱和密码登录。',
   'oauth.fatiao.bindSubmit': '绑定并登录',
   'oauth.fatiao.loginSubmit': '登录',
@@ -1737,6 +1758,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.error.passwordMismatch': '两次输入的密码不一致',
   'oauth.fatiao.error.codeRequired': '请先输入收到的邮箱验证码。',
   'oauth.fatiao.error.passwordRequired': '请输入密码',
+  'oauth.fatiao.error.sendCodeFirst': '请先点击发送验证码',
   'oauth.fatiao.error.E_EMAIL_TAKEN': '该邮箱已被注册',
   'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': '该邮箱已绑定其他 Steam 账号',
   'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': '需要 Steam 所有权才能绑定',
@@ -1748,6 +1770,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_CODE_EXPIRED': '验证码已过期，请重新发送。',
   'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': '验证码邮件发送失败，请稍后重试。',
   'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': '服务端暂未配置发信服务，请稍后再试。',
+  'oauth.fatiao.error.E_STEAM_ALREADY_LINKED': '该账号已绑定其他 Steam 账号',
+  'oauth.fatiao.error.E_IDENTITY_TAKEN': '该 Steam 账号已绑定到另一个已有数据的 Fatiao AI 账号',
+  'oauth.fatiao.error.E_NO_STEAM': '未检测到已绑定的 Steam 账号',
+  'oauth.fatiao.error.E_STATE_INVALID': '登录会话已失效，请重试',
   'oauth.fatiao.topup.button': '充值',
   'oauth.fatiao.topup.title': '充值 FatiaoAI 调用余额',
   'oauth.fatiao.topup.balance': '当前调用余额',
@@ -3264,7 +3290,15 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.sendCode': 'Send code',
   'oauth.fatiao.resendCodeIn': 'Resend in {seconds}s',
   'oauth.fatiao.codeSent': 'Verification code sent to your email (valid for 10 minutes).',
-  'oauth.fatiao.bindHint': 'Bind a FatiaoAI account to your Steam ownership to claim the $5 balance.',
+  'oauth.fatiao.codeSentExisting': 'This email is already registered on Fatiao AI. Verification code sent — enter it to link without a password.',
+  'oauth.fatiao.bindNewEmailHint': 'This email is not registered yet. Enter the verification code and set a password.',
+  'oauth.fatiao.linkExistingCodeHint': 'This email is already registered on Fatiao AI. Enter the verification code to link this Steam account without a password (empty Steam-only accounts merge automatically).',
+  'oauth.fatiao.bindEmailButton': 'Bind email',
+  'oauth.fatiao.linkSteamButton': 'Link Steam',
+  'oauth.fatiao.linkSteamBusy': 'Linking Steam…',
+  'oauth.fatiao.linkSteamSuccess': 'Current Steam account linked',
+  'oauth.fatiao.linkExistingSubmit': 'Verify & link',
+  'oauth.fatiao.bindHint': 'Enter your email and request a verification code: new emails set a password, existing Fatiao AI emails link directly with the code, and permanent Fatiao Agent Steam owners can also claim the $5 bonus.',
   'oauth.fatiao.loginHint': 'Sign in with your FatiaoAI email and password.',
   'oauth.fatiao.bindSubmit': 'Bind and sign in',
   'oauth.fatiao.loginSubmit': 'Sign in',
@@ -3285,6 +3319,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.error.passwordMismatch': 'The two passwords do not match',
   'oauth.fatiao.error.codeRequired': 'Please enter the verification code sent to your email.',
   'oauth.fatiao.error.passwordRequired': 'Enter your password',
+  'oauth.fatiao.error.sendCodeFirst': 'Please send a verification code first',
   'oauth.fatiao.error.E_EMAIL_TAKEN': 'That email is already registered',
   'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': 'That email is already bound to another Steam account',
   'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': 'Steam ownership is required to bind',
@@ -3296,6 +3331,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_CODE_EXPIRED': 'That verification code has expired. Please request a new one.',
   'oauth.fatiao.error.E_MAIL_DELIVERY_FAILED': 'Failed to send the verification email. Please try again shortly.',
   'oauth.fatiao.error.E_MAIL_NOT_CONFIGURED': 'Email delivery is not configured on the server right now.',
+  'oauth.fatiao.error.E_STEAM_ALREADY_LINKED': 'This account is already linked to another Steam account',
+  'oauth.fatiao.error.E_IDENTITY_TAKEN': 'This Steam account is already linked to another Fatiao AI account with existing data',
+  'oauth.fatiao.error.E_NO_STEAM': 'No linked Steam account found',
+  'oauth.fatiao.error.E_STATE_INVALID': 'Sign-in session expired, please try again',
   'oauth.fatiao.topup.button': 'Top Up',
   'oauth.fatiao.topup.title': 'Top up FatiaoAI balance',
   'oauth.fatiao.topup.balance': 'Current calling balance',
