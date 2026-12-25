@@ -304,6 +304,9 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     assert(preloadContent.includes('...(options ?? {})'), 'preload should spread options');
     assert(preloadContent.includes('modelAuthFatiaoAiSendBindEmailCode'), 'preload should export modelAuthFatiaoAiSendBindEmailCode');
     assert(preloadContent.includes("'modelAuth:fatiaoaiSendBindEmailCode'"), 'preload should handle modelAuth:fatiaoaiSendBindEmailCode');
+    assert(preloadContent.includes('modelAuthFatiaoAiLinkSteam'), 'preload should export modelAuthFatiaoAiLinkSteam');
+    assert(preloadContent.includes("'modelAuth:fatiaoaiLinkSteam'"), 'preload should handle modelAuth:fatiaoaiLinkSteam');
+    assert(preloadContent.includes("modelAuthFatiaoAiLinkSteam: (): Promise<unknown> =>"), 'preload linkSteam should be a zero-arg invoker');
     assert(preloadContent.includes('code?: string'), 'preload OAuth login options should accept code');
 
     pass();
@@ -692,6 +695,45 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
       registryMod.unregisterOAuthAdapter('test-cache-b');
       indexMod.invalidateOAuthModelsCache();
     }
+  }
+
+  // Test 17: fatiaoaiLinkSteam handler rejects untrusted sender and sanitizes errors
+  {
+    const ipcMod = await import('./ipc.ts');
+    const indexMod = await import('./index.ts');
+    ipcMod.registerOAuthIpc(() => mockWin);
+    const handler = globalThis.__oauthTestIpcMap.get('modelAuth:fatiaoaiLinkSteam');
+    assert(typeof handler === 'function', 'modelAuth:fatiaoaiLinkSteam handler should be registered');
+
+    const untrusted = await handler({ sender: { id: 424242 } });
+    assert(untrusted.ok === false, 'untrusted sender should fail');
+    assert(untrusted.message === 'Untrusted sender', 'untrusted sender message should match');
+
+    const t17Root = mkdtempSync(join(tmpdir(), 'fatiao-oauth-t17-'));
+    try {
+      indexMod.configureOAuthHost(t17Root, {
+        sendEvent: () => {},
+        credentialStore: {
+          async read() {
+            throw new Error('Authorization failed: Bearer secret-link-token-123');
+          },
+          async list() {
+            return [];
+          },
+          async modify(_id, fn) {
+            return fn(undefined);
+          },
+          async delete() {},
+        },
+      });
+      const sanitized = await handler(null);
+      assert(sanitized.ok === false, 'handler should return failure on adapter error');
+      assert(!sanitized.message.includes('secret-link-token-123'), 'error should not leak Bearer token');
+      assert(!sanitized.message.includes('Bearer'), 'error should not include Bearer header');
+    } finally {
+      try { rmSync(t17Root, { recursive: true, force: true }); } catch {}
+    }
+    pass();
   }
 
   console.log(`${passed} passed, ${failed} failed`);

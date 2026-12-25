@@ -167,7 +167,7 @@ export type FatiaoAiAdapterOptions = CreateFatiaoAiAdapterOptions
 export async function sendFatiaoAiSteamBindEmailCode(
   email: string,
   opts?: FatiaoAiAdapterOptions & { signal?: AbortSignal },
-): Promise<{ sent: true; cooldownSeconds: number }> {
+): Promise<{ sent: true; cooldownSeconds: number; accountExists: boolean }> {
   const trimmedEmail = typeof email === 'string' ? email.trim() : ''
   if (trimmedEmail.length === 0 || !trimmedEmail.includes('@')) {
     throw new Error('E_INVALID_BODY: Valid email is required')
@@ -200,18 +200,24 @@ export async function sendFatiaoAiSteamBindEmailCode(
       ticketResult = await getSteamAuthTicketAsync()
     }
   } catch (err) {
-    const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
-    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+    if (!existingAccess) {
+      const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+      throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+    }
+    // Signed-in fallback: send with Bearer only when local Steam is absent.
+    ticketResult = { ok: false, reason: sanitizeOAuthError(errorText(err)) || 'no-steam' }
   }
-  if (
-    !ticketResult?.ok ||
-    typeof ticketResult.ticketHex !== 'string' ||
-    ticketResult.ticketHex.length === 0
-  ) {
+  const ticketHex =
+    ticketResult?.ok &&
+    typeof ticketResult.ticketHex === 'string' &&
+    ticketResult.ticketHex.length > 0
+      ? ticketResult.ticketHex
+      : undefined
+  if (!ticketHex && !existingAccess) {
     const reason = ticketResult?.reason ?? 'no-steam'
     throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
   }
-  secrets.push(ticketResult.ticketHex)
+  if (ticketHex) secrets.push(ticketHex)
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -224,7 +230,7 @@ export async function sendFatiaoAiSteamBindEmailCode(
     {
       method: 'POST',
       headers,
-      body: JSON.stringify({ email: trimmedEmail, ticket: ticketResult.ticketHex }),
+      body: JSON.stringify(ticketHex ? { email: trimmedEmail, ticket: ticketHex } : { email: trimmedEmail }),
       redirect: 'error',
     },
     API_TIMEOUT_MS,
@@ -240,7 +246,7 @@ export async function sendFatiaoAiSteamBindEmailCode(
     typeof rawCooldown === 'number' && Number.isFinite(rawCooldown) && rawCooldown > 0
       ? rawCooldown
       : 60
-  return { sent: true, cooldownSeconds }
+  return { sent: true, cooldownSeconds, accountExists: payload.accountExists === true }
 }
 
 export const FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME = 'fatiaoai-autoconnect-optout.json'
@@ -1043,35 +1049,45 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
 
     async login(ctx: OAuthLoginContext): Promise<void> {
       const method: string =
-        ctx.method === 'steam_ticket' ? 'steam_ticket' : ctx.method === 'email_login' ? 'email_login' : 'steam_bind'
+        ctx.method === 'steam_ticket'
+          ? 'steam_ticket'
+          : ctx.method === 'email_login'
+            ? 'email_login'
+            : ctx.method === 'steam_link_existing'
+              ? 'steam_link_existing'
+              : 'steam_bind'
       const email = typeof ctx.email === 'string' ? ctx.email.trim() : ''
       const password = typeof ctx.password === 'string' ? ctx.password : ''
       if (method !== 'steam_ticket') {
         if (email.length === 0 || !email.includes('@')) {
           throw new Error('E_INVALID_BODY: Valid email is required')
         }
-        if (password.length === 0 || (method === 'steam_bind' && password.length < 8)) {
+        if (method === 'email_login' && password.length === 0) {
+          throw new Error('E_INVALID_BODY: Email and password are required')
+        }
+        if (method === 'steam_bind' && password.length < 8) {
           throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
         }
       }
       let code = ''
-      if (method === 'steam_bind') {
+      if (method === 'steam_bind' || method === 'steam_link_existing') {
         code = typeof ctx.code === 'string' ? ctx.code.trim() : ''
         if (code.length < 4) {
-          throw new Error('E_INVALID_CODE: Verification code is required')
+          throw new Error('E_INVALID_BODY: Email verification code is required')
         }
       }
 
       const store = resolveStore()
-      const secrets: (string | undefined)[] = [password || undefined]
+      const secrets: (string | undefined)[] = []
+      if (password) secrets.push(password)
       if (code) secrets.push(code)
 
-      // For steam_bind while already signed in (e.g. via steam_ticket), read the
-      // existing credential BEFORE posting so we can attach its access token and
-      // potentially reuse its consumer key.
+      // For steam_bind / steam_link_existing while already signed in (e.g. via
+      // steam_ticket or email), read the existing credential BEFORE posting so
+      // we can attach its access token and reuse its consumer key cleanup.
       let existingAccess: string | undefined
       let existingConsumerKeyId: string | undefined
-      if (method === 'steam_bind') {
+      if (method === 'steam_bind' || method === 'steam_link_existing') {
         try {
           const existing = await store.read('fatiaoai-oauth')
           if (existing && existing.type === 'oauth') {
@@ -1132,23 +1148,65 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         try {
           ticketResult = await obtainTicket()
         } catch (err) {
-          const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
-          throw new Error(
-            `E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`,
-          )
+          if (!existingAccess) {
+            const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+            throw new Error(
+              `E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`,
+            )
+          }
+          ticketResult = { ok: false, reason: sanitizeOAuthError(errorText(err)) || 'no-steam' }
         }
-        if (
-          !ticketResult?.ok ||
-          typeof ticketResult.ticketHex !== 'string' ||
-          ticketResult.ticketHex.length === 0
-        ) {
+        const ticketHex =
+          ticketResult?.ok &&
+          typeof ticketResult.ticketHex === 'string' &&
+          ticketResult.ticketHex.length > 0
+            ? ticketResult.ticketHex
+            : undefined
+        if (!ticketHex && !existingAccess) {
           const reason = ticketResult?.reason ?? 'no-steam'
           throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
         }
-        secrets.push(ticketResult.ticketHex)
+        if (ticketHex) secrets.push(ticketHex)
+        const bindBody: Record<string, unknown> = { email, password, code }
+        if (ticketHex) bindBody.ticket = ticketHex
         const res = await postJson(
           '/api/auth/steam/bind-email',
-          { email, password, code, ticket: ticketResult.ticketHex },
+          bindBody,
+          existingAccess,
+          ctx.signal,
+          API_TIMEOUT_MS,
+        )
+        if (!res.ok) {
+          const mapped = await readApiError(res, secrets)
+          throw new Error(`${mapped.code}: ${mapped.message}`)
+        }
+        payload = asRecord(await res.json().catch(() => undefined))
+      } else if (method === 'steam_link_existing') {
+        let ticketHex: string | undefined
+        let reason = 'no-steam'
+        try {
+          const ticketResult = await obtainTicket()
+          if (
+            ticketResult?.ok &&
+            typeof ticketResult.ticketHex === 'string' &&
+            ticketResult.ticketHex.length > 0
+          ) {
+            ticketHex = ticketResult.ticketHex
+          } else {
+            reason = ticketResult?.reason ?? 'no-steam'
+          }
+        } catch (err) {
+          reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+        }
+        if (!ticketHex && !existingAccess) {
+          throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+        }
+        if (ticketHex) secrets.push(ticketHex)
+        const linkBody: Record<string, unknown> = { email, code }
+        if (ticketHex) linkBody.ticket = ticketHex
+        const res = await postJson(
+          '/api/auth/steam/link-existing-email',
+          linkBody,
           existingAccess,
           ctx.signal,
           API_TIMEOUT_MS,
@@ -1190,7 +1248,9 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           ? session.expiresIn
           : DEFAULT_EXPIRES_IN_SECONDS
       const accountEmail =
-        method === 'steam_ticket' ? asString(user.email) : (asString(user.email) ?? email)
+        method === 'steam_ticket'
+          ? asString(user.email)
+          : (asString(user.email) ?? email)
       const rawSteamId = steam.steamid64 ?? steam.steamId64 ?? session.steamid
       const steamId64 = asString(rawSteamId !== undefined && rawSteamId !== null ? String(rawSteamId) : undefined)
       const steamPermanent = steam.permanent === true || steam.permanentOwner === true
@@ -1219,8 +1279,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         accountLabel = accountEmail ?? email
       }
 
-      const plan =
-        method === 'steam_bind' ? 'Steam' : steamPermanent ? 'Steam' : 'FatiaoAI'
+      const plan = method === 'steam_bind' || steamPermanent ? 'Steam' : 'FatiaoAI'
       const extra: Record<string, unknown> = { origin }
       if (steamId64) extra.steamId64 = steamId64
       extra.authMethod = method
@@ -1258,7 +1317,11 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         } as unknown as Credential
       })
 
-      if (!writeSkipped && method === 'steam_bind' && existingConsumerKeyId) {
+      if (
+        !writeSkipped &&
+        (method === 'steam_bind' || method === 'steam_link_existing') &&
+        existingConsumerKeyId
+      ) {
         fireAndForgetLegacyCleanup(access, existingConsumerKeyId)
       }
       if (!writeSkipped && ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
@@ -1540,6 +1603,37 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             hasEmail: Boolean(boundEmail),
           }),
         })
+      } else {
+        // Always emit the bonus metadata window so the renderer knows whether
+        // Steam and Email are bound even when /api/me/balance omits `bonus`.
+        const status = steamPermanent ? 'claimable' : 'ineligible'
+        windows.push({
+          id: 'fatiaoai_bonus',
+          name: 'Bonus',
+          pool: status,
+          amount: 0,
+          limit: 5,
+          used: 0,
+          display: '0.00000000',
+          status: 'ok',
+          note: JSON.stringify({
+            status,
+            availableUsd: String(data.balances?.availableUsd ?? '0.00000000'),
+            heldUsd: String(data.balances?.heldUsd ?? '0.00000000'),
+            grantedUsd: '0.00000000',
+            pendingUsd: '0.00000000',
+            frozenUsd: '0.00000000',
+            totalUsd: '5.00000000',
+            unlockReason: null,
+            ownershipDaysElapsed: 0,
+            ownershipDaysRequired: 14,
+            ownershipDaysRemaining: 14,
+            hasPaidTopup: false,
+            steamLinked: Boolean(data.steam?.linked),
+            steamPermanent,
+            hasEmail: Boolean(boundEmail),
+          }),
+        })
       }
 
       return {
@@ -1579,6 +1673,7 @@ export async function getFreshFatiaoAiAccessToken(
     dataRoot?: string
     signal?: AbortSignal
     origin?: string
+    env?: NodeJS.ProcessEnv
     fetchFn?: typeof globalThis.fetch
   },
 ): Promise<FreshAccessTokenResult> {
@@ -1588,7 +1683,7 @@ export async function getFreshFatiaoAiAccessToken(
   }
   const stored = credential as OAuthStoredCredential
   const storedOrigin = asString(stored.extra?.origin)
-  const resolvedOrigin = resolveFatiaoAiOrigin(opts?.origin ?? storedOrigin)
+  const resolvedOrigin = resolveFatiaoAiOrigin(opts?.origin ?? storedOrigin, opts?.env)
 
   const resultFor = (cred: OAuthStoredCredential): FreshAccessTokenResult => {
     const steamId = asString(cred.extra?.steamId64)
@@ -1619,6 +1714,182 @@ export async function getFreshFatiaoAiAccessToken(
     ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ??
     stored
   return resultFor(latest)
+}
+
+export interface FatiaoAiLinkSteamResult {
+  linked: true
+  steamId64?: string
+  steamPermanent: boolean
+  migrated: boolean
+}
+
+function extractLinkSteamId64(payload: Record<string, unknown>): string | undefined {
+  const directRaw =
+    payload.steamid ??
+    asRecord(payload.steam).steamid64 ??
+    asRecord(payload.steam).steamId64 ??
+    asRecord(payload.steam).steamid
+  if (directRaw !== undefined && directRaw !== null) {
+    const direct = asString(String(directRaw))
+    if (direct) return direct
+  }
+  const identities = payload.identities
+  if (Array.isArray(identities)) {
+    for (const entry of identities) {
+      const rec = asRecord(entry)
+      const provider = asString(rec.provider ?? rec.type ?? rec.kind)
+      if (provider && provider.toLowerCase() !== 'steam') continue
+      const raw = rec.steamid ?? rec.steamid64 ?? rec.steamId64 ?? rec.id ?? rec.subject
+      if (raw !== undefined && raw !== null) {
+        const id = asString(String(raw))
+        if (id) return id
+      }
+    }
+  } else if (typeof identities === 'object' && identities !== null) {
+    const steamEntry = asRecord(asRecord(identities).steam)
+    const raw = steamEntry.steamid ?? steamEntry.steamid64 ?? steamEntry.steamId64 ?? steamEntry.id
+    if (raw !== undefined && raw !== null) {
+      const id = asString(String(raw))
+      if (id) return id
+    }
+  }
+  return undefined
+}
+
+/**
+ * Bind the local Steam account to the signed-in FatiaoAI email account.
+ *
+ * Uses the stored OAuth access token (with a one-shot 401 refresh retry) plus
+ * a local Steam session ticket. Both the token and ticket are redacted from
+ * every thrown error; the response updates `extra.steamId64` and the plan.
+ */
+export async function linkFatiaoAiSteamAccount(
+  store: FatiaoCredentialStore | undefined,
+  opts?: FatiaoAiAdapterOptions & { dataRoot?: string; signal?: AbortSignal },
+): Promise<FatiaoAiLinkSteamResult> {
+  if (!store) {
+    throw new OAuthCredentialExpiredError('FatiaoAI account not signed in')
+  }
+  const fresh = await getFreshFatiaoAiAccessToken(store, {
+    dataRoot: opts?.dataRoot,
+    fetchFn: opts?.fetchFn,
+    origin: opts?.origin,
+    env: opts?.env,
+    signal: opts?.signal,
+  })
+  const origin = fresh.origin
+  const doFetch: typeof globalThis.fetch =
+    opts?.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+
+  let ticketResult: FatiaoSteamTicketResult
+  try {
+    if (opts?.getSteamAuthTicket) {
+      ticketResult = await opts.getSteamAuthTicket()
+    } else {
+      const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
+      ticketResult = await getSteamAuthTicketAsync()
+    }
+  } catch (err) {
+    const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+  }
+  const ticketHex =
+    ticketResult?.ok &&
+    typeof ticketResult.ticketHex === 'string' &&
+    ticketResult.ticketHex.length > 0
+      ? ticketResult.ticketHex
+      : undefined
+  if (!ticketHex) {
+    const reason = ticketResult?.reason ?? 'no-steam'
+    throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+  }
+
+  let accessToken = fresh.accessToken
+  const secrets: (string | undefined)[] = [accessToken, ticketHex]
+  const postLink = (token: string): Promise<Response> =>
+    fetchWithDeadline(
+      doFetch,
+      `${origin}/api/auth/steam/link`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ ticket: ticketHex }),
+        redirect: 'error',
+      },
+      API_TIMEOUT_MS,
+      opts?.signal,
+    )
+
+  let res = await postLink(accessToken)
+  if (res.status === 401) {
+    await discardResponseBody(res)
+    try {
+      const currentRaw = await store.read('fatiaoai-oauth')
+      if (!currentRaw || currentRaw.type !== 'oauth') {
+        throw new OAuthCredentialExpiredError('FatiaoAI account not signed in')
+      }
+      const current = currentRaw as OAuthStoredCredential
+      const adapter = createFatiaoAiOAuthAdapter({
+        origin,
+        fetchFn: doFetch,
+        credentialStore: store,
+      })
+      if (!adapter.refresh) throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+      const refreshed =
+        current.access !== accessToken
+          ? current
+          : await adapter.refresh(
+              {
+                dataRoot: opts?.dataRoot ?? '',
+                signal: opts?.signal ?? new AbortController().signal,
+              },
+              current,
+            )
+      const nextToken = asString(refreshed?.access)
+      if (!nextToken) throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+      accessToken = nextToken
+      secrets.push(accessToken)
+    } catch (err) {
+      if (err instanceof OAuthCredentialExpiredError) {
+        throw new Error(`${err.message}`)
+      }
+      throw new Error(sanitizeOAuthError(errorText(err)))
+    }
+    res = await postLink(accessToken)
+  }
+  if (!res.ok) {
+    const mapped = await readApiError(res, secrets)
+    throw new Error(`${mapped.code}: ${mapped.message}`)
+  }
+  const payload = asRecord(await res.json().catch(() => undefined))
+  const steam = asRecord(payload.steam)
+  const steamId64 = extractLinkSteamId64(payload)
+  const steamPermanent = steam.permanent === true || steam.permanentOwner === true
+  const migrated = payload.migrated === true
+
+  await store.modify('fatiaoai-oauth', async (current) => {
+    if (!current || current.type !== 'oauth') return current
+    const base = current as unknown as OAuthStoredCredential
+    const extra: Record<string, unknown> = { ...(base.extra ?? {}) }
+    if (steamId64) extra.steamId64 = steamId64
+    return {
+      ...base,
+      type: 'oauth',
+      ...(steamPermanent ? { plan: 'Steam' } : {}),
+      extra,
+    } as unknown as Credential
+  })
+
+  return {
+    linked: true,
+    ...(steamId64 ? { steamId64 } : {}),
+    steamPermanent,
+    migrated,
+  }
 }
 
 function amountString(value: unknown): string | undefined {
