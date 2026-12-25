@@ -15,7 +15,8 @@
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { chmod, mkdir, open as openFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AcpStdioClient, buildIsolatedAcpEnv, killProcessTree } from './acpClient.js';
 import {
@@ -30,6 +31,7 @@ import {
   ACP_TOOL_OFF_PROMPT,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
+  isAgyRateLimitRetryLogLine,
   isCatalogDegraded,
   mightBeLeadingWarningBanner,
   resolveModelConfigSelection,
@@ -66,6 +68,12 @@ export type AcpPoolOptions = {
   spawnFn?: typeof import('node:child_process').spawn;
   killTreeFn?: (pid: number) => Promise<void>;
   argsOverride?: string[];
+  /** Opt-in: send leading system text via session/new systemPrompt.append. */
+  useSystemPromptAppend?: boolean;
+  /** Consecutive upstream 429 retry log lines before fast-failing a turn. */
+  maxConsecutiveRateLimitRetries?: number;
+  /** How often the per-turn ACP log monitor polls. */
+  rateLimitPollIntervalMs?: number;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -101,6 +109,10 @@ type ActiveTurn = {
   abortController: AbortController;
   settledPromise: Promise<void>;
   resolveSettle: () => void;
+  consecutiveRateLimitRetries: number;
+  rateLimitPollTimer: ReturnType<typeof setInterval> | null;
+  rateLimitPolling: boolean;
+  fastFailError?: Error;
 };
 
 type TurnSegment = {
@@ -254,6 +266,9 @@ export interface PoolEntry {
   configOptions?: AcpConfigOption[];
   initialized: boolean;
   supportsSystemPromptAppend: boolean;
+  logFilePath: string;
+  logReadOffset: number;
+  logPartialLine: string;
   agyDataDir: string | null;
   activeTurn: ActiveTurn | null;
   /** Current turn's session/update sink; null when idle. */
@@ -719,6 +734,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     spawnFn = nodeSpawn as any,
     killTreeFn = killProcessTree,
     argsOverride,
+    useSystemPromptAppend = false,
+    maxConsecutiveRateLimitRetries = 3,
+    rateLimitPollIntervalMs = 500,
     onUpdate
   } = opts;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
@@ -792,14 +810,29 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       aborting: false,
       abortController: new AbortController(),
       settledPromise,
-      resolveSettle
+      resolveSettle,
+      consecutiveRateLimitRetries: 0,
+      rateLimitPollTimer: null,
+      rateLimitPolling: false
     };
   };
 
-  const abortActiveTurn = async (entry: PoolEntry, reason: string): Promise<void> => {
+  const stopRateLimitMonitor = (turn: ActiveTurn): void => {
+    if (turn.rateLimitPollTimer) {
+      clearInterval(turn.rateLimitPollTimer);
+      turn.rateLimitPollTimer = null;
+    }
+  };
+
+  const abortActiveTurn = async (
+    entry: PoolEntry,
+    reason: string,
+    abortOpts?: { error?: Error }
+  ): Promise<void> => {
     const turn = entry.activeTurn;
     if (!turn) return;
     turn.aborting = true;
+    stopRateLimitMonitor(turn);
     if (turn.suspendTimer) {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
@@ -820,9 +853,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     } catch {
       // Process died while aborting; nothing left to cancel.
     }
-    turn.cancelled = true;
-    if (!turn.abortController.signal.aborted) {
-      turn.abortController.abort(new Error(reason));
+    if (abortOpts?.error) {
+      turn.fastFailError = abortOpts.error;
+      turn.promptError = abortOpts.error;
+      turn.cancelled = false;
+      if (!turn.abortController.signal.aborted) {
+        turn.abortController.abort(abortOpts.error);
+      }
+    } else {
+      turn.cancelled = true;
+      if (!turn.abortController.signal.aborted) {
+        turn.abortController.abort(new Error(reason));
+      }
     }
     let settledInTime = turn.promptSettled;
     if (!turn.promptSettled) {
@@ -834,7 +876,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     if (!turn.promptSettled) {
       turn.promptSettled = true;
-      turn.cancelled = true;
+      if (!turn.fastFailError) turn.cancelled = true;
       turn.resolveSettle();
     }
     if (turn.segment) {
@@ -847,6 +889,87 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       entry.acpSessionId = undefined;
     }
     if (entry.activeTurn === turn) entry.activeTurn = null;
+  };
+
+  const startRateLimitMonitor = (entry: PoolEntry, turn: ActiveTurn): void => {
+    if (maxConsecutiveRateLimitRetries <= 0 || !entry.logFilePath) return;
+    try {
+      entry.logReadOffset = statSync(entry.logFilePath).size;
+    } catch {
+      entry.logReadOffset = 0;
+    }
+    entry.logPartialLine = '';
+    const intervalMs = Math.max(20, rateLimitPollIntervalMs);
+    turn.rateLimitPollTimer = setInterval(() => {
+      if (turn.rateLimitPolling) return;
+      if (
+        entry.activeTurn !== turn ||
+        turn.promptSettled ||
+        turn.aborting ||
+        !turn.segment
+      ) {
+        return;
+      }
+      turn.rateLimitPolling = true;
+      void (async () => {
+        try {
+          let st: ReturnType<typeof statSync>;
+          try {
+            st = statSync(entry.logFilePath);
+          } catch {
+            return;
+          }
+          if (st.size < entry.logReadOffset) {
+            entry.logReadOffset = 0;
+            entry.logPartialLine = '';
+          }
+          if (st.size <= entry.logReadOffset) return;
+          let handle: Awaited<ReturnType<typeof openFile>>;
+          try {
+            handle = await openFile(entry.logFilePath, 'r');
+          } catch {
+            return;
+          }
+          try {
+            const length = Math.min(256 * 1024, st.size - entry.logReadOffset);
+            if (length <= 0) return;
+            const buf = Buffer.alloc(length);
+            const { bytesRead } = await handle.read(buf, 0, length, entry.logReadOffset);
+            if (bytesRead <= 0) return;
+            if (entry.activeTurn !== turn || turn.promptSettled || turn.aborting) return;
+            entry.logReadOffset += bytesRead;
+            const combined =
+              entry.logPartialLine + buf.subarray(0, bytesRead).toString('utf8');
+            const lines = combined.split(/\r?\n/);
+            entry.logPartialLine = lines.pop() ?? '';
+            for (const line of lines) {
+              if (isAgyRateLimitRetryLogLine(line)) {
+                turn.consecutiveRateLimitRetries += 1;
+              }
+            }
+          } finally {
+            await handle.close().catch(() => {});
+          }
+          if (
+            turn.consecutiveRateLimitRetries >= maxConsecutiveRateLimitRetries &&
+            entry.activeTurn === turn &&
+            !turn.promptSettled &&
+            !turn.aborting
+          ) {
+            stopRateLimitMonitor(turn);
+            const err = new Error(
+              `Upstream rate-limited (HTTP 429 RESOURCE_EXHAUSTED) after ${turn.consecutiveRateLimitRetries} consecutive retry attempts`
+            );
+            void abortActiveTurn(entry, err.message, { error: err });
+          }
+        } catch {
+          // Monitor failures must never break the active turn.
+        } finally {
+          turn.rateLimitPolling = false;
+        }
+      })();
+    }, intervalMs);
+    turn.rateLimitPollTimer.unref?.();
   };
 
   const disposeEntry = async (
@@ -878,6 +1001,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       await entry.client.close().catch(() => {});
       await entry.bridge.close().catch(() => {});
       await rm(entry.cwd, { recursive: true, force: true }).catch(() => {});
+      await rm(entry.logFilePath, { force: true }).catch(() => {});
     })();
     await entry.disposePromise;
   };
@@ -977,6 +1101,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const cwd = scratchDirFor(key);
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     await chmod(cwd, 0o700).catch(() => {});
+    const acpLogsDir = join(dataRoot, 'acp-logs');
+    await mkdir(acpLogsDir, { recursive: true, mode: 0o700 });
+    const logFilePath = join(
+      acpLogsDir,
+      `${sha256Hex(key).slice(0, 24)}-${randomUUID().slice(0, 8)}.log`
+    );
     const isolatedEnv = buildIsolatedAcpEnv();
     const agyDataDir = resolveAgyDataDir(isolatedEnv);
     const geminiDir = agyDataDir ? dirname(agyDataDir) : undefined;
@@ -998,6 +1128,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       ephemeral,
       initialized: false,
       supportsSystemPromptAppend: false,
+      logFilePath,
+      logReadOffset: 0,
+      logPartialLine: '',
       agyDataDir,
       activeTurn: null,
       turnHandler: null,
@@ -1009,6 +1142,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       spawnFn: spawnFn as typeof nodeSpawn,
       killTreeFn,
       argsOverride,
+      logFilePath,
       onPermissionDenied: () => {
         if (entry.activeTurn) entry.activeTurn.deniedBuiltIn = true;
       },
@@ -1166,7 +1300,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       cwd: entry.cwd,
       mcpServers
     };
-    if (entry.supportsSystemPromptAppend && opts2.systemText.length > 0) {
+    if (
+      useSystemPromptAppend &&
+      entry.supportsSystemPromptAppend &&
+      opts2.systemText.length > 0
+    ) {
       newSessionParams._meta = {
         antigravity: {
           systemPrompt: { append: opts2.systemText }
@@ -1389,6 +1527,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   };
 
   const attachSegment = (turn: ActiveTurn, seg: TurnSegment): void => {
+    turn.consecutiveRateLimitRetries = 0;
     if (turn.suspendTimer) {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
@@ -1442,6 +1581,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     tc: CapturedToolCall
   ): void => {
     if (entry.activeTurn !== turn) return;
+    turn.consecutiveRateLimitRetries = 0;
     const normalized = normalizeToolName(tc);
     turn.awaitingCallIds.add(normalized.id);
     turn.emittedCallIds.add(normalized.id);
@@ -1485,6 +1625,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       updateType === 'agent_thought'
     ) {
       if (!text) return;
+      turn.consecutiveRateLimitRetries = 0;
       if (turn.segment) {
         const seg = turn.segment;
         seg.reasoning += text;
@@ -1502,6 +1643,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       updateType === 'agent_message_text'
     ) {
       if (!text) return;
+      turn.consecutiveRateLimitRetries = 0;
       if (turn.segment) {
         const seg = turn.segment;
         seg.content += text;
@@ -1533,6 +1675,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     result: any
   ): void => {
     if (turn.promptSettled) return;
+    stopRateLimitMonitor(turn);
     const raw = extractRawUsage(result);
     if (raw) {
       turn.latestUsage = raw;
@@ -1575,7 +1718,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     error: unknown
   ): void => {
     if (turn.promptSettled) return;
-    if (turn.abortController.signal.aborted) {
+    stopRateLimitMonitor(turn);
+    if (turn.fastFailError) {
+      turn.promptError = turn.fastFailError;
+      turn.cancelled = false;
+    } else if (turn.abortController.signal.aborted) {
       turn.cancelled = true;
     } else {
       turn.promptError = error instanceof Error ? error : new Error(String(error));
@@ -1622,6 +1769,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       (tc) => handleBridgeToolCall(entry, key, turn, tc),
       { suspend: Boolean(tools && tools.length > 0) }
     );
+    startRateLimitMonitor(entry, turn);
     const promptPromise = entry.client.request(
       'session/prompt',
       {
@@ -1932,10 +2080,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             });
             entry.currentToolsDigest = toolsDigest;
             entry.currentSystemDigest = systemDigest;
-            const historyText =
-              entry.supportsSystemPromptAppend && systemText.length > 0
-                ? buildPromptText(restMessages)
-                : buildPromptText(messages);
+            const shouldAppendSystemPrompt =
+              useSystemPromptAppend && entry.supportsSystemPromptAppend;
+            let historyText: string;
+            if (shouldAppendSystemPrompt && systemText.length > 0) {
+              historyText = buildPromptText(restMessages);
+            } else if (systemText.length > 0) {
+              const wrappedSystem = `<external_system_instructions>\n${systemText}\n</external_system_instructions>`;
+              const restText = buildPromptText(restMessages);
+              historyText =
+                restText.length > 0 ? `${wrappedSystem}\n\n${restText}` : wrappedSystem;
+            } else {
+              historyText = buildPromptText(messages);
+            }
             const hasToolHistory = messages.some(
               (m) =>
                 m?.role === 'tool' ||

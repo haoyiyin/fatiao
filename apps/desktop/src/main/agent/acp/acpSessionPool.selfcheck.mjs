@@ -16,8 +16,9 @@
  * clean process exit (zero hanging handles).
  */
 import assert from 'node:assert/strict';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,20 @@ const logPath = process.env.AGY_LOG || '';
 function log(line) {
   if (!logPath) return;
   try { appendFileSync(logPath, line + '\n'); } catch { /* ignore */ }
+}
+const agyLogArgs = process.argv.slice(2);
+const agyLogFileIdx = agyLogArgs.indexOf('--log-file');
+const agyLogFilePath =
+  agyLogFileIdx >= 0 && typeof agyLogArgs[agyLogFileIdx + 1] === 'string'
+    ? agyLogArgs[agyLogFileIdx + 1]
+    : '';
+function appendAgyLogLine(line) {
+  if (!agyLogFilePath) return;
+  try { appendFileSync(agyLogFilePath, line + '\n'); } catch { /* ignore */ }
+}
+function rateLimitRetryLine(attempt) {
+  return 'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt ' + attempt +
+    ' failed (transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).), retrying in ' + (attempt * 4) + 's';
 }
 function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
 function respond(id, result) { send({ jsonrpc: '2.0', id, result }); }
@@ -352,6 +367,33 @@ async function respondTurn(id, promptText, seq) {
     return;
   }
 
+  if (promptText.includes('RATE_LIMIT_STUCK_MARK')) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      appendAgyLogLine(rateLimitRetryLine(attempt));
+      if (attempt < 3) await sleep(30);
+    }
+    while (!cancelled) await sleep(20);
+    respond(id, { stopReason: 'cancelled' });
+    return;
+  }
+
+  if (promptText.includes('RATE_LIMIT_TRANSIENT_MARK')) {
+    appendAgyLogLine(rateLimitRetryLine(1));
+    appendAgyLogLine(rateLimitRetryLine(2));
+    await sleep(60);
+    update('agent_message_chunk', 'TRANSIENT_RECOVERED');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('RATE_LIMIT_ONE_RETRY_MARK')) {
+    appendAgyLogLine(rateLimitRetryLine(1));
+    await sleep(60);
+    update('agent_message_chunk', 'SECOND_TURN_OK');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
   if (promptText.includes('SEQ_MULTI_MARK')) {
     const mcp = mcpServerInfo();
     if (!mcp) { log('SEQ_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
@@ -629,6 +671,42 @@ async function makeEnv(label, maxProcesses, extra = {}) {
     fakeAgyPath,
     logPath,
     pool,
+    async cleanup() {
+      await pool.disposeAll().catch(() => {});
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  };
+}
+
+async function makeRateLimitEnv(label) {
+  const dir = await mkdtemp(join(tmpdir(), `fatiao-acp-${label}-`));
+  const dataRoot = join(dir, 'data');
+  const fakeAgyPath = join(dir, 'fake-agy.mjs');
+  const logPath = join(dir, 'agy.log');
+  await writeFile(fakeAgyPath, FAKE_AGY_SCRIPT, 'utf8');
+  process.env.AGY_LOG = logPath;
+  const spawnObservations = [];
+  const spawnFn = (_cmd, args, spawnOpts) => {
+    const logIdx = args.indexOf('--log-file');
+    const logFilePath = logIdx >= 0 ? args[logIdx + 1] : '';
+    spawnObservations.push({ args: [...args], logFilePath });
+    return nodeSpawn(process.execPath, [fakeAgyPath, '--log-file', logFilePath], spawnOpts);
+  };
+  const pool = createAcpSessionPool({
+    dataRoot,
+    resolveBinary: async () => process.execPath,
+    spawnFn,
+    maxConsecutiveRateLimitRetries: 3,
+    rateLimitPollIntervalMs: 30
+  });
+  pool.__dataRoot = dataRoot;
+  return {
+    dir,
+    dataRoot,
+    fakeAgyPath,
+    logPath,
+    pool,
+    spawnObservations,
     async cleanup() {
       await pool.disposeAll().catch(() => {});
       await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2223,16 +2301,44 @@ async function testEmptyRecoverySystemAppendAndWorkspace() {
     let newParams = null;
     try { newParams = JSON.parse(newLine.slice(paramsIdx + ' params='.length)); } catch { newParams = null; }
     check(
-      '25 session/new receives _meta.antigravity.systemPrompt.append matching leading system message',
-      newParams?._meta?.antigravity?.systemPrompt?.append === systemText,
+      '25 default session/new omits _meta.antigravity.systemPrompt.append',
+      newLine.length > 0 && newParams?._meta?.antigravity?.systemPrompt?.append === undefined,
       newLine.slice(0, 1500)
     );
-    const promptLine = log.split('\n').find((l) => l.startsWith('PROMPT ')) ?? '';
-    const textIdx = promptLine.indexOf(' text=');
-    let promptText = '';
-    try { promptText = JSON.parse(promptLine.slice(textIdx + ' text='.length)); } catch { promptText = ''; }
-    check('25 PROMPT omits leading system text', promptText.length > 0 && !promptText.includes(systemText), promptText.slice(0, 1200));
-    check('25 PROMPT omits legacy TOOL_USAGE_INSTRUCTION when systemPrompt.append is supported', !promptText.includes('You may call tools exposed by the MCP server'), promptText.slice(0, 1200));
+    const parsePromptText = (line) => {
+      const textIdx = line.indexOf(' text=');
+      try { return JSON.parse(line.slice(textIdx + ' text='.length)); } catch { return ''; }
+    };
+    const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
+    const promptText = parsePromptText(promptLines[0] ?? '');
+    const wrappedSystem = `<external_system_instructions>\n${systemText}\n</external_system_instructions>`;
+    check(
+      '25 first PROMPT wraps systemText in external_system_instructions before user text',
+      promptText.startsWith(`${wrappedSystem}\n\n`) && promptText.indexOf(wrappedSystem) < promptText.indexOf('Reply HI'),
+      promptText.slice(0, 1200)
+    );
+    check('25 PROMPT omits legacy TOOL_USAGE_INSTRUCTION', !promptText.includes('You may call tools exposed by the MCP server'), promptText.slice(0, 1200));
+
+    const warm = await streamText(envS.pool, {
+      sessionId: 'sess-sys',
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: 'Reply HI' },
+        { role: 'assistant', content: 'HI' },
+        { role: 'user', content: 'WARM_FOLLOWUP_MARK' }
+      ],
+      tools
+    });
+    check('25 warm follow-up on sess-sys returns 200', warm.res.status === 200, String(warm.res.status));
+    const logAfterWarm = await readLog(envS.logPath);
+    const allPromptLines = logAfterWarm.split('\n').filter((l) => l.startsWith('PROMPT '));
+    const warmPromptText = parsePromptText(allPromptLines[1] ?? '');
+    check('25 warm follow-up uses same ACP session and sends 2 prompts', allPromptLines.length === 2 && (logAfterWarm.match(/SESSION_NEW/g) ?? []).length === 1, logAfterWarm.slice(0, 4000));
+    check(
+      '25 warm follow-up does not resend external_system_instructions or systemText',
+      warmPromptText.length > 0 && !warmPromptText.includes('<external_system_instructions>') && !warmPromptText.includes(systemText),
+      warmPromptText.slice(0, 800)
+    );
 
     const entry = envS.pool.sessions.get('sess-sys');
     let agentsMd = '';
@@ -2245,9 +2351,123 @@ async function testEmptyRecoverySystemAppendAndWorkspace() {
       skillsJson = '';
     }
     check('25 workspace cwd contains AGENTS.md and .agents/skills.json', Boolean(entry) && agentsMd.includes('mcp_fatiao_client_tools_') && skillsJson.includes('"exclude"'), JSON.stringify({ agentsMd: agentsMd.slice(0, 120), skillsJson: skillsJson.slice(0, 120) }));
+
+    const envOptIn = await makeEnv('system-append-optin', undefined, { useSystemPromptAppend: true });
+    try {
+      const optIn = await streamText(envOptIn.pool, {
+        sessionId: 'sess-sys-optin',
+        messages: [
+          { role: 'system', content: systemText },
+          { role: 'user', content: 'Reply HI' }
+        ],
+        tools
+      });
+      check('25 opt-in systemPrompt.append request status 200 + answered', optIn.res.status === 200 && optIn.text.includes('HI'), optIn.text.slice(0, 500));
+      const optInLog = await readLog(envOptIn.logPath);
+      const optInNewLine = optInLog.split('\n').find((l) => l.startsWith('SESSION_NEW ')) ?? '';
+      const optInParamsIdx = optInNewLine.indexOf(' params=');
+      let optInNewParams = null;
+      try { optInNewParams = JSON.parse(optInNewLine.slice(optInParamsIdx + ' params='.length)); } catch { optInNewParams = null; }
+      check(
+        '25 opt-in session/new receives _meta.antigravity.systemPrompt.append matching leading system message',
+        optInNewParams?._meta?.antigravity?.systemPrompt?.append === systemText,
+        optInNewLine.slice(0, 1500)
+      );
+      const optInPromptLine = optInLog.split('\n').find((l) => l.startsWith('PROMPT ')) ?? '';
+      const optInPromptText = parsePromptText(optInPromptLine);
+      check('25 opt-in PROMPT omits leading system text', optInPromptText.length > 0 && !optInPromptText.includes(systemText), optInPromptText.slice(0, 1200));
+      check('25 opt-in PROMPT omits legacy TOOL_USAGE_INSTRUCTION', !optInPromptText.includes('You may call tools exposed by the MCP server'), optInPromptText.slice(0, 1200));
+    } finally {
+      await envOptIn.cleanup();
+    }
   } finally {
     await envS.cleanup();
     delete process.env.AGY_SYSTEM_PROMPT_APPEND;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 26. Consecutive upstream HTTP 429 retry fast-fail
+// ---------------------------------------------------------------------------
+async function testConsecutiveRateLimitFastFail() {
+  section('26. Consecutive HTTP 429 retry log fast-fail + per-turn reset');
+  const envStuck = await makeRateLimitEnv('rate-limit-stuck');
+  let stuckLogPath = '';
+  try {
+    const started = Date.now();
+    const res = await callPool(envStuck.pool, {
+      sessionId: 'sess-rl-stuck',
+      messages: [{ role: 'user', content: 'RATE_LIMIT_STUCK_MARK' }]
+    });
+    const elapsed = Date.now() - started;
+    const ct = res.headers.get('content-type') ?? '';
+    const body = await res.json().catch(() => ({}));
+    check('26 stuck 429 retries return HTTP 429 JSON', res.status === 429 && ct.includes('application/json'), `${res.status} ${ct}`);
+    check('26 stuck 429 JSON carries E_ACP_RATE_LIMITED', JSON.stringify(body).includes('E_ACP_RATE_LIMITED'), JSON.stringify(body));
+    check('26 stuck 429 fast-fails under 3000ms', elapsed < 3000, String(elapsed));
+    const log = await readLog(envStuck.logPath);
+    check('26 stuck 429 sends SESSION_CANCEL', log.includes('SESSION_CANCEL'), log.slice(-2000));
+    const stuckEntry = envStuck.pool.sessions.get('sess-rl-stuck');
+    stuckLogPath = stuckEntry?.logFilePath ?? '';
+    check('26 stuck 429 clears entry.acpSessionId', Boolean(stuckEntry) && stuckEntry.acpSessionId === undefined, JSON.stringify(stuckEntry ? { acpSessionId: stuckEntry.acpSessionId } : {}));
+    const obs = envStuck.spawnObservations[0];
+    check(
+      '26 spawn default args include --log-file <path>',
+      Boolean(obs) &&
+        obs.args.length === 6 &&
+        JSON.stringify(obs.args.slice(0, 4)) === JSON.stringify(['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false']) &&
+        obs.args[4] === '--log-file' &&
+        obs.logFilePath === obs.args[5],
+      JSON.stringify(obs)
+    );
+    check(
+      '26 log file lives outside acp-workspaces under dataRoot/acp-logs',
+      Boolean(stuckLogPath) &&
+        stuckLogPath.startsWith(join(envStuck.dataRoot, 'acp-logs')) &&
+        !stuckLogPath.startsWith(join(envStuck.dataRoot, 'acp-workspaces')),
+      String(stuckLogPath)
+    );
+    const existed = stuckLogPath ? await access(stuckLogPath).then(() => true, () => false) : false;
+    check('26 per-session log file exists before dispose', existed, String(stuckLogPath));
+    await envStuck.pool.disposeAll();
+    const removed = stuckLogPath ? await access(stuckLogPath).then(() => false, () => true) : false;
+    check('26 disposeAll removes per-session log file', removed, String(stuckLogPath));
+    let wsLeftovers = [];
+    try { wsLeftovers = await readdir(join(envStuck.dataRoot, 'acp-workspaces')); } catch { wsLeftovers = []; }
+    check('26 acp-workspaces has no workspace or log leftovers after dispose', wsLeftovers.length === 0, wsLeftovers.join(','));
+  } finally {
+    await envStuck.cleanup();
+  }
+
+  const envWarm = await makeRateLimitEnv('rate-limit-transient');
+  try {
+    const firstMessages = [{ role: 'user', content: 'RATE_LIMIT_TRANSIENT_MARK' }];
+    const first = await streamText(envWarm.pool, { sessionId: 'sess-rl-warm', messages: firstMessages });
+    check(
+      '26 two transient 429 retries still return HTTP 200 TRANSIENT_RECOVERED',
+      first.res.status === 200 && first.text.includes('TRANSIENT_RECOVERED'),
+      first.text.slice(0, 600)
+    );
+
+    const secondMessages = [
+      ...firstMessages,
+      { role: 'assistant', content: 'TRANSIENT_RECOVERED' },
+      { role: 'user', content: 'RATE_LIMIT_ONE_RETRY_MARK' }
+    ];
+    const second = await streamText(envWarm.pool, { sessionId: 'sess-rl-warm', messages: secondMessages });
+    check(
+      '26 warm follow-up with one retry returns HTTP 200 SECOND_TURN_OK',
+      second.res.status === 200 && second.text.includes('SECOND_TURN_OK'),
+      second.text.slice(0, 600)
+    );
+    const log = await readLog(envWarm.logPath);
+    check(
+      '26 warm follow-up ran on same ACP session',
+      (log.match(/SESSION_NEW/g) ?? []).length === 1 && (log.match(/^PROMPT /gm) ?? []).length === 2,
+      log.slice(0, 4000)
+    );
+  } finally {
+    await envWarm.cleanup();
   }
 }
 
@@ -2277,6 +2497,7 @@ async function main() {
   await testSharingPoolingAndNoKeyToolResume();
   await testBannersCatalogConfigAndSetModelErrors();
   await testEmptyRecoverySystemAppendAndWorkspace();
+  await testConsecutiveRateLimitFastFail();
 }
 
 main()

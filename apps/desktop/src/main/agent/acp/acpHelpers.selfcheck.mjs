@@ -19,6 +19,7 @@ import {
   ACP_TOOL_OFF_PROMPT,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
+  isAgyRateLimitRetryLogLine,
   isCatalogDegraded,
   mightBeLeadingWarningBanner,
   resolveModelConfigSelection,
@@ -96,6 +97,55 @@ try {
   eq(detectAgyWarningBanner('⚠ Failed to construct executor\nThis is normal model prose.'), null);
   eq(detectAgyWarningBanner('⚠ Something surprising happened'), null);
   eq(detectAgyWarningBanner(''), null);
+
+  // -------------------------------------------------------------------------
+  // isAgyRateLimitRetryLogLine: only upstream 429 retry attempts signal
+  // -------------------------------------------------------------------------
+  const rateLimitRetryLine =
+    'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt 1 failed (transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).), retrying in 4s';
+  eq(isAgyRateLimitRetryLogLine(rateLimitRetryLine), true);
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'I1226 03:19:40.000000     395 machine_generate.go:599] Run: attempt 12 failed (transport error (HTTP 429)), retrying in 48s'
+    ),
+    true
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'attempt 2 failed (ResourceExhausted code 429), retrying in 8s'
+    ),
+    true
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'I1226 03:19:39.354574     395 server.go:12] request completed normally'
+    ),
+    false
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'I1226 03:12:33.429977     395 machine_generate.go:599] Run: normal output'
+    ),
+    false
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'E1226 03:19:39.354574     395 machine_generate.go:599] transport error (ResourceExhausted, HTTP 429): Resource has been exhausted'
+    ),
+    false
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt 1 failed (transport error (HTTP 500): server error), retrying in 4s'
+    ),
+    false
+  );
+  eq(
+    isAgyRateLimitRetryLogLine(
+      'I1226 03:19:39.354574     395 machine_generate.go:599] Run: attempt 3 failed (transport error (EOF)), retrying in 16s'
+    ),
+    false
+  );
 
   // -------------------------------------------------------------------------
   // mightBeLeadingWarningBanner: zero-latency normal streaming + holdback
