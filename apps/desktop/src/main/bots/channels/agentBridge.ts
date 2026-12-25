@@ -454,7 +454,7 @@ export function registerChannelTools(): void {
   register({
     name: 'channel.send_file',
     description:
-      '在当前外部渠道会话（QQ、Signal、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
+      '在当前外部渠道会话（QQ、Telegram、微信）里把本地文件发给当前聊天。仅渠道会话可用；桌面对话不可用。 / Send a local file to the current external IM channel chat. Only available in an external channel session.',
     schema: SendFileSchema,
     fn: async (args: unknown) => {
       const sessionId = getCurrentAgentSessionId()
