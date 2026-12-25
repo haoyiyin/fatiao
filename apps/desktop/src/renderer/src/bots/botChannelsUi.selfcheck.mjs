@@ -2,9 +2,8 @@
 // Why: Bot Config ▸ Channels used to be a bind-only stub that could label an
 // unconfigured shell as Connected. This gate pins the honest status classifier,
 // inline-SVG QR builder (4-module white quiet zone), the real service wiring for
-// all four remaining channels (QR pairing, adoption, keepDraft cancellation, Signal runtime
-// install), the LeftSidebar channel icon/refresh/dot contract, and full 9-locale
-// copy parity.
+// all three shipped channels (QR pairing, adoption, keepDraft cancellation), the
+// LeftSidebar channel icon/refresh/dot contract, and full 9-locale copy parity.
 //
 // Run: node --import tsx apps/desktop/src/renderer/src/bots/botChannelsUi.selfcheck.mjs
 import assert from 'node:assert/strict'
@@ -33,7 +32,7 @@ function check(name, fn) {
   }
 }
 
-// ── pure status classification: all 7 honest states ─────────────────────────
+// ── pure status classification: all 6 honest states ─────────────────────────
 check('classifyChannelStatus: account.connected === true → connected', () => {
   assert.equal(
     classifyChannelStatus({ bound: true }, { connected: true, enabled: true, state: 'online' }, null),
@@ -52,20 +51,6 @@ check('classifyChannelStatus: waiting-qr / waiting-link / active local QR → wa
   assert.equal(
     classifyChannelStatus({ bound: true }, { connected: false, state: 'idle' }, { qr: { size: 1, rows: ['1'] } }),
     'waiting_qr',
-  )
-})
-check('classifyChannelStatus: downloading state or active runtime progress → downloading', () => {
-  assert.equal(
-    classifyChannelStatus({ bound: true }, { connected: false, state: 'downloading' }, null),
-    'downloading',
-  )
-  assert.equal(
-    classifyChannelStatus(
-      { bound: true },
-      { connected: false, state: 'need-runtime' },
-      { runtime: { progress: { phase: 'downloading', percent: 20 } } },
-    ),
-    'downloading',
   )
 })
 check('classifyChannelStatus: connecting / starting / reconnecting → connecting', () => {
@@ -199,9 +184,9 @@ check('BotConfigView imports and mounts BotChannelsPanel (stub removed)', () => 
   assert.doesNotMatch(configSrc, /function\s+BotChannelsPanel\s*\(/)
 })
 
-check('BotChannelsPanel calls channels.service for all four remaining channels', () => {
+check('BotChannelsPanel calls channels.service for all three shipped channels', () => {
   assert.match(panelSrc, /window\.api\.channels\.service\(/)
-  for (const channel of ['qq', 'wechat', 'telegram', 'signal']) {
+  for (const channel of ['qq', 'wechat', 'telegram']) {
     assert.ok(panelSrc.includes(`'${channel}'`), `channel ${channel} missing`)
   }
   const required = [
@@ -221,28 +206,19 @@ check('BotChannelsPanel calls channels.service for all four remaining channels',
     ['telegram openBotFather', /runService\('telegram',\s*'openBotFather'/],
     ['telegram botsVerify', /runService<[^>]*>\(\s*'telegram',\s*'botsVerify'/],
     ['telegram botsUpdate', /runService\('telegram',\s*'botsUpdate'/],
-    ['signal status', /runService<[^>]*>\('signal',\s*'status'/],
-    ['signal runtimeInstall', /runService<[^>]*>\('signal',\s*'runtimeInstall'/],
-    ['signal pairStart', /runService<[^>]*>\('signal',\s*'pairStart'/],
-    ['signal pairingResult', /runService<[^>]*>\('signal',\s*'pairingResult'/],
-    ['signal pairCancel', /runService\('signal',\s*'pairCancel'/],
-    ['signal allowlistText', /runService<[^>]*>\('signal',\s*'allowlistText'/],
-    ['signal globalSet', /runService\('signal',\s*'globalSet'/],
   ]
   for (const [label, re] of required) assert.match(panelSrc, re, `missing ${label}`)
 })
 
-check('pairCancel passes keepDraft: true for wechat and signal', () => {
+check('pairCancel passes keepDraft: true for wechat', () => {
   const hits = panelSrc.match(/pairCancel'[\s\S]{0,120}?keepDraft:\s*true/g) || []
-  assert.ok(hits.length >= 2, `expected wechat + signal keepDraft cancels, found ${hits.length}`)
+  assert.ok(hits.length >= 1, `expected wechat keepDraft cancel, found ${hits.length}`)
   assert.match(panelSrc, /'wechat',\s*'pairCancel',\s*\{\s*botId:\s*accountId,\s*keepDraft:\s*true\s*\}/)
-  assert.match(panelSrc, /'signal',\s*'pairCancel',\s*\{\s*botId:\s*accountId,\s*keepDraft:\s*true\s*\}/)
 })
 
-check('adopted pairings re-bind through channels.bind for wechat and signal', () => {
+check('adopted pairings re-bind through channels.bind for wechat', () => {
   assert.match(panelSrc, /adopted\s*===\s*true/)
   assert.match(panelSrc, /window\.api\.channels\.bind\(\{\s*botId,\s*channel:\s*'wechat',\s*accountId:\s*adoptedId\s*\}\)/)
-  assert.match(panelSrc, /window\.api\.channels\.bind\(\{\s*botId,\s*channel:\s*'signal',\s*accountId:\s*adoptedId\s*\}\)/)
 })
 
 check('panel subscribes to channels.onChanged and unbind stops polling first', () => {
@@ -299,6 +275,28 @@ check('Feishu / Lark channel UI is fully removed from BotChannelsPanel', () => {
   assert.equal(panelSrc.includes("'feishu'"), false, 'no feishu service wiring')
 })
 
+check('Signal channel UI is fully removed from BotChannelsPanel', () => {
+  for (const needle of [
+    'SignalConfig',
+    'SignalStatusValue',
+    'SignalPairingResult',
+    'SignalRuntimeLike',
+    'extractSignalQr',
+    'bot.channels.setup.signal',
+    'bot.channels.unsupportedRuntime',
+    'bot.channels.runtimeMissing',
+    'bot.channels.installRuntime',
+    'bot.channels.runtimeProgress',
+    'bot.channels.runtimeReady',
+    'bot.channels.scanToLink',
+    'bot.channels.adopted',
+    "'signal'",
+    'runtimeInstall',
+  ]) {
+    assert.equal(panelSrc.includes(needle), false, `${needle} must be removed from BotChannelsPanel`)
+  }
+})
+
 check('unconfigured setup shows neutral Cancel; Unbind only exists when configured', () => {
   const renderBoundAt = panelSrc.indexOf('const renderBound =')
   const renderBoundEnd = panelSrc.indexOf('\n  return (\n', renderBoundAt)
@@ -323,14 +321,14 @@ check('config panel auto-collapses after bound + configured with an explicit tog
 
 check('QR polls at 800ms and reacts immediately to channels:changed push updates', () => {
   const poll800 = panelSrc.match(/flow\.every\([^\n]*,\s*800\)/g) || []
-  assert.ok(poll800.length >= 4, `expected 4 active QR/runtime 800ms polls, found ${poll800.length}`)
+  assert.ok(poll800.length >= 2, `expected 2 active QR 800ms polls, found ${poll800.length}`)
   assert.equal(
     /flow\.every\([^\n]*poll(?:Pair|Pairing)\([^\n]*,\s*(?:1500|2000)\)/.test(panelSrc),
     false,
     'legacy slow QR poll interval must be gone',
   )
   const changeReactions = panelSrc.match(/if \(changeSeq && changeSeq > 0 && pair\.active\)/g) || []
-  assert.ok(changeReactions.length >= 3, `expected 3 changeSeq push reactions, found ${changeReactions.length}`)
+  assert.ok(changeReactions.length >= 2, `expected 2 changeSeq push reactions, found ${changeReactions.length}`)
   assert.match(panelSrc, /setChangeSeq\(\(n\) => n \+ 1\)/, 'onChanged subscription must bump changeSeq')
 })
 
@@ -375,10 +373,10 @@ check('LeftSidebar subscribes to channels.onChanged and maps icons per channel',
 // ── 9-locale parity for every key the panel uses ────────────────────────────
 const usedKeys = new Set([...panelSrc.matchAll(/'(bot\.channels\.[A-Za-z0-9_.]+)'/g)].map((m) => m[1]))
 for (const k of [
-  'bot.channels.status.connected', 'bot.channels.status.waiting_qr', 'bot.channels.status.downloading',
+  'bot.channels.status.connected', 'bot.channels.status.waiting_qr',
   'bot.channels.status.connecting', 'bot.channels.status.error', 'bot.channels.status.paused',
   'bot.channels.status.setup_required', 'bot.channels.setup.qq',
-  'bot.channels.setup.wechat', 'bot.channels.setup.telegram', 'bot.channels.setup.signal',
+  'bot.channels.setup.wechat', 'bot.channels.setup.telegram',
 ]) usedKeys.add(k)
 assert.ok(usedKeys.size > 50, `expected many channel keys, found ${usedKeys.size}`)
 

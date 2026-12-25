@@ -650,7 +650,6 @@ export type MessageKey =
   | 'bot.channels.unbound'
   | 'bot.channels.status.connected'
   | 'bot.channels.status.waiting_qr'
-  | 'bot.channels.status.downloading'
   | 'bot.channels.status.connecting'
   | 'bot.channels.status.error'
   | 'bot.channels.status.paused'
@@ -670,7 +669,6 @@ export type MessageKey =
   | 'bot.channels.setup.qq'
   | 'bot.channels.setup.wechat'
   | 'bot.channels.setup.telegram'
-  | 'bot.channels.setup.signal'
   | 'bot.channels.expandConfig'
   | 'bot.channels.collapseConfig'
   | 'bot.channels.paired'
@@ -695,7 +693,6 @@ export type MessageKey =
   | 'bot.channels.scanToBind'
   | 'bot.channels.scanToCreate'
   | 'bot.channels.scanToSignIn'
-  | 'bot.channels.scanToLink'
   | 'bot.channels.qrHint'
   | 'bot.channels.qrExpiresIn'
   | 'bot.channels.qrExpired'
@@ -716,12 +713,6 @@ export type MessageKey =
   | 'bot.channels.signOut'
   | 'bot.channels.verifyToken'
   | 'bot.channels.verifiedAs'
-  | 'bot.channels.unsupportedRuntime'
-  | 'bot.channels.runtimeMissing'
-  | 'bot.channels.installRuntime'
-  | 'bot.channels.runtimeProgress'
-  | 'bot.channels.runtimeReady'
-  | 'bot.channels.adopted'
   | 'bot.tab.credentials'
   | 'bot.delete.impact.credentials'
   | 'bot.credentials.section.logins'
@@ -2142,7 +2133,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.unbound': '已解绑',
   'bot.channels.status.connected': '已连接',
   'bot.channels.status.waiting_qr': '等待扫码',
-  'bot.channels.status.downloading': '正在下载运行环境',
   'bot.channels.status.connecting': '连接中',
   'bot.channels.status.error': '出错',
   'bot.channels.status.paused': '已暂停',
@@ -2165,7 +2155,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.setup.qq': '扫码绑定或填写 App ID / App Secret',
   'bot.channels.setup.wechat': '微信扫码登录',
   'bot.channels.setup.telegram': '在 @BotFather 获取 Bot Token',
-  'bot.channels.setup.signal': '安装运行环境并扫码关联设备',
   'bot.channels.brand': '服务品牌',
   'bot.channels.appId': 'App ID',
   'bot.channels.appSecret': 'App Secret',
@@ -2187,7 +2176,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.scanToBind': '扫码绑定',
   'bot.channels.scanToCreate': '扫码创建',
   'bot.channels.scanToSignIn': '扫码登录',
-  'bot.channels.scanToLink': '扫码关联设备',
   'bot.channels.qrHint': '用手机扫描二维码完成操作',
   'bot.channels.qrExpiresIn': '{seconds} 秒后过期',
   'bot.channels.qrExpired': '二维码已过期，请重新生成',
@@ -2208,12 +2196,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.signOut': '退出登录',
   'bot.channels.verifyToken': '验证令牌',
   'bot.channels.verifiedAs': '已验证：{username}',
-  'bot.channels.unsupportedRuntime': '当前平台不支持 Signal 运行环境',
-  'bot.channels.runtimeMissing': '需要安装 Signal 运行环境（{size} MB）',
-  'bot.channels.installRuntime': '安装 Signal 运行环境',
-  'bot.channels.runtimeProgress': '正在下载：{percent}%',
-  'bot.channels.runtimeReady': '运行环境已就绪',
-  'bot.channels.adopted': '已自动接管现有账号',
   'bot.tab.credentials': "凭据",
   'bot.delete.impact.credentials': "密钥凭据",
   'bot.credentials.section.logins': "网站登录",
@@ -3648,7 +3630,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.unbound': 'Unbound',
   'bot.channels.status.connected': 'Connected',
   'bot.channels.status.waiting_qr': 'Waiting for scan',
-  'bot.channels.status.downloading': 'Downloading runtime',
   'bot.channels.status.connecting': 'Connecting',
   'bot.channels.status.error': 'Error',
   'bot.channels.status.paused': 'Paused',
@@ -3671,7 +3652,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.setup.qq': 'Scan to bind or enter App ID / App Secret',
   'bot.channels.setup.wechat': 'Sign in with WeChat QR',
   'bot.channels.setup.telegram': 'Get a Bot Token from @BotFather',
-  'bot.channels.setup.signal': 'Install the runtime and link a device by QR',
   'bot.channels.brand': 'Brand',
   'bot.channels.appId': 'App ID',
   'bot.channels.appSecret': 'App Secret',
@@ -3693,7 +3673,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.scanToBind': 'Scan QR to bind',
   'bot.channels.scanToCreate': 'Scan QR to create',
   'bot.channels.scanToSignIn': 'Scan QR to sign in',
-  'bot.channels.scanToLink': 'Scan QR to link device',
   'bot.channels.qrHint': 'Scan the QR code with your phone',
   'bot.channels.qrExpiresIn': 'Expires in {seconds}s',
   'bot.channels.qrExpired': 'QR code expired, please try again',
@@ -3714,12 +3693,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.signOut': 'Sign out',
   'bot.channels.verifyToken': 'Verify token',
   'bot.channels.verifiedAs': 'Verified: {username}',
-  'bot.channels.unsupportedRuntime': 'Signal runtime is not supported on this platform',
-  'bot.channels.runtimeMissing': 'Signal runtime is required ({size} MB)',
-  'bot.channels.installRuntime': 'Install Signal runtime',
-  'bot.channels.runtimeProgress': 'Downloading: {percent}%',
-  'bot.channels.runtimeReady': 'Runtime is ready',
-  'bot.channels.adopted': 'Existing account adopted automatically',
   'bot.tab.credentials': "Credentials",
   'bot.delete.impact.credentials': "Vault credentials",
   'bot.credentials.section.logins': "Website Logins",

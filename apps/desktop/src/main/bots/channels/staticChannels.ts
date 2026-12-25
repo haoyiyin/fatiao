@@ -1,4 +1,4 @@
-// bots/channels/staticChannels.ts — the four shipped adapters, STATICALLY reachable.
+// bots/channels/staticChannels.ts — the three shipped adapters, STATICALLY reachable.
 //
 // The registry's contract is disk auto-discovery (`channels/<id>/index.js`). That
 // is exactly right for a source checkout, a dropped-in third-party channel and
@@ -16,13 +16,11 @@
 // tsconfig.node.json).
 
 import * as qq from './qq/index.js'
-import * as signal from './signal/index.js'
 import * as telegram from './telegram/index.js'
 import * as wechat from './wechat/index.js'
 
 export const STATIC_CHANNELS: Record<string, unknown> = {
   qq,
-  signal,
   telegram,
   wechat,
 }

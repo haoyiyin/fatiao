@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "{scanned} nuevos · {extracted} extraídos · {promoted} promovidos · {merged} fusionados · {suggestions} pendientes",
   "bot.channels.status.connected": "Conectado",
   "bot.channels.status.waiting_qr": "Esperando escaneo",
-  "bot.channels.status.downloading": "Descargando entorno de ejecución",
   "bot.channels.status.connecting": "Conectando",
   "bot.channels.status.error": "Error",
   "bot.channels.status.paused": "En pausa",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "Vincula escaneando o introduce App ID / App Secret",
   "bot.channels.setup.wechat": "Inicia sesión con el código QR de WeChat",
   "bot.channels.setup.telegram": "Obtén un Bot Token de @BotFather",
-  "bot.channels.setup.signal": "Instala el entorno de ejecución y vincula un dispositivo por QR",
   "bot.channels.brand": "Marca",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "Escanea el QR para vincular",
   "bot.channels.scanToCreate": "Escanea el QR para crear",
   "bot.channels.scanToSignIn": "Escanea el QR para iniciar sesión",
-  "bot.channels.scanToLink": "Escanea el QR para vincular el dispositivo",
   "bot.channels.qrHint": "Escanea el código QR con tu teléfono",
   "bot.channels.qrExpiresIn": "Caduca en {seconds} s",
   "bot.channels.qrExpired": "El código QR caducó, inténtalo de nuevo",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "Abrir enlace de inicio de sesión",
   "bot.channels.signOut": "Cerrar sesión",
   "bot.channels.verifyToken": "Verificar token",
-  "bot.channels.verifiedAs": "Verificado: {username}",
-  "bot.channels.unsupportedRuntime": "El entorno de ejecución de Signal no es compatible con esta plataforma",
-  "bot.channels.runtimeMissing": "Se requiere instalar el entorno de ejecución de Signal ({size} MB)",
-  "bot.channels.installRuntime": "Instalar entorno de ejecución de Signal",
-  "bot.channels.runtimeProgress": "Descargando: {percent}%",
-  "bot.channels.runtimeReady": "El entorno de ejecución está listo",
-  "bot.channels.adopted": "Se adoptó automáticamente la cuenta existente"
+  "bot.channels.verifiedAs": "Verificado: {username}"
 }

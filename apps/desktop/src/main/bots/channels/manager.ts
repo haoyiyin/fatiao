@@ -1,9 +1,9 @@
 // bots/channels/manager.ts — the host channel gateway (#251).
 //
-// The standalone `agents` pack is retired: its four channel adapters, its
+// The standalone `agents` pack is retired: its three channel adapters, its
 // binding store and its per-channel account handling now live in this directory
 // and are driven by the HOST, so there is exactly ONE bot entity. A bot created
-// on the desktop Bot page is the same bot a Telegram / WeChat / QQ / Signal
+// on the desktop Bot page is the same bot a Telegram / WeChat / QQ
 // peer talks to: same id, same `bots/<id>/memory`, same skills, same soul.
 //
 // WHAT THIS MODULE OWNS
@@ -198,7 +198,7 @@ export interface ChannelStatusView {
 // ── Paths ───────────────────────────────────────────────────────────────────
 
 export const CHANNELS_DIR_NAME = 'channels'
-export const SHIPPED_CHANNELS = ['qq', 'signal', 'telegram', 'wechat'] as const
+export const SHIPPED_CHANNELS = ['qq', 'telegram', 'wechat'] as const
 
 /** `<dataRoot>/bots/channels` — bindings, contexts, per-channel accounts, gateway config. */
 export function channelsRootFor(dataRoot: string): string {
@@ -987,8 +987,6 @@ export const RENDERER_CHANNEL_METHODS: readonly string[] = [
   'openPlatform',
   'testConnection',
   'diagnose',
-  'runtimeInstall',
-  'runtimeDelete',
   'sync',
   'drainOutbox',
 ]

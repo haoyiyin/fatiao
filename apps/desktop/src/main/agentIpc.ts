@@ -463,7 +463,7 @@ export function registerAgentIpc(
     } catch {
       // never block the run on index recovery
     }
-    // Channel runs (QQ, Signal, Telegram, WeChat) need their
+    // Channel runs (QQ, Telegram, WeChat) need their
     // adapter hooks to observe this run and deliver the final reply/progress/
     // files. Resolve the owning runtime once per run; non-channel sessions get
     // an inert observer. The cwd is best-effort so a missing session dir never

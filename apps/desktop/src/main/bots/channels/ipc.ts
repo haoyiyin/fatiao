@@ -99,7 +99,7 @@ const SetEnabledSchema = z.object({ enabled: z.boolean() }).strict()
 /**
  * `channels:service` — an allowlisted transport call. `args` is intentionally
  * `unknown`: every adapter validates its own input, and this layer's job is the
- * method allowlist + the sanitized reply, not a second copy of five schemas.
+ * method allowlist + the sanitized reply, not a second copy of three schemas.
  */
 const ServiceParamsSchema = z
   .object({
@@ -182,8 +182,6 @@ const MUTATING_CHANNEL_METHODS = new Set([
   'logout',
   'configSet',
   'globalSet',
-  'runtimeInstall',
-  'runtimeDelete',
 ])
 
 function notifyChannelsChanged(event: { kind: string; botId?: string; channel?: string }): void {

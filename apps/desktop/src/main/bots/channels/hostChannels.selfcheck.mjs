@@ -44,7 +44,7 @@ const DESKTOP = resolve(HERE, '..', '..', '..', '..')
 const REPO = resolve(DESKTOP, '..', '..')
 const PACKS_DIR = join(DESKTOP, 'resources', 'plugins')
 
-const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
+const CHANNEL_IDS = ['qq', 'telegram', 'wechat']
 
 let pass = 0
 let fail = 0
@@ -154,7 +154,7 @@ async function boot(root, extra = {}) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// A. the pack is gone, the adapters are host code, discovery is exactly four
+// A. the pack is gone, the adapters are host code, discovery is exactly three
 // ════════════════════════════════════════════════════════════════════════════
 
 await check('A1 the `agents` pack directory no longer exists on disk', () => {
@@ -176,7 +176,7 @@ await check('A3 the workshop catalog has no `agents` item (nothing to auto-subsc
   assert.equal('agents' in cat.plugins, false, 'catalog still ships plugins.agents')
 })
 
-await check('A4 all four adapters live under src/main/bots/channels/<id>/index.js', () => {
+await check('A4 all three adapters live under src/main/bots/channels/<id>/index.js', () => {
   for (const id of CHANNEL_IDS) {
     assert.ok(existsSync(join(HERE, id, 'index.js')), `${id}: missing index.js`)
     const mod = readText(join(HERE, id, 'index.js'))
@@ -186,9 +186,10 @@ await check('A4 all four adapters live under src/main/bots/channels/<id>/index.j
   assert.ok(existsSync(join(HERE, 'CONTRACT.md')), 'CONTRACT.md must move with the adapters')
   assert.ok(existsSync(join(HERE, 'registry.js')), 'registry.js must move with the adapters')
   assert.equal(existsSync(join(HERE, 'feishu')), false, 'the removed feishu adapter directory must not exist')
+  assert.equal(existsSync(join(HERE, 'signal')), false, 'the removed signal adapter directory must not exist')
 })
 
-await check('A5 registry discovery finds exactly the four adapters, id === directory', async () => {
+await check('A5 registry discovery finds exactly the three adapters, id === directory', async () => {
   const modules = await registry.discoverChannels(HERE, { log: () => {} })
   assert.deepEqual([...modules.keys()].sort(), CHANNEL_IDS, `discovered ${[...modules.keys()].join(', ')}`)
   for (const [id, mod] of modules) {
@@ -210,10 +211,10 @@ await check('A6 the manager owns one runtime per discovered channel and the cata
   await manager.shutdownChannelManager()
 })
 
-await check('A6b no channels/ tree on disk (the packaged shape) still yields four runtimes', async () => {
+await check('A6b no channels/ tree on disk (the packaged shape) still yields three runtimes', async () => {
   // A packaged build is ONE rollup file: `channelsDir` resolves to '' and the
   // static imports are the only source of adapters. Zero runtimes here means the
-  // app ships four channels that never answer.
+  // app ships three channels that never answer.
   const root = mkDataRoot()
   await boot(root, { channelsDir: '' })
   assert.deepEqual(manager.channelRuntimeIds(), CHANNEL_IDS, `static fallback runtimes: ${manager.channelRuntimeIds().join(', ')}`)
@@ -239,7 +240,7 @@ await check('A7 exactly one qr.js + one filekey.js at the channels root; pairers
   walk(HERE, '')
   assert.deepEqual(found.sort(), ['filekey.js', 'qr.js'], `copies: ${found.join(', ')}`)
   // Ported from channelUiConsistency.selfcheck (its subject, the pack UI, is gone).
-  for (const channel of ['qq', 'signal', 'wechat']) {
+  for (const channel of ['qq', 'wechat']) {
     const dir = join(HERE, channel)
     const consumers = readdirSync(dir)
       .filter((name) => name.endsWith('.js'))
@@ -317,18 +318,12 @@ await check('A9b level off suppresses progress/denial/todo and still delivers fi
     qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
     telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
     wechat: await import(pathToFileURL(join(HERE, 'wechat', 'hooks.js')).href),
-    signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
   }
   const root = mkroot('fatiao-chan-off-')
   const deliverable = join(root, 'deliverable.txt')
   writeFileSync(deliverable, 'ok', 'utf8')
   const dataDir = (ch) => join(root, 'bots', 'channels', ch)
   for (const ch of CHANNEL_IDS) mkdirSync(dataDir(ch), { recursive: true })
-  writeJson(join(dataDir('signal'), 'bots.json'), {
-    version: 1,
-    nextNum: 2,
-    bots: [{ id: 'acc1', label: 'Signal', enabled: true, createdAt: Date.now(), account: '+15550001111', hasAccount: true }],
-  })
 
   for (const ch of CHANNEL_IDS) {
     const sent = []
@@ -723,7 +718,7 @@ await check('C3 the session the channel creates belongs to the bot', async () =>
   // Byte-compatible with the pack era (agentId|channel|botId|peerKey there,
   // botId|channel|accountId|peerKey here): a migrated agent keeps its rooms.
   assert.equal(roomKey, `${bot.id}|telegram|acc1|peer-1`)
-  // All five adapters build `<botId>|...`; parse the leading bug id into main.
+  // All three adapters build `<botId>|...`; parse the leading bug id into main.
   assert.equal(deps.sessionIdFor('default|qq|acc1|u:1', 'qq'), 'main')
   assert.equal(deps.sessionIdFor('bot-1|wechat|w1|u:2', 'wechat'), 'main_bot-1')
   assert.equal(registry.mainChatIdForBot('default'), 'main')
@@ -957,27 +952,9 @@ await check('C6 channelStatus keeps diagnostics and channelStatusForBot scopes a
   await manager.shutdownChannelManager()
 })
 
-await check('C7 bindBotChannel allocates signal/wechat drafts without runtime download or QR login', async () => {
+await check('C7 bindBotChannel allocates a wechat draft without QR login', async () => {
   const root = mkDataRoot()
   await boot(root)
-  const signalBot = botStore.createBot(root, { name: 'SignalDraft' })
-  const t0 = Date.now()
-  const boundSignal = await Promise.race([
-    manager.bindBotChannel({ botId: signalBot.id, channel: 'signal' }),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('signal bind blocked on pairing/runtime')), 1500)),
-  ])
-  assert.ok(Date.now() - t0 < 1500, 'signal bind must return immediately')
-  const signalStore = readJson(join(root, 'bots', 'channels', 'signal', 'bots.json'))
-  const signalRow = (signalStore?.bots || []).find((row) => row.id === boundSignal.accountId)
-  assert.ok(signalRow, 'signal draft row missing')
-  assert.equal(signalRow.enabled, false, 'signal draft must start disabled')
-  const signalStateFile = join(root, 'bots', 'channels', 'signal', 'accounts', boundSignal.accountId, 'state.json')
-  if (existsSync(signalStateFile)) {
-    const st = readJson(signalStateFile)
-    assert.equal(st?.pair ?? null, null, 'signal bind started a pairing flow')
-    assert.equal(st?.progress ?? null, null, 'signal bind started a runtime download')
-  }
-
   const wechatBot = botStore.createBot(root, { name: 'WeChatDraft' })
   const t1 = Date.now()
   const boundWechat = await Promise.race([
@@ -1082,51 +1059,6 @@ await check('C10 wechat pairCancel honors keepDraft and retires unbound drafts b
     assert.equal(existsSync(join(dir, 'accounts', draft.id)), false)
   } finally {
     await runtime.stop()
-  }
-})
-
-await check('C11 signal pairCancel keeps drafts on keepDraft and persists per-account allowlist edits', async () => {
-  const sIndex = await import(pathToFileURL(join(HERE, 'signal', 'index.js')).href)
-  const sBots = await import(pathToFileURL(join(HERE, 'signal', 'bots.js')).href)
-  const root = mkroot('fatiao-signal-cancel-')
-  const channelsRoot = join(root, 'bots', 'channels')
-  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
-  const dir = join(channelsRoot, 'signal')
-  const draft = sBots.addBot(dir, { label: 'Signal Draft' })
-  const deps = registry.createChannelDeps({
-    dataRoot: root,
-    channelsRoot,
-    botStore: { listBots: () => [], getBot: () => null },
-    hooks: { runAgent: async () => ({ ok: true }) },
-    log: () => {},
-    warn: () => {},
-  })
-  const runtime = sIndex.createRuntime(deps)
-  try {
-    await runtime.service('pairCancel', { botId: draft.id, keepDraft: true })
-    assert.ok(sBots.getBot(dir, draft.id), 'keepDraft removed the host-bound signal draft record')
-
-    await runtime.service('globalSet', { botId: draft.id, dmPolicy: 'open', allowedUserIds: ['+15550001111'] })
-    const accountCfg = readJson(join(dir, 'accounts', draft.id, 'config.json'))
-    assert.equal(accountCfg.dmPolicy, 'open')
-    assert.equal(accountCfg.allowedUserIds, '+15550001111')
-    const got = runtime.service('globalGet', { botId: draft.id })
-    assert.equal(got.dmPolicy, 'open')
-    assert.equal(got.allowedUserIds, '+15550001111')
-    const row = runtime.status().bots.find((b) => b.id === draft.id)
-    assert.ok(row, 'signal status lost the draft row')
-    assert.equal(row.dmPolicy, 'open')
-    assert.deepEqual(row.allowedUserIds, ['+15550001111'])
-    const text = await runtime.service('allowlistText', { botId: draft.id })
-    assert.equal(text.botId, draft.id)
-    assert.equal(text.dmPolicy, 'open')
-    assert.equal(text.text, '+15550001111')
-
-    await runtime.service('pairCancel', { botId: draft.id })
-    assert.equal(sBots.getBot(dir, draft.id), null, 'default pairCancel did not retire the unbound draft')
-    assert.equal(existsSync(join(dir, 'accounts', draft.id)), false)
-  } finally {
-    runtime.stop()
   }
 })
 
@@ -1628,8 +1560,8 @@ await check('F4 qq PAIR_POLL_MS is 1000ms', async () => {
 
 
 // ════════════════════════════════════════════════════════════════════════════
-// G. Feishu removal back-compat, connection pushes, credential takeover, jail,
-//    and Telegram media routing
+// G. Feishu/Signal removal back-compat, connection pushes, credential takeover,
+//    jail, and Telegram media routing
 // ════════════════════════════════════════════════════════════════════════════
 
 const fakeJsonResponse = (obj, status = 200) => ({
@@ -1671,6 +1603,57 @@ await check('G1 legacy unknown-channel binding is tolerated, pruned on boot, sta
   assert.equal(cleared.channel, 'feishu')
   assert.equal(manager.channelBindingForBot(bot.id), null, 'unbind must drop the stale binding')
   assert.equal(existsSync(staleDir), false, 'unbind must purge the stale account credential dir')
+  await manager.shutdownChannelManager()
+})
+
+await check('G1b legacy signal channel binding and data dir are ignored cleanly on boot', async () => {
+  const root = mkDataRoot()
+  const channelsRoot = join(root, 'bots', 'channels')
+  const bot = botStore.createBot(root, { name: 'Legacy Signal' })
+  bindingsMod.bind(channelsRoot, { botId: bot.id, channel: 'signal', accountId: 'default' })
+  const staleDir = join(channelsRoot, 'signal', 'accounts', 'default')
+  mkdirSync(staleDir, { recursive: true })
+  writeFileSync(join(staleDir, 'config.json'), JSON.stringify({ token: 'STALE-SIGNAL' }), 'utf8')
+  writeJson(join(channelsRoot, 'signal', 'bots.json'), {
+    version: 1,
+    nextNum: 2,
+    bots: [{ id: 'default', label: 'Signal legacy', enabled: true, createdAt: 1, account: '+15550001111', hasAccount: true }],
+  })
+
+  await boot(root)
+  assert.deepEqual(manager.channelRuntimeIds(), CHANNEL_IDS, 'signal runtime must not be discovered')
+  assert.deepEqual(
+    manager.listChannelCatalog().map((row) => row.channel),
+    CHANNEL_IDS,
+    'signal must not appear in the catalog',
+  )
+  assert.equal(manager.channelStatus('signal').accounts.length, 0, 'stale signal status must be empty')
+  assert.equal(
+    bindingsMod.readBindings(channelsRoot).some((row) => row.channel === 'signal'),
+    false,
+    'boot reconciliation must prune a legacy signal binding',
+  )
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'legacy signal binding must be gone after boot')
+  const view = manager.channelStatusForBot(bot.id)
+  assert.equal(view.bound, false)
+  assert.equal(view.channel, '')
+  assert.equal(view.accountId, '')
+  assert.equal(view.enabled, false)
+  assert.equal(view.connected, false)
+  assert.deepEqual(view.accounts, [])
+
+  // A stale signal row written after boot also reads like an unbound bot.
+  bindingsMod.bind(channelsRoot, { botId: bot.id, channel: 'signal', accountId: 'default' })
+  const staleView = manager.channelStatusForBot(bot.id)
+  assert.equal(staleView.bound, false)
+  assert.equal(staleView.channel, '')
+  assert.deepEqual(staleView.accounts, [])
+  assert.equal(existsSync(staleDir), true, 'boot must not delete legacy signal credential data')
+
+  const cleared = await manager.unbindBotChannel(bot.id)
+  assert.equal(cleared.channel, 'signal')
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'unbind must drop the stale signal binding')
+  assert.equal(existsSync(staleDir), false, 'unbind must purge the stale signal account credential dir')
   await manager.shutdownChannelManager()
 })
 
@@ -2124,7 +2107,7 @@ await check('G5b Telegram start self-heals duplicate token records: keeps newest
   }
 })
 
-await check('G6 isDeniedSendPath blocks agent/bots channels/credentials while allowing sessions in all 4 channels', async () => {
+await check('G6 isDeniedSendPath blocks agent/bots channels/credentials while allowing sessions in all 3 channels', async () => {
   const root = mkroot('fatiao-send-jail-')
   const agentFile = join(root, 'agent', 'secret.json')
   const channelsFile = join(root, 'bots', 'channels', 'telegram', 'bots.json')
@@ -2145,7 +2128,6 @@ await check('G6 isDeniedSendPath blocks agent/bots channels/credentials while al
     telegram: await import(pathToFileURL(join(HERE, 'telegram', 'outbound.js')).href),
     qq: await import(pathToFileURL(join(HERE, 'qq', 'outbound.js')).href),
     wechat: await import(pathToFileURL(join(HERE, 'wechat', 'outbound.js')).href),
-    signal: await import(pathToFileURL(join(HERE, 'signal', 'outbound.js')).href),
   }
   for (const [channel, mod] of Object.entries(modules)) {
     assert.equal(mod.isDeniedSendPath(agentFile, root), true, `${channel}: agent dir must be denied`)
