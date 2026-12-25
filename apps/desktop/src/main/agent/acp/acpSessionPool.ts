@@ -29,9 +29,9 @@ import {
 import {
   ACP_EMPTY_REPLY_PROMPT,
   ACP_TOOL_OFF_PROMPT,
+  classifyAcpLogLine,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
-  isAgyRateLimitRetryLogLine,
   isCatalogDegraded,
   mightBeLeadingWarningBanner,
   resolveModelConfigSelection,
@@ -39,6 +39,15 @@ import {
   type AcpBannerError,
   type AcpConfigOption
 } from './acpErrorBanner.js';
+import {
+  DEFAULT_ACP_SLASH_COMMANDS,
+  defuseAcpSlashCommands
+} from './acpSlashCommands.js';
+import {
+  buildAcpPromptBlocks,
+  extractMessageImages,
+  type AcpPromptBlock
+} from './acpPromptContent.js';
 import { resolveAgyDataDir, writeAcpWorkspaceFiles } from './acpWorkspace.js';
 import {
   DEFAULT_ACP_HISTORY_TTL_MS,
@@ -74,6 +83,10 @@ export type AcpPoolOptions = {
   maxConsecutiveRateLimitRetries?: number;
   /** How often the per-turn ACP log monitor polls. */
   rateLimitPollIntervalMs?: number;
+  /** How long an idle resumable ACP session stays parked for `session/resume`; `0` disables parking. */
+  resumeTtlMs?: number;
+  /** Maximum number of parked resume records kept in memory. */
+  maxParkedSessions?: number;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -110,9 +123,20 @@ type ActiveTurn = {
   settledPromise: Promise<void>;
   resolveSettle: () => void;
   consecutiveRateLimitRetries: number;
+  precheck429Pending: boolean;
   rateLimitPollTimer: ReturnType<typeof setInterval> | null;
   rateLimitPolling: boolean;
   fastFailError?: Error;
+};
+
+type ParkedSession = {
+  acpSessionId: string;
+  cwd: string;
+  origin: 'local' | 'sharing';
+  sentMessageDigests: string[];
+  currentSystemDigest: string;
+  currentToolsDigest: string;
+  parkedAt: number;
 };
 
 type TurnSegment = {
@@ -266,6 +290,10 @@ export interface PoolEntry {
   configOptions?: AcpConfigOption[];
   initialized: boolean;
   supportsSystemPromptAppend: boolean;
+  supportsImages: boolean;
+  supportsSessionResume: boolean;
+  slashCommands: Set<string>;
+  pendingResume?: ParkedSession;
   logFilePath: string;
   logReadOffset: number;
   logPartialLine: string;
@@ -303,11 +331,29 @@ function digestMessage(msg: any): string {
   const name = typeof msg?.name === 'string' ? msg.name : '';
   const toolCallId = typeof msg?.tool_call_id === 'string' ? msg.tool_call_id : '';
   const toolCalls = msg?.tool_calls ? JSON.stringify(msg.tool_calls) : '';
-  return sha256Hex(JSON.stringify({ role, name, toolCallId, toolCalls, content: messageToText(msg) }));
+  const images = extractMessageImages(msg).map((img) => `${img.mimeType}:${img.sha256}`);
+  return sha256Hex(
+    JSON.stringify({ role, name, toolCallId, toolCalls, content: messageToText(msg), images })
+  );
 }
 
 function digestTools(tools: unknown): string {
   return sha256Hex(JSON.stringify(tools ?? []));
+}
+
+function hasTurnVisibleOutput(turn: ActiveTurn): boolean {
+  return (
+    turn.bufferedContent.length > 0 ||
+    turn.bufferedReasoning.length > 0 ||
+    turn.bufferedToolCalls.length > 0 ||
+    turn.emittedCallIds.size > 0 ||
+    Boolean(
+      turn.segment &&
+        (turn.segment.content.length > 0 ||
+          turn.segment.reasoning.length > 0 ||
+          turn.segment.toolCalls.length > 0)
+    )
+  );
 }
 
 function isPrefix(prefix: readonly string[], full: readonly string[]): boolean {
@@ -737,6 +783,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     useSystemPromptAppend = false,
     maxConsecutiveRateLimitRetries = 3,
     rateLimitPollIntervalMs = 500,
+    resumeTtlMs = 6 * 60 * 60 * 1000,
+    maxParkedSessions = 128,
     onUpdate
   } = opts;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
@@ -749,6 +797,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   );
 
   const sessions = new Map<string, PoolEntry>();
+  /** Idle resumable sessions kept only as ACP resume metadata (process closed, cwd retained). */
+  const parkedSessions = new Map<string, ParkedSession>();
   /** Pool-level callId -> sessionKey mapping for suspended tool turns. */
   const pendingToolCallToSession = new Map<string, string>();
   /** In-flight first-creations per key: dedupes concurrent first turns for a
@@ -812,6 +862,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       settledPromise,
       resolveSettle,
       consecutiveRateLimitRetries: 0,
+      precheck429Pending: false,
       rateLimitPollTimer: null,
       rateLimitPolling: false
     };
@@ -892,7 +943,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   };
 
   const startRateLimitMonitor = (entry: PoolEntry, turn: ActiveTurn): void => {
-    if (maxConsecutiveRateLimitRetries <= 0 || !entry.logFilePath) return;
+    if (!entry.logFilePath) return;
     try {
       entry.logReadOffset = statSync(entry.logFilePath).size;
     } catch {
@@ -942,25 +993,76 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               entry.logPartialLine + buf.subarray(0, bytesRead).toString('utf8');
             const lines = combined.split(/\r?\n/);
             entry.logPartialLine = lines.pop() ?? '';
+            let stopProcessing = false;
             for (const line of lines) {
-              if (isAgyRateLimitRetryLogLine(line)) {
+              if (stopProcessing) break;
+              if (entry.activeTurn !== turn || turn.promptSettled || turn.aborting) break;
+              const sig = classifyAcpLogLine(line);
+              if (!sig) continue;
+              if (sig.kind === 'content_safety_400') {
+                stopRateLimitMonitor(turn);
+                const err = new Error(
+                  `Upstream request blocked by content safety filters: ${sig.detail.slice(0, 240)}`
+                ) as Error & { code?: string; status?: number };
+                err.code = 'E_ACP_CONTENT_FILTER';
+                err.status = 400;
+                stopProcessing = true;
+                void abortActiveTurn(entry, err.message, { error: err });
+                break;
+              }
+              if (sig.kind === 'no_capacity_503') {
+                if (!hasTurnVisibleOutput(turn)) {
+                  stopRateLimitMonitor(turn);
+                  const err = new Error(
+                    `Upstream model capacity exhausted (HTTP 503): ${sig.detail.slice(0, 240)}`
+                  ) as Error & { code?: string; status?: number };
+                  err.code = 'E_ACP_OVERLOADED';
+                  err.status = 503;
+                  stopProcessing = true;
+                  void abortActiveTurn(entry, err.message, { error: err });
+                  break;
+                }
+                continue;
+              }
+              if (sig.kind === 'precheck_429') {
+                turn.precheck429Pending = true;
+                continue;
+              }
+              if (sig.kind === 'precheck_fallback') {
+                if (turn.precheck429Pending) {
+                  turn.precheck429Pending = false;
+                  stopRateLimitMonitor(turn);
+                  const err = new Error(
+                    'Upstream safety pre-check rate-limited (HTTP 429 RESOURCE_EXHAUSTED)'
+                  ) as Error & { code?: string; status?: number };
+                  err.code = 'E_ACP_RATE_LIMITED';
+                  err.status = 429;
+                  stopProcessing = true;
+                  void abortActiveTurn(entry, err.message, { error: err });
+                  break;
+                }
+                continue;
+              }
+              if (sig.kind === 'rate_limit_retry') {
                 turn.consecutiveRateLimitRetries += 1;
+                if (
+                  maxConsecutiveRateLimitRetries > 0 &&
+                  turn.consecutiveRateLimitRetries >= maxConsecutiveRateLimitRetries
+                ) {
+                  stopRateLimitMonitor(turn);
+                  const err = new Error(
+                    `Upstream rate-limited (HTTP 429 RESOURCE_EXHAUSTED) after ${turn.consecutiveRateLimitRetries} consecutive retry attempts`
+                  ) as Error & { code?: string; status?: number };
+                  err.code = 'E_ACP_RATE_LIMITED';
+                  err.status = 429;
+                  stopProcessing = true;
+                  void abortActiveTurn(entry, err.message, { error: err });
+                  break;
+                }
               }
             }
           } finally {
             await handle.close().catch(() => {});
-          }
-          if (
-            turn.consecutiveRateLimitRetries >= maxConsecutiveRateLimitRetries &&
-            entry.activeTurn === turn &&
-            !turn.promptSettled &&
-            !turn.aborting
-          ) {
-            stopRateLimitMonitor(turn);
-            const err = new Error(
-              `Upstream rate-limited (HTTP 429 RESOURCE_EXHAUSTED) after ${turn.consecutiveRateLimitRetries} consecutive retry attempts`
-            );
-            void abortActiveTurn(entry, err.message, { error: err });
           }
         } catch {
           // Monitor failures must never break the active turn.
@@ -975,12 +1077,21 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const disposeEntry = async (
     key: string,
     entry: PoolEntry,
-    disposeOpts?: { skipTailWait?: boolean }
+    disposeOpts?: { skipTailWait?: boolean; parkForResume?: boolean }
   ): Promise<void> => {
     if (entry.disposePromise) {
       await entry.disposePromise;
       return;
     }
+    const shouldPark =
+      disposeOpts?.parkForResume === true &&
+      resumeTtlMs > 0 &&
+      maxParkedSessions > 0 &&
+      !entry.ephemeral &&
+      Boolean(entry.acpSessionId) &&
+      entry.supportsSessionResume &&
+      entry.sentMessageDigests.length > 0 &&
+      !entry.activeTurn;
     entry.disposePromise = (async (): Promise<void> => {
       entry.turnHandler = null;
       if (sessions.get(key) === entry) sessions.delete(key);
@@ -1000,16 +1111,57 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       await entry.client.close().catch(() => {});
       await entry.bridge.close().catch(() => {});
-      await rm(entry.cwd, { recursive: true, force: true }).catch(() => {});
-      await rm(entry.logFilePath, { force: true }).catch(() => {});
+      if (shouldPark && entry.acpSessionId) {
+        const prior = parkedSessions.get(key);
+        if (prior) {
+          parkedSessions.delete(key);
+          if (prior.cwd !== entry.cwd) {
+            await rm(prior.cwd, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+        while (parkedSessions.size >= maxParkedSessions) {
+          let oldestKey: string | undefined;
+          let oldestAt = Number.POSITIVE_INFINITY;
+          for (const [parkedKey, parked] of parkedSessions) {
+            if (parked.parkedAt < oldestAt) {
+              oldestAt = parked.parkedAt;
+              oldestKey = parkedKey;
+            }
+          }
+          if (oldestKey === undefined) break;
+          const evicted = parkedSessions.get(oldestKey);
+          parkedSessions.delete(oldestKey);
+          if (evicted) {
+            await rm(evicted.cwd, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+        parkedSessions.set(key, {
+          acpSessionId: entry.acpSessionId,
+          cwd: entry.cwd,
+          origin: entry.origin,
+          sentMessageDigests: [...entry.sentMessageDigests],
+          currentSystemDigest: entry.currentSystemDigest ?? '',
+          currentToolsDigest: entry.currentToolsDigest ?? '',
+          parkedAt: Date.now()
+        });
+        // Keep the workspace directory on disk so `agy` can reuse its prompt cache on resume.
+        await rm(entry.logFilePath, { force: true }).catch(() => {});
+      } else {
+        await rm(entry.cwd, { recursive: true, force: true }).catch(() => {});
+        await rm(entry.logFilePath, { force: true }).catch(() => {});
+      }
     })();
     await entry.disposePromise;
   };
 
   const disposeSession = async (sessionId: string): Promise<void> => {
     const entry = sessions.get(sessionId);
-    if (!entry) return;
-    await disposeEntry(sessionId, entry);
+    if (entry) await disposeEntry(sessionId, entry);
+    const parked = parkedSessions.get(sessionId);
+    if (parked) {
+      parkedSessions.delete(sessionId);
+      await rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
+    }
   };
 
   const sweepIdle = (): void => {
@@ -1022,7 +1174,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       if (entry.busy || entry.activeTurn !== null) continue;
       const ttl = entry.origin === 'sharing' ? sharingIdleTtlMs : idleTtlMs;
       if (now - entry.lastUsed > ttl) {
-        void disposeEntry(key, entry).catch(() => {});
+        void disposeEntry(key, entry, { parkForResume: true }).catch(() => {});
+      }
+    }
+    for (const [key, parked] of [...parkedSessions]) {
+      if (now - parked.parkedAt > resumeTtlMs) {
+        parkedSessions.delete(key);
+        void rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
       }
     }
   };
@@ -1089,16 +1247,22 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     const lruKey = idleKey ?? detachedKey;
     if (lruKey === undefined) return false;
-    await disposeSession(lruKey);
+    const evictedEntry = sessions.get(lruKey);
+    if (!evictedEntry) return false;
+    await disposeEntry(lruKey, evictedEntry, {
+      parkForResume: evictedEntry.activeTurn === null
+    });
     return true;
   };
 
   const createSession = async (
     key: string,
     origin: 'local' | 'sharing',
-    ephemeral: boolean
+    ephemeral: boolean,
+    reuseCwd?: string,
+    resumeFrom?: ParkedSession
   ): Promise<PoolEntry> => {
-    const cwd = scratchDirFor(key);
+    const cwd = reuseCwd ?? scratchDirFor(key);
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     await chmod(cwd, 0o700).catch(() => {});
     const acpLogsDir = join(dataRoot, 'acp-logs');
@@ -1110,7 +1274,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const isolatedEnv = buildIsolatedAcpEnv();
     const agyDataDir = resolveAgyDataDir(isolatedEnv);
     const geminiDir = agyDataDir ? dirname(agyDataDir) : undefined;
-    await writeAcpWorkspaceFiles(cwd, {
+    const workspaceResult = await writeAcpWorkspaceFiles(cwd, {
       serverName: ACP_MCP_SERVER_NAME,
       geminiDir
     });
@@ -1128,6 +1292,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       ephemeral,
       initialized: false,
       supportsSystemPromptAppend: false,
+      supportsImages: false,
+      supportsSessionResume: false,
+      slashCommands: new Set<string>(DEFAULT_ACP_SLASH_COMMANDS),
+      pendingResume: resumeFrom,
       logFilePath,
       logReadOffset: 0,
       logPartialLine: '',
@@ -1138,7 +1306,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       disposePromise: null
     };
     const client = new AcpStdioClient(binaryPath, cwd, {
-      env: isolatedEnv,
+      env: { ...isolatedEnv, ...(workspaceResult.hooksEnv ?? {}) },
       spawnFn: spawnFn as typeof nodeSpawn,
       killTreeFn,
       argsOverride,
@@ -1152,6 +1320,43 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         } catch {
           // Observer must never break routing.
         }
+        try {
+          if (params && typeof params === 'object') {
+            const update =
+              params.update && typeof params.update === 'object' ? params.update : params;
+            const updateType =
+              typeof params.update?.sessionUpdate === 'string'
+                ? params.update.sessionUpdate
+                : typeof params.sessionUpdate === 'string'
+                  ? params.sessionUpdate
+                  : typeof update?.sessionUpdate === 'string'
+                    ? update.sessionUpdate
+                    : '';
+            if (updateType === 'available_commands_update') {
+              const advertised = Array.isArray(update?.availableCommands)
+                ? update.availableCommands
+                : Array.isArray(update?.commands)
+                  ? update.commands
+                  : Array.isArray(params.availableCommands)
+                    ? params.availableCommands
+                    : Array.isArray(params.commands)
+                      ? params.commands
+                      : [];
+              for (const item of advertised) {
+                let name = '';
+                if (typeof item === 'string') name = item;
+                else if (item && typeof item === 'object' && typeof item.name === 'string') {
+                  name = item.name;
+                }
+                name = name.trim().replace(/^\//, '');
+                if (name.length > 0) entry.slashCommands.add(name);
+              }
+              entry.bridge.setSlashCommands?.(entry.slashCommands);
+            }
+          }
+        } catch {
+          // A malformed command advertisement must not break routing.
+        }
         entry.turnHandler?.(params);
       }
     });
@@ -1163,7 +1368,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const getOrCreateSession = async (
     key: string,
     origin: 'local' | 'sharing',
-    ephemeral: boolean
+    ephemeral: boolean,
+    resumeProbe?: {
+      digests: string[];
+      systemDigest: string;
+      toolsDigest: string;
+    }
   ): Promise<PoolEntry> => {
     const existing = sessions.get(key);
     if (existing) {
@@ -1176,6 +1386,35 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     const inflight = creating.get(key);
     if (inflight) return inflight;
+
+    let resumeFrom: ParkedSession | undefined;
+    let reuseCwd: string | undefined;
+    const parked = parkedSessions.get(key);
+    if (parked) {
+      parkedSessions.delete(key);
+      let valid =
+        resumeTtlMs > 0 &&
+        Date.now() - parked.parkedAt <= resumeTtlMs &&
+        parked.origin === origin &&
+        Boolean(resumeProbe) &&
+        isPrefix(parked.sentMessageDigests, resumeProbe!.digests) &&
+        parked.currentSystemDigest === resumeProbe!.systemDigest &&
+        parked.currentToolsDigest === resumeProbe!.toolsDigest;
+      if (valid) {
+        try {
+          valid = statSync(parked.cwd).isDirectory();
+        } catch {
+          valid = false;
+        }
+      }
+      if (valid) {
+        resumeFrom = parked;
+        reuseCwd = parked.cwd;
+      } else {
+        void rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
     const turn = capacityTurn();
     let resolvePending!: (entry: PoolEntry) => void;
     let rejectPending!: (reason?: unknown) => void;
@@ -1208,6 +1447,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         }
         admittedCreating.set(key, origin);
       } catch (err) {
+        if (resumeFrom) {
+          // Admission failed before the parked session was consumed: put it
+          // back so the parked session and its workspace directory survive a
+          // transient capacity shortage instead of being lost or leaked.
+          parkedSessions.set(key, resumeFrom);
+          resumeFrom = undefined;
+          reuseCwd = undefined;
+        }
         if (creating.get(key) === pending) creating.delete(key);
         release();
         rejectPending(err);
@@ -1215,9 +1462,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       release();
       try {
-        const entry = await createSession(key, origin, ephemeral);
+        const entry = await createSession(key, origin, ephemeral, reuseCwd, resumeFrom);
         resolvePending(entry);
       } catch (err) {
+        if (resumeFrom) {
+          void rm(resumeFrom.cwd, { recursive: true, force: true }).catch(() => {});
+        }
         if (creating.get(key) === pending) creating.delete(key);
         rejectPending(err);
       } finally {
@@ -1242,7 +1492,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       systemText: string;
       signal: AbortSignal;
     }
-  ): Promise<void> => {
+  ): Promise<{ resumed: boolean }> => {
+    const resumeFrom = entry.pendingResume;
+    entry.pendingResume = undefined;
     if (entry.acpSessionId) {
       const previousSessionId = entry.acpSessionId;
       await entry.client
@@ -1254,6 +1506,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     entry.currentModel = undefined;
     entry.currentEffort = undefined;
     entry.currentSystemDigest = undefined;
+    entry.currentToolsDigest = undefined;
     entry.configOptions = undefined;
 
     if (!entry.initialized) {
@@ -1273,10 +1526,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         entry.initialized = true;
         entry.supportsSystemPromptAppend =
           init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+        entry.supportsImages =
+          init?.agentCapabilities?.promptCapabilities?.image === true ||
+          init?.agentCapabilities?.prompt_capabilities?.image === true;
+        entry.supportsSessionResume = Boolean(
+          init?.agentCapabilities?.sessionCapabilities?.resume ??
+            init?.agentCapabilities?.session_capabilities?.resume
+        );
       } catch (err) {
         if (isRpcMethodNotFound(err)) {
           entry.initialized = true;
           entry.supportsSystemPromptAppend = false;
+          entry.supportsImages = false;
+          entry.supportsSessionResume = false;
         } else {
           throw err;
         }
@@ -1284,6 +1546,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
 
     entry.bridge.setTools(opts2.tools ?? []);
+    entry.bridge.setSlashCommands?.(entry.slashCommands);
     entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
 
     const mcpServers =
@@ -1296,21 +1559,169 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
           ]
         : [];
+    const appendedSystemMeta = (): Record<string, unknown> => {
+      if (
+        useSystemPromptAppend &&
+        entry.supportsSystemPromptAppend &&
+        opts2.systemText.length > 0
+      ) {
+        return {
+          _meta: {
+            antigravity: {
+              systemPrompt: {
+                append: defuseAcpSlashCommands(opts2.systemText, entry.slashCommands)
+              }
+            }
+          }
+        };
+      }
+      return {};
+    };
+
+    const applyConfig = async (force: boolean): Promise<void> => {
+      try {
+        if (opts2.model) {
+          let configured = false;
+          const sel = resolveModelConfigSelection(
+            entry.configOptions,
+            opts2.model,
+            opts2.effort
+          );
+          if (sel) {
+            try {
+              const modelOption = (entry.configOptions ?? []).find(
+                (option) => option.id === sel.modelConfigId || option.category === 'model'
+              );
+              if (force || modelOption?.currentValue !== sel.modelValue) {
+                const updated: any = await entry.client.request(
+                  'session/set_config_option',
+                  {
+                    ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                    configId: sel.modelConfigId,
+                    value: sel.modelValue
+                  },
+                  { signal: opts2.signal, timeoutMs: 10_000 }
+                );
+                const nextOptions = Array.isArray(updated?.configOptions)
+                  ? updated.configOptions
+                  : entry.configOptions;
+                const matched = Array.isArray(nextOptions)
+                  ? nextOptions.some(
+                      (option: AcpConfigOption) =>
+                        (option.id === sel.modelConfigId || option.category === 'model') &&
+                        option.currentValue === sel.modelValue
+                    )
+                  : false;
+                if (!matched) {
+                  throw new Error(`Failed to apply model config ${sel.modelValue}`);
+                }
+                entry.configOptions = nextOptions as AcpConfigOption[];
+              }
+              const thought = resolveThoughtLevelValue(
+                entry.configOptions,
+                sel.desiredEffort
+              );
+              if (thought) {
+                const thoughtOption = (entry.configOptions ?? []).find(
+                  (option) =>
+                    option.id === thought.thoughtConfigId || option.category === 'thought_level'
+                );
+                if (force || thoughtOption?.currentValue !== thought.thoughtValue) {
+                  const updated: any = await entry.client.request(
+                    'session/set_config_option',
+                    {
+                      ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                      configId: thought.thoughtConfigId,
+                      value: thought.thoughtValue
+                    },
+                    { signal: opts2.signal, timeoutMs: 10_000 }
+                  );
+                  const nextOptions = Array.isArray(updated?.configOptions)
+                    ? updated.configOptions
+                    : entry.configOptions;
+                  const matched = Array.isArray(nextOptions)
+                    ? nextOptions.some(
+                        (option: AcpConfigOption) =>
+                          (option.id === thought.thoughtConfigId ||
+                            option.category === 'thought_level') &&
+                          option.currentValue === thought.thoughtValue
+                      )
+                    : false;
+                  if (!matched) {
+                    throw new Error(`Failed to apply thought level ${thought.thoughtValue}`);
+                  }
+                  entry.configOptions = nextOptions as AcpConfigOption[];
+                }
+              }
+              configured = true;
+            } catch (err) {
+              if (!isRpcMethodNotFound(err)) throw err;
+            }
+          }
+          if (!configured) {
+            try {
+              await entry.client.request(
+                'session/set_model',
+                {
+                  ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
+                  modelId: opts2.model
+                },
+                { signal: opts2.signal, timeoutMs: 10_000 }
+              );
+            } catch (err) {
+              if (!isRpcMethodNotFound(err)) throw err;
+            }
+          }
+        }
+      } catch (err) {
+        await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+        throw err;
+      }
+      entry.currentModel = opts2.model;
+      entry.currentEffort = opts2.effort;
+    };
+
+    if (resumeFrom && entry.supportsSessionResume) {
+      const resumeParams: Record<string, unknown> = {
+        sessionId: resumeFrom.acpSessionId,
+        cwd: entry.cwd,
+        mcpServers,
+        ...appendedSystemMeta()
+      };
+      try {
+        const resumedRes: any = await entry.client.request('session/resume', resumeParams, {
+          signal: opts2.signal,
+          timeoutMs: 30_000
+        });
+        if (!isCatalogDegraded(resumedRes)) {
+          entry.acpSessionId =
+            typeof resumedRes?.sessionId === 'string' && resumedRes.sessionId.trim()
+              ? resumedRes.sessionId.trim()
+              : resumeFrom.acpSessionId;
+          entry.configOptions = Array.isArray(resumedRes?.configOptions)
+            ? resumedRes.configOptions
+            : undefined;
+          entry.sentMessageDigests = [...resumeFrom.sentMessageDigests];
+          entry.currentSystemDigest = resumeFrom.currentSystemDigest;
+          entry.currentToolsDigest = resumeFrom.currentToolsDigest;
+          await applyConfig(true);
+          return { resumed: true };
+        }
+      } catch {
+        // Resume failed; fall through to a fresh session/new with full replay.
+      }
+      entry.acpSessionId = undefined;
+      entry.configOptions = undefined;
+      entry.sentMessageDigests = [];
+      entry.currentSystemDigest = undefined;
+      entry.currentToolsDigest = undefined;
+    }
+
     const newSessionParams: Record<string, unknown> = {
       cwd: entry.cwd,
-      mcpServers
+      mcpServers,
+      ...appendedSystemMeta()
     };
-    if (
-      useSystemPromptAppend &&
-      entry.supportsSystemPromptAppend &&
-      opts2.systemText.length > 0
-    ) {
-      newSessionParams._meta = {
-        antigravity: {
-          systemPrompt: { append: opts2.systemText }
-        }
-      };
-    }
     const res: any = await entry.client.request('session/new', newSessionParams, {
       signal: opts2.signal,
       timeoutMs: 30_000
@@ -1336,106 +1747,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       throw new Error('ACP session opened with degraded empty model catalog');
     }
 
-    try {
-      if (opts2.model) {
-        let configured = false;
-        const sel = resolveModelConfigSelection(
-          entry.configOptions,
-          opts2.model,
-          opts2.effort
-        );
-        if (sel) {
-          try {
-            const modelOption = (entry.configOptions ?? []).find(
-              (option) => option.id === sel.modelConfigId || option.category === 'model'
-            );
-            if (modelOption?.currentValue !== sel.modelValue) {
-              const updated: any = await entry.client.request(
-                'session/set_config_option',
-                {
-                  ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-                  configId: sel.modelConfigId,
-                  value: sel.modelValue
-                },
-                { signal: opts2.signal, timeoutMs: 10_000 }
-              );
-              const nextOptions = Array.isArray(updated?.configOptions)
-                ? updated.configOptions
-                : entry.configOptions;
-              const matched = Array.isArray(nextOptions)
-                ? nextOptions.some(
-                    (option: AcpConfigOption) =>
-                      (option.id === sel.modelConfigId || option.category === 'model') &&
-                      option.currentValue === sel.modelValue
-                  )
-                : false;
-              if (!matched) {
-                throw new Error(`Failed to apply model config ${sel.modelValue}`);
-              }
-              entry.configOptions = nextOptions as AcpConfigOption[];
-            }
-            const thought = resolveThoughtLevelValue(
-              entry.configOptions,
-              sel.desiredEffort
-            );
-            if (thought) {
-              const thoughtOption = (entry.configOptions ?? []).find(
-                (option) =>
-                  option.id === thought.thoughtConfigId || option.category === 'thought_level'
-              );
-              if (thoughtOption?.currentValue !== thought.thoughtValue) {
-                const updated: any = await entry.client.request(
-                  'session/set_config_option',
-                  {
-                    ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-                    configId: thought.thoughtConfigId,
-                    value: thought.thoughtValue
-                  },
-                  { signal: opts2.signal, timeoutMs: 10_000 }
-                );
-                const nextOptions = Array.isArray(updated?.configOptions)
-                  ? updated.configOptions
-                  : entry.configOptions;
-                const matched = Array.isArray(nextOptions)
-                  ? nextOptions.some(
-                      (option: AcpConfigOption) =>
-                        (option.id === thought.thoughtConfigId ||
-                          option.category === 'thought_level') &&
-                        option.currentValue === thought.thoughtValue
-                    )
-                  : false;
-                if (!matched) {
-                  throw new Error(`Failed to apply thought level ${thought.thoughtValue}`);
-                }
-                entry.configOptions = nextOptions as AcpConfigOption[];
-              }
-            }
-            configured = true;
-          } catch (err) {
-            if (!isRpcMethodNotFound(err)) throw err;
-          }
-        }
-        if (!configured) {
-          try {
-            await entry.client.request(
-              'session/set_model',
-              {
-                ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-                modelId: opts2.model
-              },
-              { signal: opts2.signal, timeoutMs: 10_000 }
-            );
-          } catch (err) {
-            if (!isRpcMethodNotFound(err)) throw err;
-          }
-        }
-      }
-    } catch (err) {
-      await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
-      throw err;
-    }
-    entry.currentModel = opts2.model;
-    entry.currentEffort = opts2.effort;
+    await applyConfig(false);
+    return { resumed: false };
   };
 
   const makeSegment = (
@@ -1528,6 +1841,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
   const attachSegment = (turn: ActiveTurn, seg: TurnSegment): void => {
     turn.consecutiveRateLimitRetries = 0;
+    turn.precheck429Pending = false;
     if (turn.suspendTimer) {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
@@ -1582,6 +1896,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   ): void => {
     if (entry.activeTurn !== turn) return;
     turn.consecutiveRateLimitRetries = 0;
+    turn.precheck429Pending = false;
     const normalized = normalizeToolName(tc);
     turn.awaitingCallIds.add(normalized.id);
     turn.emittedCallIds.add(normalized.id);
@@ -1626,6 +1941,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     ) {
       if (!text) return;
       turn.consecutiveRateLimitRetries = 0;
+      turn.precheck429Pending = false;
       if (turn.segment) {
         const seg = turn.segment;
         seg.reasoning += text;
@@ -1644,6 +1960,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     ) {
       if (!text) return;
       turn.consecutiveRateLimitRetries = 0;
+      turn.precheck429Pending = false;
       if (turn.segment) {
         const seg = turn.segment;
         seg.content += text;
@@ -1760,7 +2077,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     entry: PoolEntry,
     key: string,
     turn: ActiveTurn,
-    promptText: string,
+    promptBlocks: AcpPromptBlock[],
     tools: OpenAIToolDef[] | undefined
   ): void => {
     entry.activeTurn = turn;
@@ -1774,7 +2091,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       'session/prompt',
       {
         ...(entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}),
-        prompt: [{ type: 'text', text: promptText }]
+        prompt: promptBlocks
       },
       { signal: turn.abortController.signal, timeoutMs: 30 * 60 * 1000 }
     );
@@ -1793,19 +2110,60 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       });
   };
 
-  const jsonError = (status: number, code: string, message: string): Response =>
-    new Response(JSON.stringify({ error: { message, type: 'invalid_request_error', code } }), {
-      status,
+  const jsonError = (status: number, code: string, message: string): Response => {
+    let resolvedStatus = status;
+    let type = 'invalid_request_error';
+    if (code === 'E_ACP_CONTENT_FILTER') {
+      resolvedStatus = 400;
+      type = 'content_filter';
+    } else if (code === 'E_ACP_OVERLOADED') {
+      resolvedStatus = 503;
+      type = 'overloaded_error';
+    } else if (code === 'E_ACP_RATE_LIMITED') {
+      resolvedStatus = 429;
+      type = 'rate_limit_error';
+    } else if (code === 'E_ACP_AUTH_REQUIRED') {
+      resolvedStatus = status === 403 ? 403 : 401;
+      type = 'authentication_error';
+    }
+    return new Response(JSON.stringify({ error: { message, type, code } }), {
+      status: resolvedStatus,
       headers: { 'content-type': 'application/json' }
     });
+  };
 
   const promptErrorResponse = (error: Error): Response => {
     const message = (error.message || String(error)).slice(0, 400);
     const lower = message.toLowerCase();
     const rpcCode = (error as { code?: unknown }).code;
+    const explicitStatus = (error as { status?: unknown }).status;
     let status = 502;
     let code = 'E_ACP_UPSTREAM_ERROR';
-    if (
+    if (rpcCode === 'E_ACP_CONTENT_FILTER') {
+      status = 400;
+      code = 'E_ACP_CONTENT_FILTER';
+    } else if (rpcCode === 'E_ACP_OVERLOADED') {
+      status = 503;
+      code = 'E_ACP_OVERLOADED';
+    } else if (rpcCode === 'E_ACP_RATE_LIMITED') {
+      status = 429;
+      code = 'E_ACP_RATE_LIMITED';
+    } else if (rpcCode === 'E_ACP_AUTH_REQUIRED') {
+      status = explicitStatus === 403 ? 403 : 401;
+      code = 'E_ACP_AUTH_REQUIRED';
+    } else if (explicitStatus === 400 && rpcCode !== 'E_ACP_CONTENT_FILTER') {
+      status = 400;
+      code = 'E_ACP_UPSTREAM_ERROR';
+    } else if (explicitStatus === 503) {
+      status = 503;
+      code = 'E_ACP_OVERLOADED';
+    } else if (explicitStatus === 429) {
+      status = 429;
+      code = 'E_ACP_RATE_LIMITED';
+    } else if (explicitStatus === 401 || explicitStatus === 403) {
+      status = explicitStatus;
+      code = 'E_ACP_AUTH_REQUIRED';
+    } else if (
       rpcCode === 'E_OAUTH_EXPIRED' ||
       /\b401\b|unauthor|authentication|auth required|not logged in|please sign in|login required|credential expired/.test(lower)
     ) {
@@ -1814,6 +2172,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     } else if (/\b429\b|rate.?limit|too many requests|quota exceeded|resource_exhausted/.test(lower)) {
       status = 429;
       code = 'E_ACP_RATE_LIMITED';
+    } else if (/content safety filter|blocked by content safety/.test(lower)) {
+      status = 400;
+      code = 'E_ACP_CONTENT_FILTER';
+    } else if (/\b400\b/.test(lower)) {
+      status = 400;
+      code = 'E_ACP_UPSTREAM_ERROR';
+    } else if (/\b503\b|no capacity available|model capacity exhausted|high traffic/.test(lower)) {
+      status = 503;
+      code = 'E_ACP_OVERLOADED';
     } else if (/process exited|client is closed|acp client closed|broken pipe|epipe|enoent|not running/.test(lower)) {
       status = 503;
       code = 'E_ACP_UNAVAILABLE';
@@ -1842,6 +2209,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     let key = extracted.key;
     let ephemeral = extracted.ephemeral;
     const trailingForLookup = extractTrailingToolResults(messages);
+    const digests = messages.map(digestMessage);
+    const { systemText, restMessages } = splitLeadingSystemMessages(messages);
+    const systemDigest = sha256Hex(systemText);
+    const toolsDigest = digestTools(tools);
 
     let routedEntry: PoolEntry | undefined;
     if (trailingForLookup) {
@@ -1870,7 +2241,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       entry = routedEntry;
     } else {
       try {
-        entry = await getOrCreateSession(key, origin, ephemeral);
+        entry = await getOrCreateSession(key, origin, ephemeral, {
+          digests,
+          systemDigest,
+          toolsDigest
+        });
       } catch (err) {
         if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
           return jsonError(
@@ -1923,10 +2298,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       const completionId = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
 
-      const digests = messages.map(digestMessage);
-      const { systemText, restMessages } = splitLeadingSystemMessages(messages);
-      const systemDigest = sha256Hex(systemText);
-      const toolsDigest = digestTools(tools);
       const systemChanged = entry.currentSystemDigest !== systemDigest;
       const toolsChanged = entry.currentToolsDigest !== toolsDigest;
       const modelChanged = entry.currentModel !== model;
@@ -1973,12 +2344,52 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
         };
 
-        const startFreshSegment = (promptText: string): TurnSegment => {
+        const defuseText = (text: string): string =>
+          defuseAcpSlashCommands(text, entry.slashCommands);
+
+        const startFreshSegment = (promptBlocks: AcpPromptBlock[]): TurnSegment => {
           const turn = makeActiveTurn();
           const seg = makeSegment(entry, key, turn, handlers);
           attachSegment(turn, seg);
-          launchTurnPrompt(entry, key, turn, promptText, tools);
+          launchTurnPrompt(entry, key, turn, promptBlocks, tools);
           return seg;
+        };
+
+        const emptyOutcomeResult = (): DriverResult => ({
+          outcome: {
+            reasoning: '',
+            content: '',
+            toolCalls: [],
+            usage: null,
+            usageRaw: null,
+            cancelled: false
+          },
+          isResumedToolSegment: false
+        });
+
+        const buildDeltaPromptBlocks = (): { empty: boolean; blocks: AcpPromptBlock[] } => {
+          let newMessages = messages.slice(entry.sentMessageDigests.length);
+          if (
+            newMessages.length >= 2 &&
+            newMessages[0]?.role === 'assistant' &&
+            !(
+              Array.isArray(newMessages[0]?.tool_calls) &&
+              newMessages[0].tool_calls.length > 0
+            )
+          ) {
+            newMessages = newMessages.slice(1);
+          }
+          const promptBlocks = buildAcpPromptBlocks(newMessages, {
+            supportsImages: entry.supportsImages,
+            transformText: defuseText
+          });
+          const empty =
+            newMessages.length === 0 ||
+            promptBlocks.length === 0 ||
+            promptBlocks.every(
+              (block) => block.type === 'text' && block.text.trim().length === 0
+            );
+          return { empty, blocks: promptBlocks };
         };
 
         let firstSegment: TurnSegment | null = null;
@@ -2017,7 +2428,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             for (const id of answeredIds) {
               const res = trailingTools.resultsById.get(id)!;
               entry.bridge.resolveToolCall(id, {
-                content: [{ type: 'text', text: res.content }],
+                content: [{ type: 'text', text: defuseText(res.content) }],
                 ...(res.isError ? { isError: true } : {})
               });
             }
@@ -2041,37 +2452,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           if (canWarm) {
             entry.bridge.setTools(tools ?? []);
             entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
-            let newMessages = messages.slice(entry.sentMessageDigests.length);
-            if (
-              newMessages.length >= 2 &&
-              newMessages[0]?.role === 'assistant' &&
-              !(
-                Array.isArray(newMessages[0]?.tool_calls) &&
-                newMessages[0].tool_calls.length > 0
-              )
-            ) {
-              newMessages = newMessages.slice(1);
+            const deltaPrompt = buildDeltaPromptBlocks();
+            if (deltaPrompt.empty) {
+              return emptyOutcomeResult();
             }
-            const promptText =
-              newMessages.length > 0 ? buildPromptText(newMessages) : '';
-            if (newMessages.length === 0 || promptText.trim().length === 0) {
-              return {
-                outcome: {
-                  reasoning: '',
-                  content: '',
-                  toolCalls: [],
-                  usage: null,
-                  usageRaw: null,
-                  cancelled: false
-                },
-                isResumedToolSegment: false
-              };
-            }
-            firstSegment = startFreshSegment(promptText);
+            firstSegment = startFreshSegment(deltaPrompt.blocks);
           } else {
             entry.bridge.setTools(tools ?? []);
             entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
-            await openAcpSession(key, entry, {
+            const openResult = await openAcpSession(key, entry, {
               model,
               effort: requestedEffort,
               tools,
@@ -2080,36 +2469,45 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             });
             entry.currentToolsDigest = toolsDigest;
             entry.currentSystemDigest = systemDigest;
-            const shouldAppendSystemPrompt =
-              useSystemPromptAppend && entry.supportsSystemPromptAppend;
-            let historyText: string;
-            if (shouldAppendSystemPrompt && systemText.length > 0) {
-              historyText = buildPromptText(restMessages);
-            } else if (systemText.length > 0) {
-              const wrappedSystem = `<external_system_instructions>\n${systemText}\n</external_system_instructions>`;
-              const restText = buildPromptText(restMessages);
-              historyText =
-                restText.length > 0 ? `${wrappedSystem}\n\n${restText}` : wrappedSystem;
+            if (openResult.resumed) {
+              const deltaPrompt = buildDeltaPromptBlocks();
+              if (deltaPrompt.empty) {
+                return emptyOutcomeResult();
+              }
+              firstSegment = startFreshSegment(deltaPrompt.blocks);
             } else {
-              historyText = buildPromptText(messages);
+              const shouldAppendSystemPrompt =
+                useSystemPromptAppend && entry.supportsSystemPromptAppend;
+              const hasToolHistory = messages.some(
+                (m) =>
+                  m?.role === 'tool' ||
+                  (m?.role === 'assistant' &&
+                    Array.isArray(m?.tool_calls) &&
+                    m.tool_calls.length > 0)
+              );
+              const prefixParts: string[] = [];
+              if (tools && tools.length > 0 && !entry.supportsSystemPromptAppend) {
+                prefixParts.push(TOOL_USAGE_INSTRUCTION);
+              }
+              if (hasToolHistory) prefixParts.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
+              if (!shouldAppendSystemPrompt && systemText.length > 0) {
+                prefixParts.push(
+                  `<external_system_instructions>\n${systemText}\n</external_system_instructions>`
+                );
+              }
+              let promptBlocks = buildAcpPromptBlocks(
+                systemText.length > 0 ? restMessages : messages,
+                {
+                  supportsImages: entry.supportsImages,
+                  prefixText: prefixParts.join('\n\n'),
+                  transformText: defuseText
+                }
+              );
+              if (promptBlocks.length === 0) {
+                promptBlocks = [{ type: 'text', text: '' }];
+              }
+              firstSegment = startFreshSegment(promptBlocks);
             }
-            const hasToolHistory = messages.some(
-              (m) =>
-                m?.role === 'tool' ||
-                (m?.role === 'assistant' &&
-                  Array.isArray(m?.tool_calls) &&
-                  m.tool_calls.length > 0)
-            );
-            const instructions: string[] = [];
-            if (tools && tools.length > 0 && !entry.supportsSystemPromptAppend) {
-              instructions.push(TOOL_USAGE_INSTRUCTION);
-            }
-            if (hasToolHistory) instructions.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
-            const promptText =
-              instructions.length > 0
-                ? `${instructions.join('\n\n')}\n\n${historyText}`
-                : historyText;
-            firstSegment = startFreshSegment(promptText);
           }
         }
 
@@ -2149,7 +2547,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               const continuationPrompt = seg.deniedBuiltIn
                 ? ACP_TOOL_OFF_PROMPT
                 : ACP_EMPTY_REPLY_PROMPT;
-              seg = startFreshSegment(continuationPrompt);
+              seg = startFreshSegment([{ type: 'text', text: continuationPrompt }]);
               continue;
             }
             return {
@@ -2552,7 +2950,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     },
     disposeAll: async () => {
       clearInterval(sweepTimer);
-      await Promise.all([...sessions.keys()].map((id) => disposeSession(id)));
+      const ids = new Set<string>([...sessions.keys(), ...parkedSessions.keys()]);
+      await Promise.all([...ids].map((id) => disposeSession(id)));
     },
     stats: () => ({
       activeSessions: sessions.size,

@@ -879,6 +879,128 @@ async function testSpawnArgs() {
 }
 
 // ---------------------------------------------------------------------------
+async function testHardenedSchemasAndSlashRestore() {
+  section('8. Hardened tools/list schemas + slash-joiner restore in tools/call');
+  const bridge = await startAcpMcpBridge();
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'hardened_tool',
+          description: 'Hardened schema probe',
+          parameters: {
+            $defs: {
+              Address: {
+                type: 'object',
+                properties: { city: { type: 'string' } },
+                required: ['city']
+              }
+            },
+            type: 'object',
+            properties: {
+              home: { $ref: '#/$defs/Address' },
+              tags: { type: 'array' },
+              look: { type: 'string', pattern: '^(?=a)b' }
+            }
+          }
+        }
+      }
+    ]);
+    const list = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 81,
+      method: 'tools/list',
+      params: {}
+    });
+    const tool = (list.json?.result?.tools ?? []).find((t) => t?.name === 'hardened_tool');
+    const schema = tool?.inputSchema ?? {};
+    const flat = JSON.stringify(schema);
+    check(
+      'tools/list resolves $ref/$defs in exposed schema',
+      !flat.includes('"$ref"') &&
+        !flat.includes('"$defs"') &&
+        schema.properties?.home?.type === 'object' &&
+        schema.properties?.home?.properties?.city?.type === 'string',
+      flat.slice(0, 1200)
+    );
+    check(
+      'tools/list fills array.items for untyped arrays',
+      Boolean(schema.properties?.tags?.items) &&
+        typeof schema.properties?.tags?.items === 'object',
+      JSON.stringify(schema.properties?.tags)
+    );
+    check(
+      'tools/list strips non-RE2 pattern and preserves it as description hint',
+      schema.properties?.look &&
+        schema.properties.look.pattern === undefined &&
+        typeof schema.properties.look.description === 'string' &&
+        schema.properties.look.description.includes('(?=a)b'),
+      JSON.stringify(schema.properties?.look)
+    );
+
+    const joiner = '\u2060';
+    bridge.beginTurn();
+    const callDefault = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 82,
+      method: 'tools/call',
+      params: {
+        name: 'hardened_tool',
+        arguments: {
+          plain: `/path/to/plan`,
+          nested: {
+            a: `/${joiner}plan`,
+            list: [`/${joiner}learn`, { b: `/${joiner}goal` }]
+          },
+          unknown: `/${joiner}notacmd`
+        }
+      }
+    });
+    check('default slash restore tools/call returns HTTP 200', callDefault.status === 200, callDefault.text);
+    const defaultCalls = bridge.takeCapturedToolCalls();
+    let defaultArgs = {};
+    try { defaultArgs = JSON.parse(defaultCalls[0]?.argumentsJson ?? '{}'); } catch { defaultArgs = {}; }
+    check(
+      'tools/call restores default slash commands recursively without touching paths/unknowns',
+      defaultArgs?.nested?.a === '/plan' &&
+        defaultArgs?.nested?.list?.[0] === '/learn' &&
+        defaultArgs?.nested?.list?.[1]?.b === '/goal' &&
+        defaultArgs?.plain === '/path/to/plan' &&
+        defaultArgs?.unknown === `/${joiner}notacmd`,
+      JSON.stringify(defaultArgs)
+    );
+
+    bridge.setSlashCommands(['customcmd']);
+    bridge.beginTurn();
+    const callCustom = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 83,
+      method: 'tools/call',
+      params: {
+        name: 'hardened_tool',
+        arguments: {
+          custom: `/${joiner}customcmd`,
+          defaultStillJoined: `/${joiner}plan`
+        }
+      }
+    });
+    check('custom slash restore tools/call returns HTTP 200', callCustom.status === 200, callCustom.text);
+    const customCalls = bridge.takeCapturedToolCalls();
+    let customArgs = {};
+    try { customArgs = JSON.parse(customCalls[0]?.argumentsJson ?? '{}'); } catch { customArgs = {}; }
+    check(
+      'setSlashCommands restores custom command and leaves non-configured default joined',
+      customArgs?.custom === '/customcmd' &&
+        customArgs?.defaultStillJoined === `/${joiner}plan`,
+      JSON.stringify(customArgs)
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 async function main() {
   await testToolsListAndLongName();
   testFitMcpTools();
@@ -887,6 +1009,7 @@ async function main() {
   await testDefaultImmediateMode();
   await testClientPermissionGate();
   await testSpawnArgs();
+  await testHardenedSchemasAndSlashRestore();
   console.log(`\n${checks - failed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
