@@ -2,7 +2,7 @@
 //
 // ONE host bot owns exactly ONE channel account, and a channel holds exactly one
 // ACCOUNT RECORD per bound bot. Multi-account channels (`caps.multiAccount ===
-// true` — all five shipped ones, wechat/signal included) therefore have one
+// true` — all four shipped ones, wechat/signal included) therefore have one
 // account per bot and no channel-wide exclusivity; a single-account channel
 // (`caps.multiAccount === false`, third-party packs) keeps its one channel-level
 // credential and fails closed when another bot owns it.
@@ -48,7 +48,7 @@ export function channelInfo(mod, channel) {
     caps,
     label: str(mod?.label?.zh) || str(channel),
     // The synthetic id of a channel with NO account list (`caps.multiAccount === false`,
-    // i.e. a channel-level account). A multi-account channel — all five shipped
+    // i.e. a channel-level account). A multi-account channel — all four shipped
     // ones — allocates ONE record per bot instead, so it has no fixed id and a
     // stale `ACCOUNT_BOT_ID`/`BOT_ID` export must never come back as an allocation source.
     fixedAccountId: caps.multiAccount === true ? '' : str(mod?.ACCOUNT_BOT_ID) || str(mod?.BOT_ID) || '',
@@ -148,7 +148,7 @@ export function purgeAccountCredentials(channelsRoot, channel, accountId) {
  * Removes ONE account from a channel so it stops polling, and purges what it
  * held for the bot.
  *
- * MULTI-ACCOUNT (`caps.multiAccount === true` — all five shipped channels): one
+ * MULTI-ACCOUNT (`caps.multiAccount === true` — all four shipped channels): one
  * record per bot, and the credential dies WITH the record. The teardown is the
  * adapter's own per-account `botsRemove` (CONTRACT: it clears that account's
  * token/accountId/state and its session contexts, then stops the poller). A
@@ -192,7 +192,7 @@ export async function removeAccount({ channelsRoot, info, runtime, accountId, wa
     }
     if (!removed) {
       try {
-        // telegram reads `botId`, qq/feishu read `id`.
+        // telegram reads `botId`, qq/wechat read `id`.
         await runtime.service('botsRemove', { botId: accountId, id: accountId })
         removed = true
       } catch (e) {
@@ -265,8 +265,8 @@ export async function ensureChannelAccount({ channelsRoot, info, runtime, accoun
   }
   const existing = readBotIds(channelsRoot, info.channel)
   if (existing.includes(accountId)) {
-    // A chat-driven re-bind may pick the Lark/Feishu brand before the page was
-    // ever opened: patch it onto the existing record.
+    // A chat-driven re-bind may pick a channel brand before the page was ever
+    // opened: patch it onto the existing record.
     if (brand && info.caps.brands === true) {
       const file = channelStoreFile(channelsRoot, info.channel)
       try {
@@ -282,7 +282,7 @@ export async function ensureChannelAccount({ channelsRoot, info, runtime, accoun
   }
   if (runtime) {
     try {
-      // `bot` for telegram/qq, flat fields for feishu; ignored by the others.
+      // `bot` for telegram/qq, flat fields for wechat; ignored by the others.
       // Binding allocates the account record only — it must never block on a
       // runtime download (signal) or launch a QR login whose result is discarded
       // (wechat). The pairing page calls pairStart/loginStart explicitly.
@@ -394,7 +394,11 @@ export async function clearBotChannel({ channelsRoot, botId, botStore, infoFor, 
   const previous = bindingForBot(channelsRoot, bot.id)
   if (!previous) return { botId: bot.id, channel: '', accountId: '' }
   unbindBot(channelsRoot, bot.id)
-  const info = infoFor(previous.channel) || { channel: previous.channel, caps: {}, label: previous.channel }
+  const info = infoFor(previous.channel) || {
+    channel: previous.channel,
+    caps: { multiAccount: true },
+    label: previous.channel,
+  }
   await removeAccount({
     channelsRoot,
     info,
@@ -684,7 +688,36 @@ export async function reconcileChannelAccounts({ channelsRoot, channel, info, ru
  */
 export async function reconcileAllChannelAccounts({ channelsRoot, channels, infoFor, runtimeFor, warn, now }) {
   const out = []
-  for (const channel of Array.isArray(channels) ? channels : []) {
+  const channelList = Array.isArray(channels) ? channels.map((c) => str(c)).filter(Boolean) : []
+  // Prune bindings whose channel is no longer in the available catalog (for
+  // example a legacy binding to an adapter that no longer ships). Fail-soft so
+  // one corrupt row never blocks startup.
+  if (channelList.length > 0) {
+    const known = new Set(channelList)
+    let rows = []
+    try {
+      rows = listBindings(channelsRoot)
+    } catch {
+      rows = []
+    }
+    for (const row of rows) {
+      if (!row || known.has(row.channel)) continue
+      try {
+        unbindBot(channelsRoot, row.botId)
+        appendEvent(channelsRoot, {
+          channel: row.channel,
+          reason: 'stale-binding-pruned',
+          detail: `removed binding to unavailable channel '${row.channel}'`,
+          botId: row.accountId,
+          from: row.botId,
+          to: '',
+        })
+      } catch (e) {
+        warn?.(`stale binding for bot '${row.botId}' cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+  }
+  for (const channel of channelList) {
     const info = typeof infoFor === 'function' ? infoFor(channel) : null
     if (!info || info.caps?.multiAccount !== true) continue
     try {

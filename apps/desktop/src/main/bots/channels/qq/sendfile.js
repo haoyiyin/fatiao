@@ -5,9 +5,9 @@
 //   1. the destination is resolved from the RUN's session (ctx.sessionId), never
 //      from "the most recent chat" — guessing would hand a file produced for peer
 //      A to peer B;
-//   2. nothing under <dataRoot>/agent may ever leave the machine (auth.json,
-//      models.json, and every pack's config.json — including this channel's
-//      AppSecrets).
+//   2. nothing under <dataRoot>/agent, <dataRoot>/bots/channels or
+//      <dataRoot>/bots/credentials may ever leave the machine (credentials,
+//      bindings and channel stores — including this channel's AppSecrets).
 // Both fail closed.
 
 import { statSync } from 'node:fs'
@@ -37,10 +37,9 @@ export function createSendFileTool(deps) {
     const st = statSync(filePath)
     if (!st.isFile()) throw new Error('path 不是文件')
 
-    // Jail: never ship anything under <dataRoot>/agent (auth.json, every pack's
-    // config.json — including this channel's AppSecrets).
+    // Jail: never ship anything under agent / bots(channels, credentials).
     if (isDeniedSendPath(filePath, deps.dataRoot())) {
-      throw new Error('拒绝发送 dataRoot/agent 下的文件（可能包含密钥）')
+      throw new Error('拒绝发送包含密钥或渠道凭据目录下的文件')
     }
 
     const sid = typeof ctx?.sessionId === 'string' ? ctx.sessionId : typeof args?.sessionId === 'string' ? args.sessionId : ''

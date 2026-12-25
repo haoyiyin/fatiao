@@ -33,8 +33,8 @@ export const TITLE_SEP = ' · '
 
 /** Last-resort label table: ONLY the shipped channels, frozen values. */
 export const DEFAULT_LABELS = Object.freeze({
-  zh: Object.freeze({ wechat: '微信', telegram: 'Telegram', qq: 'QQ', feishu: '飞书', lark: 'Lark', signal: 'Signal' }),
-  en: Object.freeze({ wechat: 'WeChat', telegram: 'Telegram', qq: 'QQ', feishu: 'Feishu', lark: 'Lark', signal: 'Signal' }),
+  zh: Object.freeze({ wechat: '微信', telegram: 'Telegram', qq: 'QQ', signal: 'Signal' }),
+  en: Object.freeze({ wechat: 'WeChat', telegram: 'Telegram', qq: 'QQ', signal: 'Signal' }),
 })
 
 function str(v) {
@@ -127,7 +127,7 @@ export function createTitler({ channelsRoot, botStore, setSessionTitle, channels
 
   function botFor(session) {
     // Trigger #1 (ensureSession) hands the freshly created BOT record inline
-    // under `agent` (the key the five adapters already use) or `bot`; the
+    // under `agent` (the key the four adapters already use) or `bot`; the
     // backfill paths (and #3) hand a stored context with only `agentId`. An
     // inline record is authoritative (it is the record just written); an id is
     // re-read so a DELETED bot can never rename its old rooms back.

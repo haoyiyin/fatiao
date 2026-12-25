@@ -236,7 +236,7 @@ check('filekey.js and qr.js exist exactly once, at the host channels root', () =
     seenFilekeys.length === 0,
     `no pack may ship its own filekey.js any more (found: ${seenFilekeys.join(', ')})`,
   )
-  for (const channel of ['wechat', 'telegram', 'qq', 'feishu', 'signal']) {
+  for (const channel of ['wechat', 'telegram', 'qq', 'signal']) {
     const dir = join(CHANNELS_DIR, channel)
     const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
     const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))

@@ -4,7 +4,7 @@
 // Run: node --import tsx apps/desktop/src/main/bots/channels/agentBridge.selfcheck.mjs
 //
 // WHY THIS GATE EXISTS
-//   The five IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
+//   The four IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
 //   toolStart, toolEnd, toolResult, agentSettled), the channel prompt appendix
 //   and the `channel.send_file` host tool must be wired through the host agent
 //   loop without exposing credentials to the sandboxed worker. A regression here
@@ -20,7 +20,7 @@
 //   5. pending onboarding guidance is appended to the channel prompt appendix;
 //   6. `channel.send_file` routes to the active channel runtime and refuses a
 //      desktop session cleanly;
-//   7. all five SHIPPED adapters' real hooks objects deliver their final reply
+//   7. all four SHIPPED adapters' real hooks objects deliver their final reply
 //      when driven through the observer with mocked outbound/outbox capture.
 
 import assert from 'node:assert/strict'
@@ -40,7 +40,6 @@ const { getTool, unregister } = await import(
 )
 
 const realHookModules = {
-  feishu: await import(pathToFileURL(join(HERE, 'feishu', 'hooks.js')).href),
   qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
   signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
   telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
@@ -393,6 +392,9 @@ const ports = {
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt' }).success, true)
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt', caption: 'hi' }).success, true)
       assert.equal(def.schema.safeParse({ path: '' }).success, false)
+      assert.ok(!def.description.includes('飞书') && !def.description.includes('Lark'))
+      assert.ok(def.description.includes('QQ') && def.description.includes('Signal') && def.description.includes('Telegram') && def.description.includes('微信'))
+      assert.ok(def.schema.safeParse({ path: '' }).error.issues[0].message.length > 0)
 
       order.length = 0
       calls.length = 0
@@ -405,12 +407,32 @@ const ports = {
       assert.deepEqual(routed.value.ctx, { sessionId: SID })
       assert.deepEqual(order, ['send-file'])
 
+      // A relative path resolves against the session workspace; absolute paths
+      // pass through unchanged.
+      order.length = 0
+      calls.length = 0
+      const rel = await withAgentSessionId(SID, () =>
+        def.fn({ path: 'uploads/report.txt', caption: 'report' }),
+      )
+      assert.equal(rel.ok, true)
+      assert.equal(rel.value.args.path, join(root, 'workspace', 'uploads', 'report.txt'))
+      assert.equal(rel.value.args.caption, 'report')
+      const relHello = await withAgentSessionId(SID, () => def.fn({ path: 'hello.txt' }))
+      assert.equal(relHello.ok, true)
+      assert.equal(relHello.value.args.path, join(root, 'workspace', 'hello.txt'))
+      const abs = await withAgentSessionId(SID, () => def.fn({ path: '/tmp/keep-abs.txt' }))
+      assert.equal(abs.ok, true)
+      assert.equal(abs.value.args.path, '/tmp/keep-abs.txt')
+
+      order.length = 0
+      calls.length = 0
       const refused = await withAgentSessionId('desktop-session-1', () =>
         def.fn({ path: '/tmp/a.txt' }),
       )
       assert.equal(refused.ok, false)
       assert.equal(refused.message, '当前会话不是外部渠道会话，无法通过渠道发送文件')
-      assert.deepEqual(order, ['send-file'])
+      assert.deepEqual(order, [])
+      assert.equal(calls.length, 0)
     })
 
     await check('A8 desktop run on main never inherits a persisted channel context', async () => {
@@ -518,11 +540,11 @@ const ports = {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// B. The five SHIPPED adapters' real hooks objects with mocked transports.
+// B. The four SHIPPED adapters' real hooks objects with mocked transports.
 // ════════════════════════════════════════════════════════════════════════════
 {
   const root = mkroot('fatiao-agentbridge-real-')
-  const captured = { feishu: [], qq: [], signal: [], telegram: [], wechat: [] }
+  const captured = { qq: [], signal: [], telegram: [], wechat: [] }
   const dataDir = (ch) => join(root, 'bots', 'channels', ch)
   for (const ch of Object.keys(captured)) mkdirSync(dataDir(ch), { recursive: true })
   writeGatewayOff(root)
@@ -542,13 +564,6 @@ const ports = {
     ],
   })
 
-  const feishuBot = {
-    id: 'acc1',
-    enabled: true,
-    brand: 'feishu',
-    secret: { appId: 'app-id', appSecret: 'app-secret' },
-    maxFileMB: 10,
-  }
   const qqBot = {
     id: 'acc1',
     enabled: true,
@@ -565,28 +580,6 @@ const ports = {
   const wechatAcc = { id: 'acc1', enabled: true }
 
   const realHooks = {
-    feishu: realHookModules.feishu.createHooks({
-      dataRoot: root,
-      dataDir: dataDir('feishu'),
-      readPackConfig: () => ({ enabled: true }),
-      readChannelConfig: () => ({ enabled: true }),
-      log: () => {},
-      bots: { getBot: () => feishuBot },
-      sessionmap: {
-        readSession: () => ({
-          botId: 'acc1',
-          chatId: 'chat-1',
-          peerId: 'peer-1',
-          chatType: 'c2c',
-        }),
-      },
-      outbox: { enqueue: (_dir, entry) => (captured.feishu.push(entry), 1) },
-      outbound: {
-        sendText: async (arg) => (captured.feishu.push(arg), {}),
-        sendFile: async (arg) => (captured.feishu.push(arg), {}),
-        isDeniedSendPath: () => false,
-      },
-    }),
     qq: realHookModules.qq.createHooks({
       channel: 'qq',
       dataDir: dataDir('qq'),

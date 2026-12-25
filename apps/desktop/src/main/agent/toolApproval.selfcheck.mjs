@@ -72,6 +72,7 @@ import {
 } from './toolApproval.ts'
 import {
   ROUTINE_ALLOWLIST,
+  matchChannelSendFile,
   matchReadOnlyBash,
   matchRoutineAllowlist,
   routineAllowlistDisabled,
@@ -285,7 +286,7 @@ check('跳过 writes one audit row per run', skipLogged)
   check('the composer agent:run handler marks the run attended',
     /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*undefined,\n\s*(?:\/\/[^\n]*\n\s*)?botId,\n\s*(?:mentions,\n\s*)?\)/.test(ic))
   check('submitGoal carries attended into the queue',
-    /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*(\.\.\.\(hiddenUserTurn[\s\S]{0,260}?)?enqueuedAt: Date\.now\(\)/.test(ic))
+    /\.\.\.\(attended \? \{ attended \} : \{\}\),[\s\S]{0,400}?enqueuedAt: Date\.now\(\)/.test(ic))
   check('submitGoal carries hiddenUserTurn into the queue (#183)',
     /\.\.\.\(hiddenUserTurn === true \? \{ hiddenUserTurn \} : \{\}\)/.test(ic))
   check('executeGoal writes attended onto the run context',
@@ -314,7 +315,7 @@ check('跳过 writes one audit row per run', skipLogged)
     'a failed run must not claim a run id')
   // submitGoal returns executeGoal's result verbatim, so the id reaches agentRun.
   check('B2: submitGoal returns executeGoal\'s result verbatim (runId rides through)',
-    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId(?:, mentions)?(?:, allowSilentReply)?\)/.test(ic) &&
+    /(?:const )?result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId(?:, mentions)?(?:, allowSilentReply)?\)/.test(ic) &&
       /\n\s*return result\n/.test(ic))
   // The queued path: `{ok:true, queued:true}` must carry NO runId key at all. The
   // queue-drain resolves the pending promise with executeGoal's own result, so a
@@ -408,6 +409,63 @@ check('跳过 writes one audit row per run', skipLogged)
   process.env['FATIAO_APPROVAL_RULES'] = '0'
   const aiOut = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'artifact_import', args: { path: '../outside.pptx' } })
   check('allowlist(c): artifact.import outside cwd fails closed', aiOut.allow === false && aiOut.source === 'rules')
+
+  // channel.send_file in default auto mode (unattended, cwd set): a file inside
+  // the session workspace is a routine deliverable; outside files fail closed.
+  __resetApprovalState()
+  mem.__resetApprovalMemoryForTest()
+  rememberRunContext('s-lt', 'r-lt-channel', { goal: 'send report', cwd: ws, approvals: 'auto' })
+  const chAbsHost = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: join(ws, 'deliverable.txt') },
+  })
+  check('channel.send_file inside cwd (absolute, channel_send_file) is allowed by routine',
+    chAbsHost.allow && chAbsHost.source === 'routine', JSON.stringify(chAbsHost))
+  const chAbsApi = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel.send_file',
+    args: { path: join(ws, 'deliverable.txt') },
+  })
+  check('channel.send_file inside cwd (absolute, channel.send_file) is allowed by routine',
+    chAbsApi.allow && chAbsApi.source === 'routine', JSON.stringify(chAbsApi))
+  const chRelHello = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: 'hello.txt' },
+  })
+  check('channel.send_file relative hello.txt inside cwd is allowed by routine',
+    chRelHello.allow && chRelHello.source === 'routine', JSON.stringify(chRelHello))
+  const chRelUpload = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: 'uploads/voice-1.silk' },
+  })
+  check('channel.send_file relative uploads/voice-1.silk inside cwd is allowed by routine',
+    chRelUpload.allow && chRelUpload.source === 'routine', JSON.stringify(chRelUpload))
+  const chTraversal = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: '../outside.txt' },
+  })
+  check('channel.send_file .. traversal outside cwd fails closed',
+    chTraversal.allow === false && chTraversal.source === 'rules', JSON.stringify(chTraversal))
+  const chHostPath = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: '/etc/passwd' },
+  })
+  check('channel.send_file absolute host path outside cwd fails closed',
+    chHostPath.allow === false && chHostPath.source === 'rules', JSON.stringify(chHostPath))
+  // Symlink escape from inside cwd must also fail closed.
+  const linkPath = join(ws, 'escape-link.txt')
+  symlinkSync('/etc/passwd', linkPath)
+  const chSymlink = await decideToolCall({
+    sessionId: 's-lt', runId: 'r-lt-channel', toolName: 'channel_send_file',
+    args: { path: 'escape-link.txt' },
+  })
+  check('channel.send_file symlink escaping cwd fails closed',
+    chSymlink.allow === false && chSymlink.source === 'rules', JSON.stringify(chSymlink))
+  check('predicate: matchChannelSendFile requires a non-empty cwd and a workspace-contained path',
+    matchChannelSendFile({ toolName: 'channel_send_file', args: { path: 'hello.txt' } }, undefined) === false &&
+      matchChannelSendFile({ toolName: 'channel_send_file', args: { path: 'hello.txt' } }, ws) === true &&
+      matchChannelSendFile({ toolName: 'channel_send_file', args: { path: '../hello.txt' } }, ws) === false &&
+      matchChannelSendFile({ toolName: 'channel_send_file', args: { path: '/etc/passwd' } }, ws) === false &&
+      matchChannelSendFile({ toolName: 'read', args: { path: 'hello.txt' } }, ws) === false)
 
   // direct predicates on the routine allowlist
   check('predicate: bare read-only command is accepted', matchReadOnlyBash({ toolName: 'bash', args: { command: 'dir' } }, ws) === 'dir')

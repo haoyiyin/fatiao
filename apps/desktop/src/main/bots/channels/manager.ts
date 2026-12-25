@@ -1,10 +1,10 @@
 // bots/channels/manager.ts — the host channel gateway (#251).
 //
-// The standalone `agents` pack is retired: its five channel adapters, its
+// The standalone `agents` pack is retired: its four channel adapters, its
 // binding store and its per-channel account handling now live in this directory
 // and are driven by the HOST, so there is exactly ONE bot entity. A bot created
-// on the desktop Bot page is the same bot a Telegram / WeChat / QQ / Feishu /
-// Signal peer talks to: same id, same `bots/<id>/memory`, same skills, same soul.
+// on the desktop Bot page is the same bot a Telegram / WeChat / QQ / Signal
+// peer talks to: same id, same `bots/<id>/memory`, same skills, same soul.
 //
 // WHAT THIS MODULE OWNS
 //   * one runtime per discovered channel adapter (`registry.js` discovery + the
@@ -40,6 +40,7 @@ import * as bindingsModule from './bindings.js'
 import * as onboardingModule from './onboarding.js'
 
 const {
+  appendEvent,
   createChannelDeps,
   discoverChannelsWithFallback,
   readEventRing,
@@ -189,7 +190,7 @@ export interface ChannelStatusView {
 // ── Paths ───────────────────────────────────────────────────────────────────
 
 export const CHANNELS_DIR_NAME = 'channels'
-export const SHIPPED_CHANNELS = ['feishu', 'qq', 'signal', 'telegram', 'wechat'] as const
+export const SHIPPED_CHANNELS = ['qq', 'signal', 'telegram', 'wechat'] as const
 
 /** `<dataRoot>/bots/channels` — bindings, contexts, per-channel accounts, gateway config. */
 export function channelsRootFor(dataRoot: string): string {
@@ -450,6 +451,31 @@ async function reconcileAccounts(): Promise<void> {
   const todo = [...current.runtimes.keys()].filter((channel) => !current.reconciled.has(channel))
   if (todo.length === 0) return
   for (const channel of todo) current.reconciled.add(channel)
+  // Backwards compatibility: a data root migrated from an older build may still
+  // carry a binding for a channel that no longer ships. Prune it before any
+  // runtime starts answering, so it can never crash status/bind/unbind paths
+  // or route to a missing adapter.
+  try {
+    const knownChannels = new Set(current.modules.keys())
+    for (const row of listBindings(current.channelsRoot) as ChannelBindingRow[]) {
+      if (!row || knownChannels.has(row.channel)) continue
+      try {
+        unbindBot(current.channelsRoot, row.botId)
+        appendEvent(current.channelsRoot, {
+          channel: row.channel,
+          reason: 'stale-binding-pruned',
+          detail: `removed binding to unavailable channel '${row.channel}'`,
+          botId: row.accountId,
+          from: row.botId,
+          to: '',
+        })
+      } catch (e) {
+        current.warn(`stale binding for bot '${row.botId}' cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+  } catch (e) {
+    current.warn(`stale channel binding scan failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
   try {
     await reconcileAllChannelAccounts({
       channelsRoot: current.channelsRoot,
@@ -603,7 +629,11 @@ export function channelBindingForBot(botId: string): ChannelBindingRow | null {
 
 /** One bot's channel row: which channel, which account, is it live. No secrets. */
 export function channelStatusForBot(botId: string) {
-  const binding = channelBindingForBot(botId)
+  const rawBinding = channelBindingForBot(botId)
+  // A stale binding for a channel that is no longer discovered/shipped reads
+  // exactly like an unbound bot instead of crashing or claiming a channel that
+  // no runtime can serve.
+  const binding = rawBinding && state?.modules.has(rawBinding.channel) ? rawBinding : null
   const view = binding ? channelStatus(binding.channel) : null
   const account = binding && view ? view.accounts.find((a) => a.id === binding.accountId) || null : null
   return {

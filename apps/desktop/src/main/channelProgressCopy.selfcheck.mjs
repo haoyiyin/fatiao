@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DESKTOP = resolve(HERE, '..', '..')
 const CHANNELS = join(HERE, 'bots', 'channels')
-const CHANNEL_IDS = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
+const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
 
 let pass = 0
 let fail = 0

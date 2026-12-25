@@ -277,35 +277,41 @@ export function mediaUploadTimeoutMs(bytes) {
 
 /**
  * True when a local path must never leave the machine: anything under
- * `<dataRoot>/agent` (auth.json / models.json / plugins/<slug>/config.json and
- * every other pack's config — including this pack's bot tokens). Deliberately
- * narrow: project deliverables outside dataRoot stay sendable. Symlinks are
- * resolved before the check.
+ * `<dataRoot>/agent`, `<dataRoot>/bots/channels` or
+ * `<dataRoot>/bots/credentials` (credentials, bindings, channel stores — including
+ * this pack's bot tokens). Project deliverables and sessions stay sendable.
+ * Symlinks are resolved before the check.
  */
 export function isDeniedSendPath(filePath, dataRoot) {
   if (!filePath || !dataRoot) return false
   try {
     const real = realpathSync(String(filePath))
-    let root = resolve(String(dataRoot), 'agent')
-    try {
-      root = realpathSync(root)
-    } catch {
-      /* root may not exist yet */
+    const base = String(dataRoot)
+    const deniedRoots = [
+      resolve(base, 'agent'),
+      resolve(base, 'bots', 'channels'),
+      resolve(base, 'bots', 'credentials'),
+    ]
+    for (let root of deniedRoots) {
+      try {
+        root = realpathSync(root)
+      } catch {
+        /* root may not exist yet */
+      }
+      const prefix = root.endsWith(sep) ? root : root + sep
+      if (real === root || real.startsWith(prefix)) return true
     }
-    const prefix = root.endsWith(sep) ? root : root + sep
-    return real === root || real.startsWith(prefix)
+    return false
   } catch {
     return false
   }
 }
 
-/**
- * Formats Telegram renders as an inline photo. Deliberately jpg/png only: the
- * Bot API documents no format list for sendPhoto, and a `.gif`/`.webp`/`.bmp`
- * sent as a document is delivered losslessly, while a rejected photo upload
- * loses the file entirely. Everything else goes out as a document.
- */
-const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png'])
+/** Formats that get a native Telegram media method (and document fallback). */
+const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png'])
+const VIDEO_EXTS = new Set(['.mp4'])
+const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.flac'])
+const VOICE_EXTS = new Set(['.ogg', '.opus'])
 const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -321,12 +327,42 @@ const MIME_BY_EXT = {
   '.zip': 'application/zip',
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
   '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.html': 'text/html',
+}
+
+function mediaRouteFor(ext, size) {
+  const photoLimit = PHOTO_MAX_MB * 1024 * 1024
+  const uploadLimit = UPLOAD_MAX_MB * 1024 * 1024
+  if (PHOTO_EXTS.has(ext) && size <= photoLimit) {
+    return { method: 'sendPhoto', field: 'photo', kind: 'photo', specialized: true }
+  }
+  if (VIDEO_EXTS.has(ext) && size <= uploadLimit) {
+    return { method: 'sendVideo', field: 'video', kind: 'video', specialized: true }
+  }
+  if (AUDIO_EXTS.has(ext) && size <= uploadLimit) {
+    return { method: 'sendAudio', field: 'audio', kind: 'audio', specialized: true }
+  }
+  if (VOICE_EXTS.has(ext) && size <= uploadLimit) {
+    return { method: 'sendVoice', field: 'voice', kind: 'voice', specialized: true }
+  }
+  return { method: 'sendDocument', field: 'document', kind: 'document', specialized: false }
+}
+
+/** A 400 on a specialized method may mean format/dimension rejection → document. */
+function shouldFallbackToDocument(err, method, specialized) {
+  if (!specialized || method === 'sendDocument') return false
+  if (isAbortLike(err)) return false
+  const tgCode = Number(err?.tgCode) || 0
+  const httpStatus = Number(err?.httpStatus) || 0
+  return tgCode === 400 || httpStatus === 400
 }
 
 function mimeForPath(filePath) {
@@ -344,9 +380,13 @@ function tooLargeError(size, limitMB, detail) {
 }
 
 /**
- * Uploads one local file, as a photo when it is a small image and as a document
- * otherwise.
+ * Uploads one local file with the native Telegram media method for its format
+ * (photo/video/audio/voice) and falls back to sendDocument on a 400
+ * format/dimension rejection so a valid file is never lost.
  *   sendPhoto    — https://core.telegram.org/bots/api#sendphoto ("at most 10 MB")
+ *   sendVideo    — https://core.telegram.org/bots/api#sendvideo
+ *   sendAudio    — https://core.telegram.org/bots/api#sendaudio
+ *   sendVoice    — https://core.telegram.org/bots/api#sendvoice
  *   sendDocument — https://core.telegram.org/bots/api#senddocument ("up to 50 MB")
  * Multipart is required for uploads ("application/json (except for uploading
  * files)"); the body is built by protocol.buildMultipart so it stays compatible
@@ -374,49 +414,65 @@ export async function sendMediaFile({
   if (st.size > UPLOAD_MAX_MB * 1024 * 1024) throw tooLargeError(st.size, UPLOAD_MAX_MB, 'Bot API limit')
 
   const ext = extname(String(filePath)).toLowerCase()
-  const asPhoto = IMAGE_EXTS.has(ext) && st.size <= PHOTO_MAX_MB * 1024 * 1024
-  const method = asPhoto ? 'sendPhoto' : 'sendDocument'
-  const field = asPhoto ? 'photo' : 'document'
+  const route = mediaRouteFor(ext, st.size)
+  let method = route.method
+  let field = route.field
+  let kind = route.kind
   const buf = readFileSync(filePath)
 
-  const parts = [
-    { name: 'chat_id', value: String(chatId) },
-    { name: field, filename: basename(filePath), contentType: mimeForPath(filePath), value: buf },
-  ]
   const thread = Number(messageThreadId)
-  if (Number.isFinite(thread) && thread > 0) parts.push({ name: 'message_thread_id', value: String(thread) })
   const text = clipCaption(caption)
-  if (text) parts.push({ name: 'caption', value: text })
+  const filename = basename(filePath)
+  const contentType = mimeForPath(filePath)
 
-  const boundary = randomBoundary()
-  const body = buildMultipart(parts, boundary)
+  const sendAs = async (apiMethod, apiField) => {
+    const parts = [
+      { name: 'chat_id', value: String(chatId) },
+      { name: apiField, filename, contentType, value: buf },
+    ]
+    if (Number.isFinite(thread) && thread > 0) parts.push({ name: 'message_thread_id', value: String(thread) })
+    if (text) parts.push({ name: 'caption', value: text })
+    const boundary = randomBoundary()
+    const body = buildMultipart(parts, boundary)
+    const url = apiUrl(baseUrl, token, apiMethod)
+    const run = async () => {
+      const res = await postBytes({
+        url,
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        body,
+        signal,
+        timeoutMs: mediaUploadTimeoutMs(buf.length),
+        maxBytes: 1024 * 1024,
+      })
+      // postBytes answers raw bytes (it also serves file downloads), so parse the
+      // Bot API envelope here instead of expecting `res.json`.
+      const responseText = Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.body ?? '')
+      let parsed = null
+      try {
+        parsed = responseText ? JSON.parse(responseText) : null
+      } catch {
+        parsed = null
+      }
+      return unwrapApiResponse({ status: res.status, json: parsed, text: responseText }, apiMethod)
+    }
+    await withRetry(run, { op: apiMethod, sleep, signal })
+  }
+
   let digest = ''
   try {
     digest = createHash('sha1').update(buf).digest('hex').slice(0, 8)
   } catch {
     /* hashing is best-effort; never blocks a send */
   }
-  const url = apiUrl(baseUrl, token, method)
-  const run = async () => {
-    const res = await postBytes({
-      url,
-      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-      body,
-      signal,
-      timeoutMs: mediaUploadTimeoutMs(buf.length),
-      maxBytes: 1024 * 1024,
-    })
-    // postBytes answers raw bytes (it also serves file downloads), so parse the
-    // Bot API envelope here instead of expecting `res.json`.
-    const text = Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.body ?? '')
-    let parsed = null
-    try {
-      parsed = text ? JSON.parse(text) : null
-    } catch {
-      parsed = null
-    }
-    return unwrapApiResponse({ status: res.status, json: parsed, text }, method)
+
+  try {
+    await sendAs(method, field)
+  } catch (err) {
+    if (!shouldFallbackToDocument(err, method, route.specialized)) throw err
+    method = 'sendDocument'
+    field = 'document'
+    kind = 'document'
+    await sendAs(method, field)
   }
-  await withRetry(run, { op: method, sleep, signal })
-  return { kind: asPhoto ? 'photo' : 'document', size: st.size, name: basename(filePath), digest }
+  return { kind, size: st.size, name: filename, digest }
 }

@@ -24,7 +24,7 @@ import ArtifactChatCard from './ArtifactChatCard'
 import { buildTurnProcessLayout, derivePreFirstTokenHint, shouldShowPreFirstTokenPending } from './turnProcessRailModel'
 import { TurnProcessRail } from './TurnProcessRail'
 import type { Session, KBTextSegment } from '../types/session'
-import { messageCardIds, uniqueArtifactIds } from '../state/sessionHistory'
+import { messageCardIds, uniqueArtifactIds, isUserUploadArtifact } from '../state/sessionHistory'
 import {
   clearMessageJump,
   messageDataSelector,
@@ -392,7 +392,25 @@ export default function MessageList({
   // assistant (same turnId, else same runId) so they render between thinking
   // and the answer — after the run ends they stay visible with the bubble.
   // #293: build turn process rail layout (pure function, view-level grouping)
-  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds, hoistedArtifactIdsByAssistantId, trailingArtifactIds } = buildTurnProcessLayout(displayMessages, isRunning)
+  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds, hoistedArtifactIdsByAssistantId, trailingArtifactIds: rawTrailingArtifactIds } = buildTurnProcessLayout(displayMessages, isRunning)
+  // Artifacts already owned by a user attachment bubble must never render a
+  // second card on the assistant side (channel/desktop uploads).
+  const userAttachmentArtifactIds = new Set<string>()
+  for (const source of [active?.messages ?? [], displayMessages]) {
+    for (const m of source) {
+      if (m.role !== 'user' || !m.attachments?.length) continue
+      for (const att of m.attachments) {
+        if (typeof att?.artifactId === 'string' && att.artifactId) {
+          userAttachmentArtifactIds.add(att.artifactId)
+        }
+      }
+    }
+  }
+  const trailingArtifactIds = rawTrailingArtifactIds.filter(
+    (aid) =>
+      !userAttachmentArtifactIds.has(aid) &&
+      !isUserUploadArtifact(active?.artifacts.find((x) => x.id === aid)),
+  )
 
   const toolsByAssistantId = new Map<string, typeof transcript>()
   const nestedToolIds = new Set<string>()
@@ -793,6 +811,7 @@ export default function MessageList({
           // the same rail segment, so import/create/update cards never disappear.
           const hoistedIds = m.role === 'assistant' ? hoistedArtifactIdsByAssistantId.get(m.id) : undefined
           const cardIds = hoistedIds && hoistedIds.length > 0 ? uniqueArtifactIds([...hoistedIds, ...messageCardIds(m)]) : messageCardIds(m)
+          const renderCardIds = m.role === 'assistant' ? cardIds.filter((aid) => !userAttachmentArtifactIds.has(aid)) : cardIds
           return (
           // #203：分隔条与消息是兄弟节点，外面这层 Fragment 只为了把 key 挂到
           // 数组项上（map 返回的元素必须有 key），里面的 Fragment 保持原样。
@@ -834,9 +853,9 @@ export default function MessageList({
                 }
               />
             )}
-          {m.role === 'assistant' && cardIds.length > 0 && (
+          {m.role === 'assistant' && renderCardIds.length > 0 && (
             <div className="ft-artifact-card-group">
-              {cardIds.map((aid) => {
+              {renderCardIds.map((aid) => {
                 const a = active?.artifacts.find((x) => x.id === aid)
                 if (!a) return null
                 return (

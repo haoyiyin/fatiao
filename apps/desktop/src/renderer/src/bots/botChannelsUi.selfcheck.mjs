@@ -2,7 +2,7 @@
 // Why: Bot Config ▸ Channels used to be a bind-only stub that could label an
 // unconfigured shell as Connected. This gate pins the honest status classifier,
 // inline-SVG QR builder (4-module white quiet zone), the real service wiring for
-// all five channels (QR pairing, adoption, keepDraft cancellation, Signal runtime
+// all four remaining channels (QR pairing, adoption, keepDraft cancellation, Signal runtime
 // install), the LeftSidebar channel icon/refresh/dot contract, and full 9-locale
 // copy parity.
 //
@@ -199,19 +199,12 @@ check('BotConfigView imports and mounts BotChannelsPanel (stub removed)', () => 
   assert.doesNotMatch(configSrc, /function\s+BotChannelsPanel\s*\(/)
 })
 
-check('BotChannelsPanel calls channels.service for all five channels', () => {
+check('BotChannelsPanel calls channels.service for all four remaining channels', () => {
   assert.match(panelSrc, /window\.api\.channels\.service\(/)
-  for (const channel of ['feishu', 'qq', 'wechat', 'telegram', 'signal']) {
+  for (const channel of ['qq', 'wechat', 'telegram', 'signal']) {
     assert.ok(panelSrc.includes(`'${channel}'`), `channel ${channel} missing`)
   }
   const required = [
-    ['feishu pairStart', /runService<[^>]*>\('feishu',\s*'pairStart'/],
-    ['feishu pairPoll', /runService<[^>]*>\('feishu',\s*'pairPoll'/],
-    ['feishu pairCancel', /runService\('feishu',\s*'pairCancel'/],
-    ['feishu testConnection', /runService<[^>]*>\('feishu',\s*'testConnection'/],
-    ['feishu diagnose', /runService<[^>]*>\('feishu',\s*'diagnose'/],
-    ['feishu botsUpdate', /runService\('feishu',\s*'botsUpdate'/],
-    ['feishu openConsole', /'openConsole'/],
     ['qq pairStart', /runService<[^>]*>\('qq',\s*'pairStart'/],
     ['qq pairPoll', /runService<[^>]*>\('qq',\s*'pairPoll'/],
     ['qq pairCancel', /runService\('qq',\s*'pairCancel'/],
@@ -275,7 +268,7 @@ check('QR is rendered as inline SVG with white quiet zone and black modules', ()
 check('secret inputs use Input.Password and local secret state is cleared after save', () => {
   assert.ok(panelSrc.includes('<Input.Password'), 'password input missing')
   const secretSaveBlocks = [...panelSrc.matchAll(/setAppSecret\(''\)/g)]
-  assert.ok(secretSaveBlocks.length >= 2, 'feishu/qq must clear appSecret after save')
+  assert.ok(secretSaveBlocks.length >= 1, 'qq must clear appSecret after save')
   assert.match(panelSrc, /setToken\(''\)/)
 })
 
@@ -296,9 +289,14 @@ check('WechatConfig reads absolute expiresAt from loginStart and detects non-ado
   assert.match(panelSrc, /lower\(pairValue\?\.status\) === 'confirmed' \|\| \(row\?\.connected === true && !qrSnap\)/)
 })
 
-check('Feishu event subscription guide button and subscribe console call are removed', () => {
+check('Feishu / Lark channel UI is fully removed from BotChannelsPanel', () => {
+  assert.equal(panelSrc.includes('FeishuConfig'), false, 'FeishuConfig must be removed')
+  assert.equal(panelSrc.includes('bot.channels.setup.feishu'), false, 'setup.feishu copy must not be referenced')
+  assert.equal(panelSrc.includes('bot.channels.brand.feishu'), false, 'brand.feishu copy must not be referenced')
+  assert.equal(panelSrc.includes('bot.channels.brand.lark'), false, 'brand.lark copy must not be referenced')
   assert.equal(panelSrc.includes('bot.channels.eventGuide'), false, 'eventGuide copy must not be rendered')
   assert.equal(panelSrc.includes("openConsole('subscribe')"), false, 'subscribe console entry must be gone')
+  assert.equal(panelSrc.includes("'feishu'"), false, 'no feishu service wiring')
 })
 
 check('unconfigured setup shows neutral Cancel; Unbind only exists when configured', () => {
@@ -332,7 +330,7 @@ check('QR polls at 800ms and reacts immediately to channels:changed push updates
     'legacy slow QR poll interval must be gone',
   )
   const changeReactions = panelSrc.match(/if \(changeSeq && changeSeq > 0 && pair\.active\)/g) || []
-  assert.ok(changeReactions.length >= 4, `expected 4 changeSeq push reactions, found ${changeReactions.length}`)
+  assert.ok(changeReactions.length >= 3, `expected 3 changeSeq push reactions, found ${changeReactions.length}`)
   assert.match(panelSrc, /setChangeSeq\(\(n\) => n \+ 1\)/, 'onChanged subscription must bump changeSeq')
 })
 
@@ -379,7 +377,7 @@ const usedKeys = new Set([...panelSrc.matchAll(/'(bot\.channels\.[A-Za-z0-9_.]+)
 for (const k of [
   'bot.channels.status.connected', 'bot.channels.status.waiting_qr', 'bot.channels.status.downloading',
   'bot.channels.status.connecting', 'bot.channels.status.error', 'bot.channels.status.paused',
-  'bot.channels.status.setup_required', 'bot.channels.setup.feishu', 'bot.channels.setup.qq',
+  'bot.channels.status.setup_required', 'bot.channels.setup.qq',
   'bot.channels.setup.wechat', 'bot.channels.setup.telegram', 'bot.channels.setup.signal',
 ]) usedKeys.add(k)
 assert.ok(usedKeys.size > 50, `expected many channel keys, found ${usedKeys.size}`)

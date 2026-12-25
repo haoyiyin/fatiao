@@ -114,21 +114,46 @@ async function requestJson({ baseUrl, token, botAgent, method = 'POST', path, bo
 
 // ── access token ──
 
-const tokenCache = new Map() // appId → { token, expiresAt }
-const tokenInflight = new Map() // appId → Promise<string>
+const tokenCache = new Map() // `${appId}:${secretHash}` → { token, expiresAt }
+const tokenInflight = new Map() // `${appId}:${secretHash}` → Promise<string>
 /** Refresh this long before expiry, capped at a third of the remaining life. */
 const REFRESH_AHEAD_MS = 5 * 60 * 1000
 
-/** Drops the cached token (op 9, close 4004, or an explicit UI reconnect). */
+function secretHashOf(appSecret) {
+  return createHash('sha256').update(String(appSecret || '')).digest('hex').slice(0, 12)
+}
+
+function tokenCacheKey(appId, appSecret) {
+  return `${String(appId || '').trim()}:${secretHashOf(appSecret)}`
+}
+
+/**
+ * Drops cached tokens for one appId (ALL secrets: keys are `appId:secretHash`,
+ * and a legacy bare `appId` key is matched too), or the whole cache when no
+ * appId is given. An old secret can never serve or share a token with a new one.
+ */
 export function clearTokenCache(appId) {
-  if (appId) tokenCache.delete(String(appId).trim())
-  else tokenCache.clear()
+  const id = String(appId || '').trim()
+  if (!id) {
+    tokenCache.clear()
+    tokenInflight.clear()
+    return
+  }
+  for (const key of [...tokenCache.keys()]) {
+    if (key === id || key.startsWith(`${id}:`)) tokenCache.delete(key)
+  }
+  for (const key of [...tokenInflight.keys()]) {
+    if (key === id || key.startsWith(`${id}:`)) tokenInflight.delete(key)
+  }
 }
 
 /** Current cache entry, for status display only — never log the token itself. */
 export function tokenStatus(appId) {
-  const entry = tokenCache.get(String(appId).trim())
-  return entry ? { cached: true, expiresAt: entry.expiresAt } : { cached: false, expiresAt: 0 }
+  const id = String(appId || '').trim()
+  for (const [key, entry] of tokenCache) {
+    if (key === id || key.startsWith(`${id}:`)) return { cached: true, expiresAt: entry.expiresAt }
+  }
+  return { cached: false, expiresAt: 0 }
 }
 
 /**
@@ -140,12 +165,13 @@ export async function getAccessToken({ baseUrl, appId, appSecret, botAgent, sign
   if (!id) throw qqError('缺少 AppID')
   const secret = String(appSecret || '')
   if (!secret) throw qqError('缺少 AppSecret')
-  const cached = tokenCache.get(id)
+  const key = tokenCacheKey(id, secret)
+  const cached = tokenCache.get(key)
   if (cached) {
     const remaining = cached.expiresAt - Date.now()
     if (remaining > Math.min(REFRESH_AHEAD_MS, Math.floor(remaining / 3))) return cached.token
   }
-  const pending = tokenInflight.get(id)
+  const pending = tokenInflight.get(key)
   if (pending) return pending
   const p = (async () => {
     try {
@@ -163,13 +189,13 @@ export async function getAccessToken({ baseUrl, appId, appSecret, botAgent, sign
       if (!token) throw qqError('token 接口没有返回 access_token')
       const expiresIn = Number(json.expires_in)
       const ttl = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 7200
-      tokenCache.set(id, { token, expiresAt: Date.now() + ttl * 1000 })
+      tokenCache.set(key, { token, expiresAt: Date.now() + ttl * 1000 })
       return token
     } finally {
-      tokenInflight.delete(id)
+      tokenInflight.delete(key)
     }
   })()
-  tokenInflight.set(id, p)
+  tokenInflight.set(key, p)
   return p
 }
 
