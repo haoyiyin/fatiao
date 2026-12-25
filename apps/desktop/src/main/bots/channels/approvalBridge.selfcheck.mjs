@@ -566,6 +566,24 @@ try {
     assert.equal(limited[1].replyCommand, '0')
   })
 
+  await check('C7b markdown prompt uses replyButtons in zh and en while plain prompt keeps replyPlain', () => {
+    const req = sampleRequest({ requestId: 'req-markdown-copy' })
+    const zhMd = approvalBridge.formatChannelApprovalMarkdown(req, 'zh')
+    const enMd = approvalBridge.formatChannelApprovalMarkdown(req, 'en')
+    assert.ok(zhMd.includes('请点击下方按钮，或回复：'), 'zh markdown missing replyButtons copy')
+    assert.ok(!zhMd.split('\n').includes('请回复：'), 'zh markdown still uses replyPlain')
+    assert.ok(enMd.includes('Tap a button below, or reply:'), 'en markdown missing replyButtons copy')
+    assert.ok(!enMd.split('\n').includes('Reply with:'), 'en markdown still uses replyPlain')
+    assert.ok(
+      approvalBridge.formatChannelApprovalPrompt(req, 'zh').split('\n').includes('请回复：'),
+      'zh plain prompt must keep replyPlain',
+    )
+    assert.ok(
+      approvalBridge.formatChannelApprovalPrompt(req, 'en').split('\n').includes('Reply with:'),
+      'en plain prompt must keep replyPlain',
+    )
+  })
+
   await check('C8 non-ASCII/long request ids map through short callback tokens', () => {
     const id = `请求-${'x'.repeat(80)}`
     const req = sampleRequest({ requestId: id })
@@ -627,11 +645,17 @@ try {
     assert.equal(res.handled, true)
     assert.equal(res.resolved, true)
     assert.equal(res.requestId, requestId)
+    assert.equal(res.answeredViaAction, true)
     assert.ok(res.replyText.includes('Allowed'))
     assert.deepEqual(res.meta, meta)
     assert.equal((await promise).outcome, 'approved_once')
+    assert.equal(
+      approvalBridge.takeChannelApprovalMessageMeta(requestId),
+      undefined,
+      'callback action must consume the side-map metadata',
+    )
     const cleared = approvalBridge.clearChannelApproval(requestId)
-    assert.deepEqual(cleared, { answeredFromChannel: true, meta })
+    assert.deepEqual(cleared, { answeredFromChannel: true, answeredViaAction: true, meta })
     const late = approvalBridge.tryHandleChannelApprovalAction({
       sessionId: sid,
       channel: 'telegram',
@@ -643,6 +667,46 @@ try {
     assert.equal(late.handled, true)
     assert.equal(late.resolved, false)
     assert.ok(late.replyText.includes('expired'))
+  })
+
+  await check('C10 side-map metadata survives entry clearing, is taken once, capped and reset', () => {
+    resetApproval()
+    const rid = 'req-meta-race'
+    const req = sampleRequest({ requestId: rid })
+    approvalBridge.registerChannelApproval({
+      sessionId: 's-meta-race',
+      channel: 'telegram',
+      botId: 'b1',
+      peerKey: 'p1',
+      request: req,
+    })
+    assert.deepEqual(approvalBridge.clearChannelApproval(rid), { answeredFromChannel: false })
+    const meta = { chatId: '42', messageId: 777 }
+    approvalBridge.setChannelApprovalMessageMeta(rid, meta)
+    meta.messageId = 0
+    assert.deepEqual(
+      approvalBridge.takeChannelApprovalMessageMeta(rid),
+      { chatId: '42', messageId: 777 },
+      'meta must survive clearChannelApproval and be copied on write',
+    )
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta(rid), undefined, 'take must consume')
+
+    approvalBridge.setChannelApprovalMessageMeta('', { messageId: 1 })
+    approvalBridge.setChannelApprovalMessageMeta('req-array-meta', [])
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('req-array-meta'), undefined)
+
+    approvalBridge.__resetChannelApprovalBridgeForTest()
+    for (let i = 0; i < 256; i++) {
+      approvalBridge.setChannelApprovalMessageMeta(`cap-${i}`, { messageId: i })
+    }
+    approvalBridge.setChannelApprovalMessageMeta('cap-256', { messageId: 256 })
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('cap-0'), undefined, 'oldest meta must evict')
+    assert.deepEqual(approvalBridge.takeChannelApprovalMessageMeta('cap-1'), { messageId: 1 })
+    assert.deepEqual(approvalBridge.takeChannelApprovalMessageMeta('cap-256'), { messageId: 256 })
+
+    approvalBridge.setChannelApprovalMessageMeta('req-reset', { messageId: 9 })
+    approvalBridge.__resetChannelApprovalBridgeForTest()
+    assert.equal(approvalBridge.takeChannelApprovalMessageMeta('req-reset'), undefined, 'reset must clear side map')
   })
 
   // ══════════════════════════════════════════════════════════════════════

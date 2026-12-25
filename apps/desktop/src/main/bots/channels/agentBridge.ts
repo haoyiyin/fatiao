@@ -38,6 +38,7 @@ import {
   formatChannelApprovalResolved,
   registerChannelApproval,
   resolveApprovalLocale,
+  takeChannelApprovalMessageMeta,
 } from './approvalBridge'
 
 interface ChannelHooks {
@@ -316,30 +317,34 @@ export function createChannelRunObserver(opts: {
         const prev = clearChannelApproval(resolved.requestId)
         if (!prev) return
         if (!prev.answeredFromChannel) {
-          const text = formatChannelApprovalResolved(resolved.outcome)
-          if (text || prev.meta) {
-            enqueue(() =>
-              hooks.approvalResolved?.(
+          enqueue(() => {
+            const meta = takeChannelApprovalMessageMeta(resolved.requestId) ?? prev.meta
+            const text = formatChannelApprovalResolved(resolved.outcome)
+            if (text || meta) {
+              return hooks.approvalResolved?.(
                 makeHookCtx({
                   resolved,
                   text,
                   answeredFromChannel: false,
-                  meta: prev.meta,
+                  meta,
                 }),
-              ),
-            )
-          }
-        } else if (prev.meta) {
-          enqueue(() =>
-            hooks.approvalResolved?.(
-              makeHookCtx({
-                resolved,
-                text: '',
-                answeredFromChannel: true,
-                meta: prev.meta,
-              }),
-            ),
-          )
+              )
+            }
+          })
+        } else if (!prev.answeredViaAction) {
+          enqueue(() => {
+            const meta = takeChannelApprovalMessageMeta(resolved.requestId) ?? prev.meta
+            if (meta) {
+              return hooks.approvalResolved?.(
+                makeHookCtx({
+                  resolved,
+                  text: '',
+                  answeredFromChannel: true,
+                  meta,
+                }),
+              )
+            }
+          })
         }
         return
       }

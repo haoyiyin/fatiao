@@ -378,6 +378,7 @@ export interface ChannelApprovalEntry {
   allowPermanent: boolean
   title: string
   answeredFromChannel: boolean
+  answeredViaAction?: boolean
   meta?: Record<string, unknown>
 }
 
@@ -411,6 +412,7 @@ export interface ChannelApprovalActionArgs {
 export interface ChannelApprovalActionResult extends ChannelApprovalReplyResult {
   requestId?: string
   meta?: Record<string, unknown>
+  answeredViaAction?: boolean
 }
 
 export interface ChannelApprovalButton {
@@ -431,6 +433,8 @@ const entries = new Map<string, ChannelApprovalEntry>()
 const queues = new Map<string, string[]>()
 const requestToToken = new Map<string, string>()
 const tokenToRequest = new Map<string, string>()
+const MESSAGE_META_MAX = 256
+const messageMetaByRequest = new Map<string, Record<string, unknown>>()
 let tokenCounter = 0
 
 function isDirectToken(requestId: string): boolean {
@@ -555,15 +559,36 @@ export function setChannelApprovalMessageMeta(
   meta: Record<string, unknown>,
 ): void {
   const key = String(requestId || '')
-  const entry = entries.get(key)
-  if (!entry) return
+  if (!key) return
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return
-  entry.meta = { ...meta }
+  const copy = { ...meta }
+  if (!messageMetaByRequest.has(key) && messageMetaByRequest.size >= MESSAGE_META_MAX) {
+    const oldest = messageMetaByRequest.keys().next().value
+    if (oldest !== undefined) messageMetaByRequest.delete(oldest)
+  }
+  messageMetaByRequest.set(key, copy)
+  const entry = entries.get(key)
+  if (entry) entry.meta = copy
+}
+
+export function takeChannelApprovalMessageMeta(
+  requestId: string,
+): Record<string, unknown> | undefined {
+  const key = String(requestId || '')
+  if (!key) return undefined
+  const meta = messageMetaByRequest.get(key)
+  if (meta === undefined) return undefined
+  messageMetaByRequest.delete(key)
+  return meta
 }
 
 export function clearChannelApproval(
   requestId: string,
-): { answeredFromChannel: boolean; meta?: Record<string, unknown> } | null {
+): {
+  answeredFromChannel: boolean
+  answeredViaAction?: boolean
+  meta?: Record<string, unknown>
+} | null {
   const key = String(requestId || '')
   const entry = entries.get(key)
   if (!entry) return null
@@ -575,9 +600,14 @@ export function clearChannelApproval(
     if (idx >= 0) queue.splice(idx, 1)
     if (queue.length === 0) queues.delete(entry.sessionId)
   }
-  const result: { answeredFromChannel: boolean; meta?: Record<string, unknown> } = {
+  const result: {
+    answeredFromChannel: boolean
+    answeredViaAction?: boolean
+    meta?: Record<string, unknown>
+  } = {
     answeredFromChannel: entry.answeredFromChannel,
   }
+  if (entry.answeredViaAction === true) result.answeredViaAction = true
   if (entry.meta !== undefined) result.meta = entry.meta
   return result
 }
@@ -598,6 +628,7 @@ export function __resetChannelApprovalBridgeForTest(): void {
   queues.clear()
   requestToToken.clear()
   tokenToRequest.clear()
+  messageMetaByRequest.clear()
   tokenCounter = 0
 }
 
@@ -667,7 +698,7 @@ export function formatChannelApprovalMarkdown(
   if (toolName) lines.push(copy.toolLabel.replace('{value}', escapeMarkdown(toolName)))
   if (operation) lines.push(copy.actionLabel.replace('{value}', escapeMarkdown(operation)))
   if (reason) lines.push(copy.reasonLabel.replace('{value}', escapeMarkdown(reason)))
-  lines.push(copy.replyPlain)
+  lines.push(copy.replyButtons)
   lines.push(copy.onceOption)
   if (request?.allowSession === true) lines.push(copy.sessionOption)
   if (request?.allowPermanent === true) lines.push(copy.alwaysOption)
@@ -990,6 +1021,8 @@ export function tryHandleChannelApprovalAction(
       : {}),
   })
   if (res.ok) {
+    entry.answeredViaAction = true
+    messageMetaByRequest.delete(entry.requestId)
     const effectiveChoice = effectiveChoiceFor(entry, choice)
     return {
       handled: true,
@@ -997,6 +1030,7 @@ export function tryHandleChannelApprovalAction(
       requestId: entry.requestId,
       replyText: confirmationFor(copy, effectiveChoice),
       meta: entry.meta,
+      answeredViaAction: true,
     }
   }
   return {
