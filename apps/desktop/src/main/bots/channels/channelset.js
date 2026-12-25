@@ -2,7 +2,7 @@
 //
 // ONE host bot owns exactly ONE channel account, and a channel holds exactly one
 // ACCOUNT RECORD per bound bot. Multi-account channels (`caps.multiAccount ===
-// true` — all four shipped ones, wechat/signal included) therefore have one
+// true` — all three shipped ones, wechat included) therefore have one
 // account per bot and no channel-wide exclusivity; a single-account channel
 // (`caps.multiAccount === false`, third-party packs) keeps its one channel-level
 // credential and fails closed when another bot owns it.
@@ -48,7 +48,7 @@ export function channelInfo(mod, channel) {
     caps,
     label: str(mod?.label?.zh) || str(channel),
     // The synthetic id of a channel with NO account list (`caps.multiAccount === false`,
-    // i.e. a channel-level account). A multi-account channel — all four shipped
+    // i.e. a channel-level account). A multi-account channel — all three shipped
     // ones — allocates ONE record per bot instead, so it has no fixed id and a
     // stale `ACCOUNT_BOT_ID`/`BOT_ID` export must never come back as an allocation source.
     fixedAccountId: caps.multiAccount === true ? '' : str(mod?.ACCOUNT_BOT_ID) || str(mod?.BOT_ID) || '',
@@ -148,7 +148,7 @@ export function purgeAccountCredentials(channelsRoot, channel, accountId) {
  * Removes ONE account from a channel so it stops polling, and purges what it
  * held for the bot.
  *
- * MULTI-ACCOUNT (`caps.multiAccount === true` — all four shipped channels): one
+ * MULTI-ACCOUNT (`caps.multiAccount === true` — all three shipped channels): one
  * record per bot, and the credential dies WITH the record. The teardown is the
  * adapter's own per-account `botsRemove` (CONTRACT: it clears that account's
  * token/accountId/state and its session contexts, then stops the poller). A
@@ -182,8 +182,8 @@ export async function removeAccount({ channelsRoot, info, runtime, accountId, wa
   if (runtime) {
     let removed = false
     // Stop any in-flight pairing timer/process first: an orphaned QR poll or
-    // signal-cli link process would otherwise keep writing into the account dir
-    // while we tear it down.
+    // pairing process would otherwise keep writing into the account dir while we
+    // tear it down.
     try {
       const cancelRes = await runtime.service('pairCancel', { botId: accountId, id: accountId })
       if (cancelRes && cancelRes.removed === true) removed = true
@@ -283,9 +283,9 @@ export async function ensureChannelAccount({ channelsRoot, info, runtime, accoun
   if (runtime) {
     try {
       // `bot` for telegram/qq, flat fields for wechat; ignored by the others.
-      // Binding allocates the account record only — it must never block on a
-      // runtime download (signal) or launch a QR login whose result is discarded
-      // (wechat). The pairing page calls pairStart/loginStart explicitly.
+      // Binding allocates the account record only — it must never launch a QR
+      // login whose result is discarded (wechat). The pairing page calls
+      // pairStart/loginStart explicitly.
       await runtime.service('botsAdd', { bot: shell, ...shell, skipPair: true, skipLogin: true })
       const after = readBotIds(channelsRoot, info.channel)
       if (after.includes(accountId)) return accountId
@@ -468,13 +468,11 @@ export async function disconnectBotChannels({ channelsRoot, botId, infoFor, runt
 // ── one-time account self-repair (multi-account channels) ────────────────────
 //
 // A pairing bug can leave TWO records for ONE upstream account — the SAME WeChat
-// userId / Signal phone — each believed to be online, plus a third, empty draft
-// with no owner. `reconcileChannelAccounts` cleans that state up once after
-// startup:
+// userId — each believed to be online, plus a third, empty draft with no owner.
+// `reconcileChannelAccounts` cleans that state up once after startup:
 //
 //   1. group a channel's records by ACCOUNT IDENTITY — WeChat: `userId` (the
 //      stable ilink_user_id) from the row or `accounts/<id>/config.json`;
-//      Signal: the phone (`account`), itself stable;
 //   2. a record with an EMPTY identity and NO bot binding is a dead draft and is
 //      retired; an empty-identity record WITH a binding is left alone;
 //   3. in a group with more than one member KEEP exactly one — the HEALTHY one,
@@ -525,9 +523,6 @@ export function accountIdentityOf(channelsRoot, channel, row) {
       str(row?.accountId).trim() ||
       str(cfg.accountId).trim()
     )
-  }
-  if (ch === 'signal') {
-    return str(row?.account).trim() || str(cfg.account).trim() || str(acct.account).trim()
   }
   return str(row?.accountId).trim() || str(cfg.accountId).trim()
 }

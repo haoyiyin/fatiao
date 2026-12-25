@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "Новых {scanned} · извлечено {extracted} · закреплено {promoted} · объединено {merged} · на проверку {suggestions}",
   "bot.channels.status.connected": "Подключено",
   "bot.channels.status.waiting_qr": "Ожидание сканирования",
-  "bot.channels.status.downloading": "Загрузка среды выполнения",
   "bot.channels.status.connecting": "Подключение",
   "bot.channels.status.error": "Ошибка",
   "bot.channels.status.paused": "Приостановлено",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "Привяжите сканированием или введите App ID / App Secret",
   "bot.channels.setup.wechat": "Вход через QR-код WeChat",
   "bot.channels.setup.telegram": "Получите Bot Token у @BotFather",
-  "bot.channels.setup.signal": "Установите среду выполнения и привяжите устройство по QR",
   "bot.channels.brand": "Бренд",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "Сканируйте QR для привязки",
   "bot.channels.scanToCreate": "Сканируйте QR для создания",
   "bot.channels.scanToSignIn": "Сканируйте QR для входа",
-  "bot.channels.scanToLink": "Сканируйте QR для привязки устройства",
   "bot.channels.qrHint": "Отсканируйте QR-код телефоном",
   "bot.channels.qrExpiresIn": "Истекает через {seconds} с",
   "bot.channels.qrExpired": "Срок действия QR-кода истёк, попробуйте снова",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "Открыть ссылку для входа",
   "bot.channels.signOut": "Выйти",
   "bot.channels.verifyToken": "Проверить токен",
-  "bot.channels.verifiedAs": "Подтверждено: {username}",
-  "bot.channels.unsupportedRuntime": "Среда выполнения Signal не поддерживается на этой платформе",
-  "bot.channels.runtimeMissing": "Требуется установить среду выполнения Signal ({size} МБ)",
-  "bot.channels.installRuntime": "Установить среду выполнения Signal",
-  "bot.channels.runtimeProgress": "Загрузка: {percent}%",
-  "bot.channels.runtimeReady": "Среда выполнения готова",
-  "bot.channels.adopted": "Существующая учётная запись автоматически принята"
+  "bot.channels.verifiedAs": "Подтверждено: {username}"
 }

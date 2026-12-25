@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "掃描 {scanned} 則新訊息 · 擷取 {extracted} · 晉升 {promoted} · 合併 {merged} · 待確認 {suggestions}",
   "bot.channels.status.connected": "已連線",
   "bot.channels.status.waiting_qr": "等待掃碼",
-  "bot.channels.status.downloading": "正在下載執行環境",
   "bot.channels.status.connecting": "連線中",
   "bot.channels.status.error": "發生錯誤",
   "bot.channels.status.paused": "已暫停",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "掃碼綁定或填寫 App ID / App Secret",
   "bot.channels.setup.wechat": "微信掃碼登入",
   "bot.channels.setup.telegram": "在 @BotFather 取得 Bot Token",
-  "bot.channels.setup.signal": "安裝執行環境並掃碼關聯裝置",
   "bot.channels.brand": "服務品牌",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "掃碼綁定",
   "bot.channels.scanToCreate": "掃碼建立",
   "bot.channels.scanToSignIn": "掃碼登入",
-  "bot.channels.scanToLink": "掃碼關聯裝置",
   "bot.channels.qrHint": "用手機掃描 QR 碼完成操作",
   "bot.channels.qrExpiresIn": "{seconds} 秒後過期",
   "bot.channels.qrExpired": "QR 碼已過期，請重新產生",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "開啟登入連結",
   "bot.channels.signOut": "登出",
   "bot.channels.verifyToken": "驗證權杖",
-  "bot.channels.verifiedAs": "已驗證：{username}",
-  "bot.channels.unsupportedRuntime": "目前平台不支援 Signal 執行環境",
-  "bot.channels.runtimeMissing": "需要安裝 Signal 執行環境（{size} MB）",
-  "bot.channels.installRuntime": "安裝 Signal 執行環境",
-  "bot.channels.runtimeProgress": "正在下載：{percent}%",
-  "bot.channels.runtimeReady": "執行環境已就緒",
-  "bot.channels.adopted": "已自動接管現有帳號"
+  "bot.channels.verifiedAs": "已驗證：{username}"
 }

@@ -12,7 +12,7 @@
 //   - the shared pythonenv.mjs drifting between packs that ship copies of it
 //   - worker.py syntax errors (best effort: only when a python3 is on PATH)
 //
-// It ALSO guards the one thing that stopped being a pack in #251: the five channel
+// It ALSO guards the one thing that stopped being a pack in #251: the three channel
 // adapters moved to `src/main/bots/channels/`, so the "one shared filekey.js / qr.js"
 // invariant is asserted there (a drifted copy re-introduces the double-send).
 
@@ -236,7 +236,7 @@ check('filekey.js and qr.js exist exactly once, at the host channels root', () =
     seenFilekeys.length === 0,
     `no pack may ship its own filekey.js any more (found: ${seenFilekeys.join(', ')})`,
   )
-  for (const channel of ['wechat', 'telegram', 'qq', 'signal']) {
+  for (const channel of ['wechat', 'telegram', 'qq']) {
     const dir = join(CHANNELS_DIR, channel)
     const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
     const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))

@@ -4,7 +4,7 @@
 // Run: node --import tsx apps/desktop/src/main/bots/channels/agentBridge.selfcheck.mjs
 //
 // WHY THIS GATE EXISTS
-//   The four IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
+//   The three IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
 //   toolStart, toolEnd, toolResult, agentSettled), the channel prompt appendix
 //   and the `channel.send_file` host tool must be wired through the host agent
 //   loop without exposing credentials to the sandboxed worker. A regression here
@@ -20,7 +20,7 @@
 //   5. pending onboarding guidance is appended to the channel prompt appendix;
 //   6. `channel.send_file` routes to the active channel runtime and refuses a
 //      desktop session cleanly;
-//   7. all four SHIPPED adapters' real hooks objects deliver their final reply
+//   7. all three SHIPPED adapters' real hooks objects deliver their final reply
 //      when driven through the observer with mocked outbound/outbox capture.
 
 import assert from 'node:assert/strict'
@@ -41,7 +41,6 @@ const { getTool, unregister } = await import(
 
 const realHookModules = {
   qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
-  signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
   telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
   wechat: await import(pathToFileURL(join(HERE, 'wechat', 'hooks.js')).href),
 }
@@ -393,7 +392,7 @@ const ports = {
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt', caption: 'hi' }).success, true)
       assert.equal(def.schema.safeParse({ path: '' }).success, false)
       assert.ok(!def.description.includes('飞书') && !def.description.includes('Lark'))
-      assert.ok(def.description.includes('QQ') && def.description.includes('Signal') && def.description.includes('Telegram') && def.description.includes('微信'))
+      assert.ok(def.description.includes('QQ') && def.description.includes('Telegram') && def.description.includes('微信'))
       assert.ok(def.schema.safeParse({ path: '' }).error.issues[0].message.length > 0)
 
       order.length = 0
@@ -540,29 +539,14 @@ const ports = {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// B. The four SHIPPED adapters' real hooks objects with mocked transports.
+// B. The three SHIPPED adapters' real hooks objects with mocked transports.
 // ════════════════════════════════════════════════════════════════════════════
 {
   const root = mkroot('fatiao-agentbridge-real-')
-  const captured = { qq: [], signal: [], telegram: [], wechat: [] }
+  const captured = { qq: [], telegram: [], wechat: [] }
   const dataDir = (ch) => join(root, 'bots', 'channels', ch)
   for (const ch of Object.keys(captured)) mkdirSync(dataDir(ch), { recursive: true })
   writeGatewayOff(root)
-  // Signal's hooks read the real per-account bots.json from its dataDir.
-  writeJson(join(dataDir('signal'), 'bots.json'), {
-    version: 1,
-    nextNum: 2,
-    bots: [
-      {
-        id: 'acc1',
-        label: 'Signal test',
-        enabled: true,
-        createdAt: Date.now(),
-        account: '+15550001111',
-        hasAccount: true,
-      },
-    ],
-  })
 
   const qqBot = {
     id: 'acc1',
@@ -610,13 +594,6 @@ const ports = {
         isDeniedSendPath: () => false,
         passiveUsable: () => true,
       },
-    }),
-    signal: realHookModules.signal.createHooks({
-      dataDir: dataDir('signal'),
-      readPackConfig: () => ({ enabled: true }),
-      readChannelConfig: () => ({ enabled: true }),
-      log: () => {},
-      outbox: { enqueue: (_dir, entry) => (captured.signal.push(entry), 1) },
     }),
     telegram: realHookModules.telegram.createHooks({
       dataRoot: root,

@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "새 메시지 {scanned} · 추출 {extracted} · 승격 {promoted} · 병합 {merged} · 확인 대기 {suggestions}",
   "bot.channels.status.connected": "연결됨",
   "bot.channels.status.waiting_qr": "스캔 대기 중",
-  "bot.channels.status.downloading": "런타임 다운로드 중",
   "bot.channels.status.connecting": "연결 중",
   "bot.channels.status.error": "오류",
   "bot.channels.status.paused": "일시 중지됨",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "스캔하여 연결하거나 App ID / App Secret 입력",
   "bot.channels.setup.wechat": "WeChat QR로 로그인",
   "bot.channels.setup.telegram": "@BotFather에서 Bot Token 받기",
-  "bot.channels.setup.signal": "런타임을 설치하고 QR로 기기를 연결",
   "bot.channels.brand": "서비스",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "QR 스캔하여 연결",
   "bot.channels.scanToCreate": "QR 스캔하여 생성",
   "bot.channels.scanToSignIn": "QR 스캔하여 로그인",
-  "bot.channels.scanToLink": "QR 스캔하여 기기 연결",
   "bot.channels.qrHint": "휴대폰으로 QR 코드를 스캔하세요",
   "bot.channels.qrExpiresIn": "{seconds}초 후 만료",
   "bot.channels.qrExpired": "QR 코드가 만료되었습니다. 다시 시도하세요",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "로그인 링크 열기",
   "bot.channels.signOut": "로그아웃",
   "bot.channels.verifyToken": "토큰 확인",
-  "bot.channels.verifiedAs": "확인됨: {username}",
-  "bot.channels.unsupportedRuntime": "현재 플랫폼에서는 Signal 런타임을 지원하지 않습니다",
-  "bot.channels.runtimeMissing": "Signal 런타임을 설치해야 합니다({size} MB)",
-  "bot.channels.installRuntime": "Signal 런타임 설치",
-  "bot.channels.runtimeProgress": "다운로드 중: {percent}%",
-  "bot.channels.runtimeReady": "런타임 준비 완료",
-  "bot.channels.adopted": "기존 계정을 자동으로 인계했습니다"
+  "bot.channels.verifiedAs": "확인됨: {username}"
 }

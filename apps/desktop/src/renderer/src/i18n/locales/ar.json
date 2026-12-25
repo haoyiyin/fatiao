@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "{scanned} جديد · استخراج {extracted} · ترقية {promoted} · دمج {merged} · بانتظار التأكيد {suggestions}",
   "bot.channels.status.connected": "متصل",
   "bot.channels.status.waiting_qr": "في انتظار المسح",
-  "bot.channels.status.downloading": "جارٍ تنزيل بيئة التشغيل",
   "bot.channels.status.connecting": "جارٍ الاتصال",
   "bot.channels.status.error": "خطأ",
   "bot.channels.status.paused": "متوقف مؤقتًا",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "اربط بالمسح أو أدخل App ID / App Secret",
   "bot.channels.setup.wechat": "تسجيل الدخول عبر رمز QR الخاص بـ WeChat",
   "bot.channels.setup.telegram": "احصل على Bot Token من @BotFather",
-  "bot.channels.setup.signal": "ثبّت بيئة التشغيل واربط جهازًا عبر رمز QR",
   "bot.channels.brand": "العلامة التجارية",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "امسح رمز QR للربط",
   "bot.channels.scanToCreate": "امسح رمز QR للإنشاء",
   "bot.channels.scanToSignIn": "امسح رمز QR لتسجيل الدخول",
-  "bot.channels.scanToLink": "امسح رمز QR لربط الجهاز",
   "bot.channels.qrHint": "امسح رمز QR بهاتفك لإكمال العملية",
   "bot.channels.qrExpiresIn": "تنتهي خلال {seconds} ثانية",
   "bot.channels.qrExpired": "انتهت صلاحية رمز QR، يرجى المحاولة مرة أخرى",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "افتح رابط تسجيل الدخول",
   "bot.channels.signOut": "تسجيل الخروج",
   "bot.channels.verifyToken": "تحقق من الرمز المميز",
-  "bot.channels.verifiedAs": "تم التحقق: {username}",
-  "bot.channels.unsupportedRuntime": "بيئة تشغيل Signal غير مدعومة على هذه المنصة",
-  "bot.channels.runtimeMissing": "يلزم تثبيت بيئة تشغيل Signal ({size} ميغابايت)",
-  "bot.channels.installRuntime": "تثبيت بيئة تشغيل Signal",
-  "bot.channels.runtimeProgress": "جارٍ التنزيل: {percent}%",
-  "bot.channels.runtimeReady": "بيئة التشغيل جاهزة",
-  "bot.channels.adopted": "تم تبنّي الحساب الحالي تلقائيًا"
+  "bot.channels.verifiedAs": "تم التحقق: {username}"
 }

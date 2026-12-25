@@ -1385,7 +1385,6 @@
   "bot.memory.log.runStats": "{scanned} tin mới · trích xuất {extracted} · nâng cấp {promoted} · gộp {merged} · chờ xác nhận {suggestions}",
   "bot.channels.status.connected": "Đã kết nối",
   "bot.channels.status.waiting_qr": "Đang chờ quét mã",
-  "bot.channels.status.downloading": "Đang tải môi trường chạy",
   "bot.channels.status.connecting": "Đang kết nối",
   "bot.channels.status.error": "Lỗi",
   "bot.channels.status.paused": "Đã tạm dừng",
@@ -1408,7 +1407,6 @@
   "bot.channels.setup.qq": "Quét mã để liên kết hoặc nhập App ID / App Secret",
   "bot.channels.setup.wechat": "Đăng nhập bằng mã QR WeChat",
   "bot.channels.setup.telegram": "Lấy Bot Token từ @BotFather",
-  "bot.channels.setup.signal": "Cài môi trường chạy và liên kết thiết bị bằng QR",
   "bot.channels.brand": "Thương hiệu",
   "bot.channels.appId": "App ID",
   "bot.channels.appSecret": "App Secret",
@@ -1430,7 +1428,6 @@
   "bot.channels.scanToBind": "Quét mã QR để liên kết",
   "bot.channels.scanToCreate": "Quét mã QR để tạo",
   "bot.channels.scanToSignIn": "Quét mã QR để đăng nhập",
-  "bot.channels.scanToLink": "Quét mã QR để liên kết thiết bị",
   "bot.channels.qrHint": "Dùng điện thoại quét mã QR để hoàn tất",
   "bot.channels.qrExpiresIn": "Hết hạn sau {seconds} giây",
   "bot.channels.qrExpired": "Mã QR đã hết hạn, vui lòng thử lại",
@@ -1450,11 +1447,5 @@
   "bot.channels.openLoginLink": "Mở liên kết đăng nhập",
   "bot.channels.signOut": "Đăng xuất",
   "bot.channels.verifyToken": "Xác minh token",
-  "bot.channels.verifiedAs": "Đã xác minh: {username}",
-  "bot.channels.unsupportedRuntime": "Môi trường chạy Signal không được hỗ trợ trên nền tảng này",
-  "bot.channels.runtimeMissing": "Cần cài đặt môi trường chạy Signal ({size} MB)",
-  "bot.channels.installRuntime": "Cài đặt môi trường chạy Signal",
-  "bot.channels.runtimeProgress": "Đang tải: {percent}%",
-  "bot.channels.runtimeReady": "Môi trường chạy đã sẵn sàng",
-  "bot.channels.adopted": "Đã tự động tiếp quản tài khoản hiện có"
+  "bot.channels.verifiedAs": "Đã xác minh: {username}"
 }

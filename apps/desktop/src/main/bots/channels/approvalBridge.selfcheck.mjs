@@ -404,11 +404,11 @@ try {
     {
       const sid = 's-deny-reason'
       const { promise, request } = await openPendingApproval({ sessionId: sid })
-      approvalBridge.registerChannelApproval({ sessionId: sid, channel: 'signal', botId: 's1', peerKey: 'p3', request })
+      approvalBridge.registerChannelApproval({ sessionId: sid, channel: 'qq', botId: 'q1', peerKey: 'p3', request })
       const r = approvalBridge.tryHandleChannelApprovalReply({
         sessionId: sid,
-        channel: 'signal',
-        botId: 's1',
+        channel: 'qq',
+        botId: 'q1',
         peerKey: 'p3',
         text: '拒绝 不要修改',
       })
