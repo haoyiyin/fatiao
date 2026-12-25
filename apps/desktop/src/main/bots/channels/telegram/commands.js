@@ -10,31 +10,26 @@
 // Everything is injected (config, session lookup, the sender) so the module has
 // no imports from index.js and stays unit-testable.
 
-export const HELP_TEXT = [
-  '可用命令：',
-  '/new — 开启新会话',
-  '/status — 查看渠道状态',
-  '/stop — 停止当前任务',
-  '/help — 本说明',
-].join('\n')
+import {
+  formatHelpText,
+  formatNewSessionReply,
+  formatProgressLabel,
+  formatStateLabel,
+  formatStatusReply,
+  formatStopReply,
+  readChannelUiLocale,
+} from '../channelCopy.js'
+
+export const HELP_TEXT = formatHelpText('zh')
 
 /** Coarse per-bot state label used by /status. */
-export function stateLabel(state) {
-  return (
-    {
-      'channel-off': '渠道已关闭',
-      'no-token': '未填写 Bot 令牌',
-      disabled: '已停用',
-      connected: '已连接',
-      connecting: '连接中',
-      error: '连接异常',
-    }[state] || String(state || '未知')
-  )
+export function stateLabel(state, locale) {
+  return formatStateLabel(state, locale)
 }
 
 /** 过程消息 level as the settings page words it. */
-export function progressLabel(level) {
-  return level === 'chat' ? '只发进度' : level === 'verbose' ? '详细（每步）' : '只发最终回复'
+export function progressLabel(level, locale) {
+  return formatProgressLabel(level, locale)
 }
 
 /**
@@ -72,26 +67,29 @@ export function createCommands(deps) {
    */
   async function handleCommand(bot, room, parsed, msg, agent, roomKey) {
     const cfg = readConfig()
+    const locale = readChannelUiLocale()
     const replyTo = Number(msg?.message_id) || 0
     let reply = ''
     if (parsed.command === '/new' || parsed.command === '/reset') {
       rotateRoom(roomKey, channel)
-      reply = '已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。'
+      reply = formatNewSessionReply(locale)
     } else if (parsed.command === '/status') {
       // The allowlist takes the numeric Telegram user id, which the Telegram app
       // does not show: print the sender's own id so the owner can copy it in.
       const fromId = msg?.from?.id === undefined || msg?.from?.id === null ? '' : String(msg.from.id)
-      const fromName = msg?.from?.username ? ` (@${msg.from.username})` : ''
-      reply = [
-        `Bot：${bot.label || bot.id}${bot.botUsername ? ` (@${bot.botUsername})` : ''}`,
-        `智能体：${agent?.name || agent?.id || '未绑定'}`,
-        `状态：${stateLabel(botState(bot))}`,
-        `过程消息：${progressLabel(progressLevelFor(agent))}`,
-        fromId ? `你的用户 id：${fromId}${fromName}` : '',
-        bot.lastError ? `最近错误：${bot.lastError}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
+      reply = formatStatusReply(
+        {
+          botDisplay: `${bot.label || bot.id}${bot.botUsername ? ` (@${bot.botUsername})` : ''}`,
+          agentName: agent?.name || agent?.id || '',
+          state: botState(bot),
+          statusField: 'status',
+          progressLevel: progressLevelFor(agent),
+          userId: fromId,
+          username: msg?.from?.username || '',
+          lastError: bot.lastError || '',
+        },
+        locale,
+      )
     } else if (parsed.command === '/stop') {
       let stopped = false
       try {
@@ -100,9 +98,9 @@ export function createCommands(deps) {
       } catch (e) {
         warn(`/stop failed: ${e instanceof Error ? e.message : String(e)}`)
       }
-      reply = stopped ? '已停止当前任务。' : '当前没有在跑的任务。'
+      reply = formatStopReply(stopped, locale)
     } else {
-      reply = HELP_TEXT
+      reply = formatHelpText(locale)
     }
     try {
       await sendText({

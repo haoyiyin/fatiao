@@ -4,36 +4,30 @@
 // escapes a runaway task. Everything is injected (config, session lookup, the
 // sender) so the module has no imports from index.js and stays unit-testable.
 
+import {
+  formatHelpText,
+  formatNewSessionReply,
+  formatProgressLabel,
+  formatStateLabel,
+  formatStatusReply,
+  formatStopReply,
+  readChannelUiLocale,
+} from '../channelCopy.js'
 import { readOutbox } from './outbox.js'
 import { passiveUsable, sendText } from './outbound.js'
 
 export const COMMANDS = ['/new', '/reset', '/status', '/stop', '/help']
 
-export const HELP_TEXT = [
-  '可用命令：',
-  '/new — 开启新会话',
-  '/status — 查看渠道状态',
-  '/stop — 停止当前任务',
-  '/help — 本说明',
-].join('\n')
+export const HELP_TEXT = formatHelpText('zh')
 
 /** Coarse connection-state label used by /status. */
-export function stateLabel(state) {
-  return (
-    {
-      online: '在线',
-      connecting: '连接中',
-      retrying: '重连中',
-      idle: '未启动',
-      error: '连接异常',
-      stopped: '已停止',
-    }[state] || String(state || '未知')
-  )
+export function stateLabel(state, locale) {
+  return formatStateLabel(state, locale)
 }
 
 /** 过程消息 level as the settings page words it. */
-export function progressLabel(level) {
-  return level === 'chat' ? '只发进度' : level === 'verbose' ? '详细（每步）' : '只发最终回复'
+export function progressLabel(level, locale) {
+  return formatProgressLabel(level, locale)
 }
 
 /**
@@ -71,6 +65,7 @@ export function createCommands(deps) {
   async function handleCommand(bot, ev, agent, roomKey) {
     const cmd = String(ev.text).trim().toLowerCase().split(/\s+/)[0]
     if (!COMMANDS.includes(cmd)) return false
+    const locale = readChannelUiLocale()
     const cfg = readConfig()
     const sessionId = sessionIdFor(roomKey, channel)
     const session = readSession(deps.dataDir(), sessionId)
@@ -89,22 +84,26 @@ export function createCommands(deps) {
 
     if (cmd === '/new' || cmd === '/reset') {
       rotateRoom(roomKey, channel)
-      await send('已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。')
+      await send(formatNewSessionReply(locale))
       return true
     }
     if (cmd === '/status') {
       const st = connState(bot.id) || {}
       const queue = readOutbox(deps.dataDir()).filter((e) => e.botId === bot.id).length
       await send(
-        [
-          `Bot：${bot.label || bot.id}${bot.appIdHint ? `（${bot.appIdHint}）` : ''}`,
-          `智能体：${agent?.name || agent?.id || '未绑定'}`,
-          `连接：${stateLabel(st.status || (bot.enabled === false ? 'stopped' : 'idle'))}`,
-          `过程消息：${progressLabel(progressLevelFor(agent))}`,
-          queue > 0 ? `待发送：${queue} 条（对方发消息或稍后会自动补发）` : '',
-          session ? '' : '本会话还没有消息记录',
-          st.lastError ? `最近错误：${st.lastError}` : '',
-        ].filter(Boolean).join('\n'),
+        formatStatusReply(
+          {
+            botDisplay: `${bot.label || bot.id}${bot.appIdHint ? `（${bot.appIdHint}）` : ''}`,
+            agentName: agent?.name || agent?.id || '',
+            state: st.status || (bot.enabled === false ? 'stopped' : 'idle'),
+            statusField: 'connection',
+            progressLevel: progressLevelFor(agent),
+            queueCount: queue,
+            noMessages: !session,
+            lastError: st.lastError || '',
+          },
+          locale,
+        ),
       )
       return true
     }
@@ -117,10 +116,10 @@ export function createCommands(deps) {
       } catch (e) {
         warn(`/stop failed: ${e instanceof Error ? e.message : String(e)}`)
       }
-      await send(stopped ? '已停止当前任务。' : '当前没有在跑的任务。')
+      await send(formatStopReply(stopped, locale))
       return true
     }
-    await send(HELP_TEXT)
+    await send(formatHelpText(locale))
     return true
   }
 
