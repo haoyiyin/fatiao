@@ -4,7 +4,7 @@
 // Run: node --import tsx apps/desktop/src/main/bots/channels/agentBridge.selfcheck.mjs
 //
 // WHY THIS GATE EXISTS
-//   The five IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
+//   The four IM channel adapters' outbound hooks (beforeAgentStart, messageEnd,
 //   toolStart, toolEnd, toolResult, agentSettled), the channel prompt appendix
 //   and the `channel.send_file` host tool must be wired through the host agent
 //   loop without exposing credentials to the sandboxed worker. A regression here
@@ -20,7 +20,7 @@
 //   5. pending onboarding guidance is appended to the channel prompt appendix;
 //   6. `channel.send_file` routes to the active channel runtime and refuses a
 //      desktop session cleanly;
-//   7. all five SHIPPED adapters' real hooks objects deliver their final reply
+//   7. all four SHIPPED adapters' real hooks objects deliver their final reply
 //      when driven through the observer with mocked outbound/outbox capture.
 
 import assert from 'node:assert/strict'
@@ -40,7 +40,6 @@ const { getTool, unregister } = await import(
 )
 
 const realHookModules = {
-  feishu: await import(pathToFileURL(join(HERE, 'feishu', 'hooks.js')).href),
   qq: await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href),
   signal: await import(pathToFileURL(join(HERE, 'signal', 'hooks.js')).href),
   telegram: await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href),
@@ -541,11 +540,11 @@ const ports = {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// B. The five SHIPPED adapters' real hooks objects with mocked transports.
+// B. The four SHIPPED adapters' real hooks objects with mocked transports.
 // ════════════════════════════════════════════════════════════════════════════
 {
   const root = mkroot('fatiao-agentbridge-real-')
-  const captured = { feishu: [], qq: [], signal: [], telegram: [], wechat: [] }
+  const captured = { qq: [], signal: [], telegram: [], wechat: [] }
   const dataDir = (ch) => join(root, 'bots', 'channels', ch)
   for (const ch of Object.keys(captured)) mkdirSync(dataDir(ch), { recursive: true })
   writeGatewayOff(root)
@@ -565,13 +564,6 @@ const ports = {
     ],
   })
 
-  const feishuBot = {
-    id: 'acc1',
-    enabled: true,
-    brand: 'feishu',
-    secret: { appId: 'app-id', appSecret: 'app-secret' },
-    maxFileMB: 10,
-  }
   const qqBot = {
     id: 'acc1',
     enabled: true,
@@ -588,28 +580,6 @@ const ports = {
   const wechatAcc = { id: 'acc1', enabled: true }
 
   const realHooks = {
-    feishu: realHookModules.feishu.createHooks({
-      dataRoot: root,
-      dataDir: dataDir('feishu'),
-      readPackConfig: () => ({ enabled: true }),
-      readChannelConfig: () => ({ enabled: true }),
-      log: () => {},
-      bots: { getBot: () => feishuBot },
-      sessionmap: {
-        readSession: () => ({
-          botId: 'acc1',
-          chatId: 'chat-1',
-          peerId: 'peer-1',
-          chatType: 'c2c',
-        }),
-      },
-      outbox: { enqueue: (_dir, entry) => (captured.feishu.push(entry), 1) },
-      outbound: {
-        sendText: async (arg) => (captured.feishu.push(arg), {}),
-        sendFile: async (arg) => (captured.feishu.push(arg), {}),
-        isDeniedSendPath: () => false,
-      },
-    }),
     qq: realHookModules.qq.createHooks({
       channel: 'qq',
       dataDir: dataDir('qq'),

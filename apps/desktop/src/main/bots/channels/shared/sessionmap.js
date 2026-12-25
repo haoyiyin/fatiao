@@ -1,4 +1,4 @@
-// shared/sessionmap.js — unified session record interface for feishu/qq/wechat.
+// shared/sessionmap.js — unified session record interface for qq/wechat.
 // All exported functions match exact semantics from each channel's original file.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
