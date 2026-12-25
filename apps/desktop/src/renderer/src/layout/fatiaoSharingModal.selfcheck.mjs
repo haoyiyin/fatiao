@@ -1663,6 +1663,51 @@ try {
       !/border-radius\s*:\s*[^;]*\d+px/.test(giftCssBlock),
     giftCssBlock.slice(0, 200))
 
+  const giftRule = (sel) => {
+    const start = giftCssBlock.indexOf(sel + ' {')
+    if (start < 0) return ''
+    const bodyStart = giftCssBlock.indexOf('{', start)
+    const end = giftCssBlock.indexOf('}', bodyStart)
+    return end > bodyStart ? giftCssBlock.slice(bodyStart + 1, end) : ''
+  }
+  const draftCanvasRule = giftRule('.ft-sharing-giftcard-draft-canvas')
+  const createdCanvasRule = giftRule('.ft-sharing-giftcard-canvas')
+  const previewCanvasRule = giftRule('.ft-sharing-giftcard-preview-canvas')
+  const facePickerLabelRule = giftRule('.ft-sharing-giftcard-face-picker-label')
+  const faceGridRule = giftRule('.ft-sharing-giftcard-face-grid')
+  const faceGridMedia = giftCssBlock.match(/@media\s*\(max-width:\s*380px\)\s*\{\s*\.ft-sharing-giftcard-face-grid\s*\{([^}]*)\}\s*\}/)?.[1] ?? ''
+  check('gift card inline/draft canvases use bounded responsive clamp sizing and 1200/756 aspect ratio',
+    /width\s*:\s*min\(100%,\s*clamp\(\d+px,\s*\d+cqi,\s*\d+px\)\)\s*;/.test(draftCanvasRule) &&
+      /aspect-ratio\s*:\s*1200\s*\/\s*756\s*;/.test(draftCanvasRule) &&
+      /width\s*:\s*min\(100%,\s*clamp\(\d+px,\s*\d+cqi,\s*\d+px\)\)\s*;/.test(createdCanvasRule) &&
+      /aspect-ratio\s*:\s*1200\s*\/\s*756\s*;/.test(createdCanvasRule) &&
+      /max-width\s*:\s*100%\s*;/.test(draftCanvasRule) &&
+      /max-width\s*:\s*100%\s*;/.test(createdCanvasRule),
+    JSON.stringify({ draftCanvasRule, createdCanvasRule }))
+  check('gift card large preview canvas stays full-width in preview modal',
+    /width\s*:\s*100%\s*;/.test(previewCanvasRule) && /max-width\s*:\s*100%\s*;/.test(previewCanvasRule),
+    previewCanvasRule)
+  const createdRule = giftRule('.ft-sharing-giftcard-created')
+  check('gift card created banner uses border-box so width:100% plus padding cannot overflow the modal body',
+    /box-sizing\s*:\s*border-box\s*;/.test(createdRule),
+    createdRule)
+  check('gift card face picker label occupies its own full row above the face grid',
+    /flex\s*:\s*0\s+0\s+100%\s*;/.test(facePickerLabelRule),
+    facePickerLabelRule)
+  check('gift card face grid caps width and drops to 2 columns only below 380px with bounded width',
+    /max-width\s*:\s*\d+px\s*;/.test(faceGridRule) &&
+      /grid-template-columns\s*:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)\s*;/.test(faceGridRule) &&
+      !/@media\s*\(max-width:\s*560px\)[^{]*\{[^}]*ft-sharing-giftcard-face-grid/.test(giftCssBlock) &&
+      /grid-template-columns\s*:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)\s*;/.test(faceGridMedia) &&
+      /max-width\s*:\s*\d+px\s*;/.test(faceGridMedia),
+    JSON.stringify({ faceGridRule, faceGridMedia }))
+  check('gift card CSS block has zero forbidden color/shadow/pixel-radius literals',
+    !/box-shadow\s*:/.test(giftCssBlock) &&
+      !/#[0-9a-fA-F]{3,6}\b/.test(giftCssBlock) &&
+      !/rgba?\(/.test(giftCssBlock) &&
+      !/border-radius\s*:\s*[^;]*\d+px/.test(giftCssBlock),
+    giftCssBlock.slice(0, 200))
+
   check('voided gift card status uses danger tokens and modal buttons use design-system focus ring',
     /\.ft-sharing-giftcard-status--voided\s*\{[^}]*background\s*:\s*var\(--ft-danger-bg\)\s*;[^}]*color\s*:\s*var\(--ft-danger-text\)\s*;/.test(giftCss) &&
       /\.ft-sharing-modal button:focus-visible\s*\{[^}]*outline\s*:\s*2px solid var\(--ft-focus\)\s*;/.test(giftCss),
