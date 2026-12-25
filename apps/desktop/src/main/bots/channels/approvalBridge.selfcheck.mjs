@@ -584,6 +584,41 @@ try {
     )
   })
 
+  await check('C7c ja approval copy uses the Fatiao brand in footer and reminder', async () => {
+    resetApproval()
+    const req = sampleRequest({ requestId: 'req-ja-brand' })
+    const prompt = approvalBridge.formatChannelApprovalPrompt(req, 'ja')
+    const markdown = approvalBridge.formatChannelApprovalMarkdown(req, 'ja')
+    for (const [label, text] of [['prompt', prompt], ['markdown', markdown]]) {
+      assert.ok(text.includes('Fatiao デスクトップ'), `${label}: missing Fatiao brand`)
+      assert.equal(text.includes('発条'), false, `${label}: stale 発条 brand leaked`)
+    }
+
+    const sid = 's-ja-reminder'
+    const { promise, request } = await openPendingApproval({ sessionId: sid })
+    approvalBridge.registerChannelApproval({
+      sessionId: sid,
+      channel: 'qq',
+      botId: 'acc1',
+      peerKey: 'peer-1',
+      request,
+    })
+    const reminder = approvalBridge.tryHandleChannelApprovalReply({
+      sessionId: sid,
+      channel: 'qq',
+      botId: 'acc1',
+      peerKey: 'peer-1',
+      text: 'これは何ですか',
+      locale: 'ja',
+    })
+    assert.equal(reminder.handled, true)
+    assert.equal(reminder.resolved, false)
+    assert.ok(reminder.replyText.includes('Fatiao デスクトップ'), 'ja reminder: missing Fatiao brand')
+    assert.equal(reminder.replyText.includes('発条'), false, 'ja reminder: stale 発条 brand leaked')
+    approvalUi.respondToApproval({ requestId: request.requestId, choice: 'deny' })
+    await promise
+  })
+
   await check('C8 non-ASCII/long request ids map through short callback tokens', () => {
     const id = `请求-${'x'.repeat(80)}`
     const req = sampleRequest({ requestId: id })

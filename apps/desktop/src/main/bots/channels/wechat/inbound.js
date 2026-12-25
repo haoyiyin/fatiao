@@ -160,6 +160,37 @@ export function sanitizeName(name, fallback) {
   return clipped || fallback
 }
 
+/** Detects common image container formats from their magic bytes. */
+export function sniffImageExt(buf) {
+  if (!buf || typeof buf.length !== 'number' || buf.length < 2) return ''
+  const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+  const ascii = (start, text) => {
+    if (b.length < start + text.length) return false
+    for (let i = 0; i < text.length; i++) {
+      if (b[start + i] !== text.charCodeAt(i)) return false
+    }
+    return true
+  }
+  if (
+    b.length >= 8 &&
+    b[0] === 0x89 &&
+    b[1] === 0x50 &&
+    b[2] === 0x4e &&
+    b[3] === 0x47 &&
+    b[4] === 0x0d &&
+    b[5] === 0x0a &&
+    b[6] === 0x1a &&
+    b[7] === 0x0a
+  ) {
+    return '.png'
+  }
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return '.jpg'
+  if (ascii(0, 'GIF87a') || ascii(0, 'GIF89a')) return '.gif'
+  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return '.webp'
+  if (b[0] === 0x42 && b[1] === 0x4d) return '.bmp'
+  return ''
+}
+
 /** Never overwrite an existing upload: add `-2`, `-3`, … (then a hash tail). */
 export function uniqueName(dir, name) {
   const ext = extname(name)
@@ -240,7 +271,21 @@ export async function landMedia({ sessionDir, media, maxBytes, download = downlo
     try {
       if (!uploads) throw new Error('session directory unavailable')
       const buf = await download({ cdnBaseUrl: CDN_BASE_URL, media: m.payload, maxBytes: cap })
-      const name = uniqueName(uploads, m.name)
+      let landedName = m.name
+      if (m.kind === 'image') {
+        const sniffed = sniffImageExt(buf)
+        if (sniffed) {
+          const currentExt = extname(landedName)
+          const lowerExt = currentExt.toLowerCase()
+          const matches = lowerExt === sniffed || (sniffed === '.jpg' && lowerExt === '.jpeg')
+          if (!matches) {
+            landedName = currentExt
+              ? `${landedName.slice(0, -currentExt.length)}${sniffed}`
+              : `${landedName}${sniffed}`
+          }
+        }
+      }
+      const name = uniqueName(uploads, landedName)
       writeFileSync(join(uploads, name), buf)
       attachments.push({ name, relPath: `uploads/${name}`, size: buf.length })
     } catch (e) {

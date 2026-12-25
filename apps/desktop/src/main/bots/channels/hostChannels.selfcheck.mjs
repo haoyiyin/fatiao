@@ -2554,6 +2554,81 @@ await check('H5 QQ sendMarkdownWithKeyboard sends msg_type 2 with markdown + key
   }
 })
 
+await check('H6 WeChat inbound media sniffs image extensions and preserves non-image names', async () => {
+  const inbound = await import(pathToFileURL(join(HERE, 'wechat', 'inbound.js')).href)
+  const protocol = await import(pathToFileURL(join(HERE, 'wechat', 'protocol.js')).href)
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00', 'binary')
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x1a, 0x00, 0x00, 0x00]), Buffer.from('WEBPVP8 ')])
+  const bmp = Buffer.from([0x42, 0x4d, 0x00, 0x00])
+  const unknown = Buffer.from('not an image payload')
+
+  assert.equal(inbound.sniffImageExt(png), '.png')
+  assert.equal(inbound.sniffImageExt(new Uint8Array(png)), '.png')
+  assert.equal(inbound.sniffImageExt(jpeg), '.jpg')
+  assert.equal(inbound.sniffImageExt(gif), '.gif')
+  assert.equal(inbound.sniffImageExt(webp), '.webp')
+  assert.equal(inbound.sniffImageExt(bmp), '.bmp')
+  assert.equal(inbound.sniffImageExt(unknown), '')
+
+  const mediaRoot = mkroot('fatiao-wechat-media-')
+  const land = async (dirName, item, bytes) => {
+    const descs = inbound.inboundMedia([item])
+    assert.equal(descs.length, 1, 'fixture: expected one media descriptor')
+    const sessionDir = join(mediaRoot, dirName)
+    const result = await inbound.landMedia({
+      sessionDir,
+      media: descs,
+      download: async () => bytes,
+    })
+    assert.deepEqual(result.failed, [], 'media landing must not fail')
+    return { result, sessionDir, desc: descs[0] }
+  }
+  const imageItem = (extra = {}) => ({
+    type: protocol.ITEM_IMAGE,
+    image_item: { media: { encrypt_query_param: 'img' }, ...extra },
+  })
+
+  const pngLanding = await land('png', imageItem(), png)
+  assert.equal(pngLanding.desc.name, 'image-1.jpg', 'fixture: inbound default extension')
+  assert.equal(pngLanding.result.attachments[0].name, 'image-1.png')
+  assert.equal(pngLanding.result.attachments[0].relPath, 'uploads/image-1.png')
+  assert.ok(existsSync(join(pngLanding.sessionDir, 'uploads', 'image-1.png')))
+
+  const secondPng = await inbound.landMedia({
+    sessionDir: pngLanding.sessionDir,
+    media: [pngLanding.desc],
+    download: async () => png,
+  })
+  assert.equal(secondPng.attachments[0].name, 'image-1-2.png', 'second PNG must collide cleanly')
+
+  const webpLanding = await land('webp', imageItem(), webp)
+  assert.equal(webpLanding.result.attachments[0].name, 'image-1.webp')
+  const gifLanding = await land('gif', imageItem(), gif)
+  assert.equal(gifLanding.result.attachments[0].name, 'image-1.gif')
+  const jpegLanding = await land('jpeg', imageItem(), jpeg)
+  assert.equal(jpegLanding.result.attachments[0].name, 'image-1.jpg')
+
+  const unknownLanding = await land('unknown', imageItem(), unknown)
+  assert.equal(unknownLanding.result.attachments[0].name, 'image-1.jpg', 'unknown bytes keep .jpg fallback')
+
+  const explicitJpeg = await land('explicit-jpeg', imageItem({ file_name: 'photo.jpeg' }), jpeg)
+  assert.equal(explicitJpeg.desc.name, 'photo.jpeg', 'fixture: explicit .jpeg filename')
+  assert.equal(explicitJpeg.result.attachments[0].name, 'photo.jpeg', 'matching .jpeg must be preserved')
+
+  const explicitJpegPng = await land('explicit-mismatch', imageItem({ file_name: 'photo.jpeg' }), png)
+  assert.equal(explicitJpegPng.result.attachments[0].name, 'photo.png', 'mismatched image extension replaced')
+
+  const fileLanding = await land(
+    'file',
+    { type: protocol.ITEM_FILE, file_item: { file_name: 'original.jpg', media: { encrypt_query_param: 'file' } } },
+    png,
+  )
+  assert.equal(fileLanding.desc.kind, 'file')
+  assert.equal(fileLanding.result.attachments[0].name, 'original.jpg', 'non-image kind must keep its filename')
+})
+
 await manager.shutdownChannelManager()
 cleanup()
 

@@ -195,7 +195,7 @@ const APPROVAL_COPY: Record<ApprovalLocale, ApprovalCopy> = {
     sessionOption: '2 または セッション — このセッション内で許可',
     alwaysOption: '3 または 常に許可 — 永続的に許可',
     denyOption: '0 または 拒否 — 拒否（理由を添えられます。例：拒否 変更しないで）',
-    footer: '発条デスクトップのポップアップでも処理できます（タイムアウトで自動拒否）。',
+    footer: 'Fatiao デスクトップのポップアップでも処理できます（タイムアウトで自動拒否）。',
     defaultTitle: '操作',
     buttonOnce: '今回のみ許可',
     buttonSession: 'セッション内',
@@ -208,7 +208,7 @@ const APPROVAL_COPY: Record<ApprovalLocale, ApprovalCopy> = {
     denied: '拒否しました。続行するよう通知済みです。',
     expired: 'この承認は無効になりました。操作をやり直してください。',
     reminder:
-      '承認待ちの操作があります。先に 1（許可）または 0（拒否）を返信するか、発条デスクトップのポップアップで処理するか、/stop を送信してキャンセルしてください。',
+      '承認待ちの操作があります。先に 1（許可）または 0（拒否）を返信するか、Fatiao デスクトップのポップアップで処理するか、/stop を送信してキャンセルしてください。',
     timeout: '承認がタイムアウトしたため、自動的に拒否しました。',
     desktopApproved: 'デスクトップで承認されました。続行します。',
     desktopDenied: 'デスクトップで拒否されました。',
