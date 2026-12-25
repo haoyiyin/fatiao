@@ -140,6 +140,12 @@ const settingsStore = await import('../settings/store.ts')
 const modelAuth = await import('../agent/modelAuth.ts')
 const { listEnabledPluginProviders } = await import('../pluginsStore.ts')
 const { makeRefineCompleteSimple } = await import('../agent/refineOnceLlm.ts')
+// Deterministic offline DNS: the fixture host is `.invalid`, so the real
+// resolver would fail closed in `assertResolvedIp` before registration. Use the
+// production test seam (same as modelAuth.modelsSync.selfcheck) with a public
+// IP; the SSRF guard itself stays untouched.
+const { setDnsLookupForTest } = await import('../tools/urlGuard.ts')
+setDnsLookupForTest(async () => ['93.184.216.34'])
 
 /** 走一遍生产路径：settings → runtime → 注册 → 认证 → resolveRefineModel。 */
 async function walk({ provider }) {
@@ -272,6 +278,7 @@ try {
     )
   }
 } finally {
+  setDnsLookupForTest(null)
   for (const root of roots) {
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 3 })

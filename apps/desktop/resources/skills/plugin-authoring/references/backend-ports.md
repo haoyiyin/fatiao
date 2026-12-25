@@ -127,10 +127,12 @@ Notes that save a debugging session:
 - **Provider key services are slug-bound** (`saveProviderKey` / `providerKeyStatus`). The whole
   contract — the fields those services depend on and where the key is stored — is in
   **Provider packs** below.
-- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?, hiddenUserTurn?, allowSilentReply?, botId?})` runs a full agent turn for a session (`hiddenUserTurn: true` keeps this run's trigger prompt out of the chat — only the assistant output lands)
+- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?, hiddenUserTurn?, allowSilentReply?, botId?, channelContext?})` runs a full agent turn for a session (`hiddenUserTurn: true` keeps this run's trigger prompt out of the chat — only the assistant output lands)
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `botId` names the bot the run belongs to (its memory, skills and soul); omit it and the host derives it from
   the session — a pack that only ever acts for the default bot should keep omitting it.
+  `channelContext` is the external IM channel context scoped to THIS run only (never persisted as a desktop-chat
+  routing hint); main chat desktop runs never carry it.
   `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy. **Omit it and the
   run gets `'auto'`** (a pack-started run does not inherit the composer's setting), which is what an
   unattended run wants: the gate stays on, a safe in-workspace call is auto-allowed because nobody could
