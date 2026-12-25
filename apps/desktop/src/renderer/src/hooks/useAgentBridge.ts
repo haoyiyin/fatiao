@@ -2993,6 +2993,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     text: string,
     opts?: {
       modelOverride?: import('../types/session').ModelOverride | null
+      skipGlobalLastModel?: boolean
       permissionMode?: import('../types/session').SessionPermissionMode
       mounts?: Record<string, unknown>
       projectPath?: string | null
@@ -3221,7 +3222,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
       const permissionMode = opts?.permissionMode ?? session?.permissionMode ?? { approvals: 'auto' }
       const mounts = opts?.mounts
-      if (mo?.providerId && mo?.modelId) {
+      if (mo?.providerId && mo?.modelId && !opts?.skipGlobalLastModel) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
           modelId: mo.modelId,
@@ -3651,6 +3652,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       text: string,
       opts?: {
         modelOverride?: import('../types/session').ModelOverride | null
+        skipGlobalLastModel?: boolean
         permissionMode?: SessionPermissionMode
         attachments?: Attachment[]
         knowledgeBases?: { id: string; name: string }[]
@@ -3700,7 +3702,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             /* fall through — runOne retries the same call */
           }
         }
-        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null, botId: cur.activeBotId ?? undefined })
+        dispatch({
+          type: 'session/create',
+          sessionId: sid,
+          modelOverride: opts?.skipGlobalLastModel ? null : mo ?? null,
+          botId: cur.activeBotId ?? undefined,
+        })
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
@@ -3714,7 +3721,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             folderName: preDir.folderName,
           })
         }
-      } else if (mo) {
+      } else if (mo && !opts?.skipGlobalLastModel) {
         dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
       }
 

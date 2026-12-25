@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 const dir = fileURLToPath(new URL(".", import.meta.url))
-const { needsTranscriptRehydrate, transcriptToMessages, capForDisplay, mergeForRehydrate, attachArtifactsHeuristic, uniqueArtifactIds, messageCardIds } = await import("./sessionHistory.ts")
+const { needsTranscriptRehydrate, transcriptToMessages, capForDisplay, mergeForRehydrate, attachArtifactsHeuristic, uniqueArtifactIds, messageCardIds, isUserUploadArtifact } = await import("./sessionHistory.ts")
 const { projectSessionView } = await import(new URL("../../../../../../packages/shared/src/sessionProjection.ts", import.meta.url).href)
 let failures=0
 function check(n,f){ try{f();console.log("PASS "+n)}catch(e){failures++;console.error("FAIL "+n+": "+(e.stack||e.message))} }
@@ -98,8 +98,9 @@ check("uniqueArtifactIds keeps order, drops repeats and blanks",()=>{
 check("both render sites render cards through messageCardIds (source guard)",()=>{
   const list=readFileSync(dir+"../chat/MessageList.tsx","utf8")
   const bubble=readFileSync(dir+"../chat/MessageBubble.tsx","utf8")
-  assert.ok(list.includes("const cardIds = messageCardIds(m)"), "MessageList cards must go through messageCardIds")
-  assert.ok(list.includes("cardIds.length > 0") && list.includes("cardIds.map("), "MessageList must render the deduped cardIds")
+  assert.ok(list.includes("const cardIds = hoistedIds && hoistedIds.length > 0 ? uniqueArtifactIds([...hoistedIds, ...messageCardIds(m)]) : messageCardIds(m)"), "MessageList cards must go through messageCardIds")
+  assert.ok(list.includes("const renderCardIds = m.role === 'assistant' ? cardIds.filter((aid) => !userAttachmentArtifactIds.has(aid)) : cardIds"), "MessageList must suppress user-attachment duplicate assistant cards")
+  assert.ok(list.includes("renderCardIds.length > 0") && list.includes("renderCardIds.map("), "MessageList must render the deduped renderCardIds")
   assert.ok(!list.includes("m.artifactIds.map("), "MessageList must not map raw artifactIds (dup id = dup card)")
   // 2026-10-09 (qa-7): MessageBubble's user-attachment face now renders the
   // ordered per-attachment plan (Lane C spec 4+5: original order, never null,
@@ -184,4 +185,38 @@ check("mutation: count-only would miss equal-length head loss",()=>{
   assert.equal(needsTranscriptRehydrate(local2,trans2),true)
 })
 check("abnormal transcript no throw",()=>{ assert.equal(needsTranscriptRehydrate([mk("a","user","hi",1)],null),false); assert.deepEqual(transcriptToMessages(null),[]); assert.deepEqual(transcriptToMessages("bad"),[]) })
+check("isUserUploadArtifact detects uploads/ sourcePath and path fields",()=>{
+  assert.equal(isUserUploadArtifact({ sourcePath: 'uploads/voice-1.silk' }), true)
+  assert.equal(isUserUploadArtifact({ sourcePath: 'uploads\\photo.jpg' }), true)
+  assert.equal(isUserUploadArtifact({ content: { path: 'sessions/s/uploads/photo.jpg' } }), true)
+  assert.equal(isUserUploadArtifact({ content: { relPath: 'uploads/doc.pdf' } }), true)
+  assert.equal(isUserUploadArtifact({ path: 'sessions/s/uploads/video.mp4' }), true)
+  assert.equal(isUserUploadArtifact({ sourcePath: 'report.docx' }), false)
+  assert.equal(isUserUploadArtifact({ content: { path: 'deck/index.html' } }), false)
+  assert.equal(isUserUploadArtifact(null), false)
+})
+check("artifact heuristic never attaches a user-referenced attachment artifact to assistant",()=>{
+  const msgs=[
+    {id:"u1",role:"user",content:"see file",createdAt:1,attachments:[{id:"att",name:"photo.jpg",relPath:"uploads/photo.jpg",size:10,artifactId:"art_u"}]},
+    {id:"asst1",role:"assistant",content:"done",createdAt:2},
+  ]
+  const arts=[{id:"art_u",sessionId:"s",createdAt:3,title:"photo.jpg",format:"file",sourcePath:"uploads/photo.jpg"}]
+  const o=attachArtifactsHeuristic([...msgs],arts)
+  assert.equal(o.find(m=>m.id==="asst1").artifactIds, undefined, "user upload must not attach to the assistant")
+})
+check("artifact heuristic never attaches uploads/ artifacts even without a user attachment link",()=>{
+  const msgs=[mk("u1","user","voice",1),{id:"asst1",role:"assistant",content:"done",createdAt:2}]
+  const arts=[
+    {id:"art_silk",sessionId:"s",createdAt:3,title:"voice-1.silk",format:"file",sourcePath:"uploads/voice-1.silk"},
+    {id:"art_photo",sessionId:"s",createdAt:4,title:"photo.jpg",format:"file",content:{path:"sessions/s/uploads/photo.jpg"}},
+  ]
+  const o=attachArtifactsHeuristic([...msgs],arts)
+  assert.equal(o.find(m=>m.id==="asst1").artifactIds, undefined, "uploads artifacts must never land on an assistant row")
+})
+check("artifact heuristic still attaches non-upload assistant orphans to nearest preceding assistant",()=>{
+  const msgs=[mk("u1","user","make doc",1),{id:"asst1",role:"assistant",content:"done",createdAt:2}]
+  const arts=[{id:"art_doc",sessionId:"s",createdAt:3,title:"report.docx",format:"file",sourcePath:"report.docx"}]
+  const o=attachArtifactsHeuristic([...msgs],arts)
+  assert.deepEqual(o.find(m=>m.id==="asst1").artifactIds, ["art_doc"])
+})
 if(failures){ console.error(failures+" failed"); process.exit(1)} console.log("All sessionHistory selfchecks passed")

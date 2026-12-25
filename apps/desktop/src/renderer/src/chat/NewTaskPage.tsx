@@ -18,7 +18,7 @@ import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } 
 import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
-import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
+import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS, resolveEffectiveComposerModel } from './ChatComposer'
 import { BotMentionPopover } from '../bots/BotMentionPopover'
 import {
   dedupeMentions,
@@ -84,12 +84,15 @@ interface NewTaskPageProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      skipGlobalLastModel?: boolean
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
       mentions?: BotMentionToken[]
     },
   ) => void | boolean | Promise<void | boolean>
+  /** Active bot's configured default model (bots.json → bot.defaultModel). */
+  botDefaultModel?: ModelOverride | null
   /**
    * #252/#267 — other bots in this install, exactly the list `ChatComposer` gets
    * from `ChatPanel`. The hero owns its own composer, so it needs its own copy:
@@ -100,7 +103,7 @@ interface NewTaskPageProps {
   peerBots?: readonly BotRecord[]
 }
 
-export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): JSX.Element {
+export default function NewTaskPage({ onSubmit, peerBots, botDefaultModel = null }: NewTaskPageProps): JSX.Element {
   const { settings } = useSettings()
   const { locale, lastChatModel, lastPermissionMode } = settings
   const textRef = useRef('')
@@ -111,8 +114,12 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     lastPermissionMode ?? { approvals: 'auto' },
   )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
-    modelValueFromOverride(lastChatModel ?? null),
+    modelValueFromOverride(botDefaultModel ?? lastChatModel ?? null),
   )
+  // True only after the user manually picks a model in this draft; reset when
+  // the active bot or its configured default changes so the picker follows it.
+  const [modelTouched, setModelTouched] = useState(false)
+  const botDefaultModelVal = modelValueFromOverride(botDefaultModel ?? null)
   const submittingRef = useRef(false)
   const chipInputRef = useRef<RefChipInputHandle>(null)
   // #272 — the `@` mention picker (`null` = closed, else the `@query` the list filters
@@ -409,25 +416,43 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     })
   }, [store.activeSessionId, modelVal])
 
-  // After options load: prefer lastChatModel, else auto-select single option.
+  // Switching bots (or the bot's configured default) drops a stale manual pick
+  // so the draft follows the new bot's default.
   useEffect(() => {
-    const preferred = modelValueFromOverride(lastChatModel ?? null)
-    if (preferred && options.some((o) => o.value === preferred)) {
-      setModelVal((cur) => cur ?? preferred)
-    } else if (options.length === 1) {
-      setModelVal(options[0].value)
-    } else if (modelVal && !options.some((o) => o.value === modelVal)) {
-      // Current modelVal no longer in options — clear it.
-      setModelVal(undefined)
-    }
-  }, [options, lastChatModel, modelVal])
+    setModelTouched(false)
+  }, [store.activeBotId, botDefaultModelVal])
 
-  const resolved =
-    modelVal && options.some((o) => o.value === modelVal)
-      ? modelVal
-      : options.length >= 1
-        ? options[0].value
-        : undefined
+  const defaultEffectiveModel = resolveEffectiveComposerModel({
+    botDefaultModel,
+    lastChatModel: lastChatModel ?? null,
+    options,
+  })
+  const resolvedDefaultModelVal = defaultEffectiveModel.value
+
+  // Keep the draft picker synced to bot default → lastChatModel → option[0]
+  // while the user has not manually chosen a model.
+  useEffect(() => {
+    if (modelTouched) {
+      if (modelVal && !options.some((o) => o.value === modelVal)) {
+        setModelVal(resolvedDefaultModelVal)
+        setModelTouched(false)
+      }
+      return
+    }
+    if (resolvedDefaultModelVal !== modelVal) setModelVal(resolvedDefaultModelVal)
+  }, [modelTouched, modelVal, options, resolvedDefaultModelVal])
+
+  const effectiveComposerModel = resolveEffectiveComposerModel({
+    sessionModelOverride:
+      modelTouched && modelVal && options.some((o) => o.value === modelVal)
+        ? parseModelValue(modelVal)
+        : null,
+    botDefaultModel,
+    lastChatModel: lastChatModel ?? null,
+    options,
+  })
+  const resolved = effectiveComposerModel.value
+  const resolvedFromBotDefault = effectiveComposerModel.source === 'bot-default'
 
   const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
     // Deleting a chip drops its staged copy too (main refuses once the session
@@ -497,7 +522,14 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       // composer never renders an empty hand-off state.
       if (!mountedRef.current) return
       const mo = resolved ? parseModelValue(resolved) : null
-      dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo, botId: store.activeBotId ?? undefined })
+      // A bot-default run keeps the new session override null so editing the
+      // bot's defaultModel later still drives this chat.
+      dispatch({
+        type: 'session/create',
+        sessionId: sid,
+        modelOverride: resolvedFromBotDefault ? null : mo,
+        botId: store.activeBotId ?? undefined,
+      })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current, draftMentions: mentionsRef.current })
@@ -514,7 +546,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, store.activeBotId, dispatch, locale, msg, pendingAttachments, projectPath, resolved, permissionMode, clearHeroDraft])
+  }, [store.activeSessionId, store.activeBotId, dispatch, locale, msg, pendingAttachments, projectPath, resolved, resolvedFromBotDefault, permissionMode, clearHeroDraft])
 
   // #21: one picker at a time on this page — the draft's session id is created
   // inside the inner body, so the page is the lock key. Main survives the race
@@ -550,12 +582,6 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     submittingRef.current = true
     setSubmitting(true)
     try {
-      const resolved =
-        modelVal && options.some((o) => o.value === modelVal)
-          ? modelVal
-          : options.length >= 1
-            ? options[0].value
-            : undefined
       const mo = resolved ? parseModelValue(resolved) : null
       // Clear + mark BEFORE awaiting: onSubmit creates the session and this
       // page unmounts at once; flushHeroDraft() on unmount must not write the
@@ -563,6 +589,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       clearHeroDraft()
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
+        ...(resolvedFromBotDefault ? { skipGlobalLastModel: true } : {}),
         permissionMode,
         attachments: atts,
         projectPath,
@@ -605,7 +632,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, pendingMentions, locale, msg, clearHeroDraft, permissionMode])
+  }, [resolved, resolvedFromBotDefault, onSubmit, projectPath, pendingAttachments, pendingMentions, locale, msg, clearHeroDraft, permissionMode])
 
   // Send disabled: empty text + no attachments + no mentions, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0 && pendingMentions.length === 0) || submitting || options.length === 0
@@ -687,6 +714,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
                   return
                 }
                 setModelVal(val)
+                setModelTouched(true)
               }}
               options={withAddModelRow(
                 [

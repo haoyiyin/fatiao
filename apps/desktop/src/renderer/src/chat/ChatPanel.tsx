@@ -5,6 +5,7 @@ import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
 import { useSession } from '../state/SessionContext'
+import { DEFAULT_BOT_ID } from '../state/mainChat'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
@@ -19,6 +20,7 @@ interface ChatPanelProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      skipGlobalLastModel?: boolean
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
@@ -59,6 +61,15 @@ interface ChatPanelProps {
   onRespondApproval?: (requestId: string, choice: ApprovalChoice, reason?: string) => Promise<unknown> | void
 }
 
+/** Fallback provider chain when neither a session override nor a bot default applies. */
+function fallbackSessionProviderId(
+  modelOverride: ModelOverride | null | undefined,
+  lastChatModel: ModelOverride | null | undefined,
+  defaultProvider: string | null,
+): string | null {
+  return modelOverride?.providerId ?? lastChatModel?.providerId ?? defaultProvider
+}
+
 /** `modelAuth:status` is a Result envelope; tolerate a bare payload too. */
 function readDefaultProvider(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') return null
@@ -92,6 +103,9 @@ export default function ChatPanel({
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const activeSessionId = activeSession?.id ?? null
+  const activeBotId = activeSession?.botId ?? store.activeBotId ?? DEFAULT_BOT_ID
+  const activeBot = bots?.find((b) => b.id === activeBotId) ?? null
+  const botDefaultModel = activeBot?.defaultModel ?? null
 
   // Fallback for a session whose `modelOverride` is still null: the configured
   // default provider. Fetched once; `lastChatModel` covers an explicit pick.
@@ -128,7 +142,9 @@ export default function ChatPanel({
       ? lastMessage.id
       : null
   const sessionProviderId =
-    activeSession?.modelOverride?.providerId ?? lastChatModel?.providerId ?? defaultProvider
+    activeSession?.modelOverride?.providerId ??
+    botDefaultModel?.providerId ??
+    fallbackSessionProviderId(activeSession?.modelOverride, lastChatModel, defaultProvider)
   const fatiaoActive = isFatiaoProviderId(sessionProviderId)
   const showBalanceBanner =
     fatiaoActive &&
@@ -150,7 +166,7 @@ export default function ChatPanel({
   if (!store.activeSessionId) {
     return (
       <div className="ft-chat">
-        <NewTaskPage onSubmit={onSend} peerBots={peerBots} />
+        <NewTaskPage onSubmit={onSend} peerBots={peerBots} botDefaultModel={botDefaultModel} />
       </div>
     )
   }
@@ -221,6 +237,7 @@ export default function ChatPanel({
         onQueueCancel={cancelQueuedMessage}
         onQueueSendNow={onQueueSendNow}
         queueBusy={queueBusy}
+        botDefaultModel={botDefaultModel}
         peerBots={peerBots}
       />
     </div>
