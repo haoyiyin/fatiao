@@ -1645,9 +1645,20 @@ export function OAuthProvidersSection(
                   onClick={() => void handleFatiaoSteamDirectLogin()}
                   disabled={fatiaoLoginInFlight}
                 >
+                  <svg
+                    width={14}
+                    height={14}
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    focusable="false"
+                    data-ft-oauth-steam-logo="1"
+                    style={{ flexShrink: 0 }}
+                  >
+                    <path d="M11.98 2a10 10 0 0 0-9.95 9.13l5.35 2.21a2.84 2.84 0 0 1 1.6-.49l2.43-3.52v-.05a3.78 3.78 0 1 1 3.78 3.78h-.09l-3.47 2.48a2.85 2.85 0 0 1-5.67.35l-3.83-1.58A10 10 0 1 0 11.98 2zm3.21 4.9a2.52 2.52 0 1 0 0 5.04 2.52 2.52 0 0 0 0-5.04zm0 1.26a1.26 1.26 0 1 1 0 2.52 1.26 1.26 0 0 1 0-2.52zM8.98 14.3a1.9 1.9 0 1 0 1.07 3.47l-1.26-.52a1.42 1.42 0 0 1 1.1-2.62l1.23.51a1.9 1.9 0 0 0-2.14-.84z" />
+                  </svg>
                   {t(locale, 'oauth.fatiao.steamDirectButton')}
                 </button>
-                <div className="ft-oauth-fatiao-hint">{t(locale, 'oauth.fatiao.steamDirectHint')}</div>
               </div>
             )}
             <div className="ft-oauth-fatiao-fields">

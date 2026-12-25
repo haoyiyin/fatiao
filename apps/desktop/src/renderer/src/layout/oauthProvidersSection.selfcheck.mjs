@@ -2157,6 +2157,20 @@ check('signed-out section passes fatiaoAiHasEmail to SteamBonusBanner', !!signed
 check('SteamBonusBanner stays hidden when signed out', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false, fatiaoAiBonusStatus: signedOutBanner?.props?.fatiaoAiBonusStatus ?? null, fatiaoAiHasEmail: signedOutBanner?.props?.fatiaoAiHasEmail ?? null }) === false)
 byProp(tree, 'data-ft-fatiao-signin', '1')[0].props.onClick(); tree = render()
 check('signed-out with Steam renders [data-ft-oauth-fatiao-steam-direct="1"]', byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length}`)
+{
+  const steamDirectBlocks = elements(tree).filter(n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('ft-oauth-fatiao-steam-direct'))
+  const steamDirectDescendants = steamDirectBlocks[0] ? elements(walk(steamDirectBlocks[0])) : []
+  const hasDirectButton = steamDirectDescendants.some(n => n.props?.['data-ft-oauth-fatiao-steam-direct'] === '1')
+  const hasHint = steamDirectDescendants.some(n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('ft-oauth-fatiao-hint'))
+  check('signed-out Steam direct block renders button without .ft-oauth-fatiao-hint child', steamDirectBlocks.length === 1 && hasDirectButton && !hasHint, JSON.stringify({ blocks: steamDirectBlocks.length, hasDirectButton, hasHint }))
+  const steamDirectButton = byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1')[0]
+  const buttonChildren = steamDirectButton?.children ?? []
+  const logoIdx = buttonChildren.findIndex(n => n && typeof n === 'object' && n.type === 'svg' && n.props?.['data-ft-oauth-steam-logo'] === '1' && n.props?.['aria-hidden'] === 'true')
+  const labelIdx = buttonChildren.findIndex(n => typeof n === 'string' && n === t('en', 'oauth.fatiao.steamDirectButton'))
+  check('signed-out Steam direct button renders monochrome svg logo before label text', logoIdx !== -1 && labelIdx !== -1 && logoIdx < labelIdx, JSON.stringify({ logoIdx, labelIdx, children: buttonChildren.map(n => typeof n === 'string' ? n : { type: n?.type, logo: n?.props?.['data-ft-oauth-steam-logo'], ariaHidden: n?.props?.['aria-hidden'] }) }))
+  check('steamDirectButton zh copy is shortened', t('zh', 'oauth.fatiao.steamDirectButton') === '用 Steam 登录', JSON.stringify(t('zh', 'oauth.fatiao.steamDirectButton')))
+  check('steamDirectButton en copy is shortened', t('en', 'oauth.fatiao.steamDirectButton') === 'Sign in with Steam', JSON.stringify(t('en', 'oauth.fatiao.steamDirectButton')))
+}
 check('signed-out with Steam NEVER renders mode tabs or bind-only fields', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0 && byProp(tree, 'data-ft-oauth-email-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-send-code', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0)
 check('signed-out with Steam still renders email/password and register link', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1 && byProp(tree, 'data-ft-fatiao-register-link', '1').length === 1)
 calls.length = 0
