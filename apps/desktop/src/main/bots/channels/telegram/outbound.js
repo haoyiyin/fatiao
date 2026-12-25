@@ -167,7 +167,17 @@ export function getUpdates({ baseUrl, token, offset, signal, limit = 100, sleep 
 }
 
 /** https://core.telegram.org/bots/api#sendmessage — link previews stay off. */
-export function sendMessage({ baseUrl, token, chatId, messageThreadId, text, replyToMessageId, signal, sleep }) {
+export function sendMessage({
+  baseUrl,
+  token,
+  chatId,
+  messageThreadId,
+  text,
+  replyToMessageId,
+  replyMarkup,
+  signal,
+  sleep,
+}) {
   const payload = {
     chat_id: String(chatId),
     text: String(text ?? ''),
@@ -182,9 +192,80 @@ export function sendMessage({ baseUrl, token, chatId, messageThreadId, text, rep
     // https://core.telegram.org/bots/api#sendmessage → reply_parameters
     payload.reply_parameters = { message_id: reply, allow_sending_without_reply: true }
   }
+  if (replyMarkup && typeof replyMarkup === 'object') payload.reply_markup = replyMarkup
   // retry:false — sendText owns the retry policy (a nested withRetry would give a
   // single 429 four requests and burn the flood-control budget twice).
   return callApi({ baseUrl, token, method: 'sendMessage', payload, signal, sleep, retry: false })
+}
+
+/** Best-effort acknowledgement for an inline-button callback query. */
+export function answerCallbackQuery({
+  baseUrl,
+  token,
+  callbackQueryId,
+  text,
+  showAlert = false,
+  signal,
+  sleep,
+}) {
+  const payload = { callback_query_id: String(callbackQueryId) }
+  if (typeof text === 'string') payload.text = text
+  if (showAlert === true) payload.show_alert = true
+  return callApi({ baseUrl, token, method: 'answerCallbackQuery', payload, signal, sleep })
+}
+
+function isMessageNotModified(err) {
+  const description = String(err?.description || err?.message || '').toLowerCase()
+  return Number(err?.tgCode) === 400 && description.includes('message is not modified')
+}
+
+/** Removes/replaces the inline keyboard on an existing message. */
+export async function editMessageReplyMarkup({
+  baseUrl,
+  token,
+  chatId,
+  messageId,
+  replyMarkup,
+  signal,
+  sleep,
+}) {
+  const payload = {
+    chat_id: String(chatId),
+    message_id: Number(messageId),
+    reply_markup: replyMarkup && typeof replyMarkup === 'object' ? replyMarkup : { inline_keyboard: [] },
+  }
+  try {
+    return await callApi({ baseUrl, token, method: 'editMessageReplyMarkup', payload, signal, sleep })
+  } catch (err) {
+    if (isMessageNotModified(err)) return null
+    throw err
+  }
+}
+
+/** Replaces the text (and optionally the inline keyboard) of an existing message. */
+export async function editMessageText({
+  baseUrl,
+  token,
+  chatId,
+  messageId,
+  text,
+  replyMarkup,
+  signal,
+  sleep,
+}) {
+  const payload = {
+    chat_id: String(chatId),
+    message_id: Number(messageId),
+    text: String(text ?? ''),
+    link_preview_options: { is_disabled: true },
+  }
+  if (replyMarkup && typeof replyMarkup === 'object') payload.reply_markup = replyMarkup
+  try {
+    return await callApi({ baseUrl, token, method: 'editMessageText', payload, signal, sleep })
+  } catch (err) {
+    if (isMessageNotModified(err)) return null
+    throw err
+  }
 }
 
 /**
@@ -242,28 +323,43 @@ export async function sendText({
   messageThreadId,
   text,
   replyToMessageId,
+  replyMarkup,
   chunkChars,
   chunkDelayMs,
   sleep,
   signal,
 }) {
   const chunks = chunkText(text, chunkChars ?? DEFAULT_CHUNK_CHARS)
-  if (chunks.length === 0) return { chunks, sent: 0 }
+  if (chunks.length === 0) return { chunks, sent: 0, lastMessageId: 0 }
   const wait = sleepFor(sleep)
   const gap = Number.isFinite(Number(chunkDelayMs)) ? Number(chunkDelayMs) : DEFAULT_CHUNK_DELAY_MS
+  let lastMessageId = 0
   for (let i = 0; i < chunks.length; i++) {
     if (i > 0 && gap > 0) await wait(gap)
+    const isLast = i === chunks.length - 1
     try {
-      await withRetry(
-        () => sendMessage({ baseUrl, token, chatId, messageThreadId, text: chunks[i], replyToMessageId, signal }),
+      const result = await withRetry(
+        () =>
+          sendMessage({
+            baseUrl,
+            token,
+            chatId,
+            messageThreadId,
+            text: chunks[i],
+            replyToMessageId,
+            ...(isLast && replyMarkup ? { replyMarkup } : {}),
+            signal,
+          }),
         { op: 'sendMessage', sleep: wait, signal },
       )
+      const messageId = Number(result?.message_id)
+      if (Number.isFinite(messageId) && messageId > 0) lastMessageId = messageId
     } catch (e) {
       if (e && typeof e === 'object' && !e.remaining) e.remaining = chunks.slice(i)
       throw e
     }
   }
-  return { chunks, sent: chunks.length }
+  return { chunks, sent: chunks.length, lastMessageId }
 }
 
 // ── File sending ──

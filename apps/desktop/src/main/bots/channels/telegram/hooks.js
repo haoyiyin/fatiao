@@ -29,6 +29,8 @@ import { getBot as defaultGetBot } from './bots.js'
 import { enqueueOutbox as defaultEnqueueOutbox } from './outbox.js'
 import { absoluteFilePath, canonicalFilePath } from '../filekey.js'
 import {
+  editMessageReplyMarkup as defaultEditMessageReplyMarkup,
+  editMessageText as defaultEditMessageText,
   isDeniedSendPath as defaultIsDeniedSendPath,
   sendMediaFile as defaultSendMediaFile,
   sendText as defaultSendText,
@@ -150,7 +152,15 @@ export function createHooks(host) {
     sendText: defaultSendText,
     sendMediaFile: defaultSendMediaFile,
     isDeniedSendPath: defaultIsDeniedSendPath,
+    editMessageReplyMarkup: defaultEditMessageReplyMarkup,
+    editMessageText: defaultEditMessageText,
   }
+  const editMessageReplyMarkup =
+    host.editMessageReplyMarkup ?? outbound.editMessageReplyMarkup ?? defaultEditMessageReplyMarkup
+  const editMessageText =
+    host.editMessageText ?? outbound.editMessageText ?? defaultEditMessageText
+  const setApprovalMessageMeta =
+    typeof host.setApprovalMessageMeta === 'function' ? host.setApprovalMessageMeta : () => {}
   const log = host.log ?? (() => {})
 
   // ── per-run state (in-process only; the run lives in one extension instance) ──
@@ -517,7 +527,48 @@ export function createHooks(host) {
       try {
         const bot = botOf(hookCtx)
         if (!bot || !sendable(bot)) return
-        const text = String(hookCtx?.event?.text || '')
+        const event = hookCtx?.event || {}
+        const text = String(event.text || '')
+        const buttons = Array.isArray(event.buttons) ? event.buttons.filter(Boolean) : []
+        if (buttons.length > 0) {
+          const byChoice = (choice) => buttons.find((b) => b && b.choice === choice)
+          const once = byChoice('once')
+          const deny = byChoice('deny')
+          const session = byChoice('session')
+          const always = byChoice('always')
+          const rows = []
+          const row1 = []
+          if (once) row1.push({ text: once.label, callback_data: once.callbackData })
+          if (deny) row1.push({ text: deny.label, callback_data: deny.callbackData })
+          if (row1.length > 0) rows.push(row1)
+          const row2 = []
+          if (session) row2.push({ text: session.label, callback_data: session.callbackData })
+          if (always) row2.push({ text: always.label, callback_data: always.callbackData })
+          if (row2.length > 0) rows.push(row2)
+          const promptText = String(event.interactiveText || text || '')
+          if (!promptText.trim()) return
+          try {
+            const res = await outbound.sendText({
+              ...sendCtx(hookCtx, bot),
+              text: promptText,
+              replyMarkup: { inline_keyboard: rows },
+            })
+            const requestId = hookCtx?.event?.request?.requestId
+            if (res?.lastMessageId && requestId) {
+              setApprovalMessageMeta(String(requestId), {
+                chatId: String(hookCtx.session.chatId ?? ''),
+                messageThreadId: Number(hookCtx.session.messageThreadId) || 0,
+                messageId: res.lastMessageId,
+                promptText,
+              })
+            }
+            return
+          } catch (err) {
+            log(`approval prompt with buttons failed: ${errText(err)}; falling back to plain text`)
+            await sendLine(hookCtx, bot, text)
+            return
+          }
+        }
         if (!text.trim()) return
         await sendLine(hookCtx, bot, text)
       } catch (err) {
@@ -529,9 +580,24 @@ export function createHooks(host) {
       try {
         const bot = botOf(hookCtx)
         if (!bot || !sendable(bot)) return
-        const text = String(hookCtx?.event?.text || '')
-        if (!text.trim()) return
-        await sendLine(hookCtx, bot, text)
+        const event = hookCtx?.event || {}
+        const meta = event.meta || {}
+        if (meta.messageId && typeof editMessageReplyMarkup === 'function') {
+          try {
+            await editMessageReplyMarkup({
+              ...sendCtx(hookCtx, bot),
+              chatId: String(meta.chatId || hookCtx.session.chatId || ''),
+              messageId: meta.messageId,
+              replyMarkup: { inline_keyboard: [] },
+            })
+          } catch (err) {
+            log(`clearing approval buttons failed: ${errText(err)}`)
+          }
+        }
+        const text = String(event.text || '')
+        if (!event.answeredFromChannel && text.trim()) {
+          await sendLine(hookCtx, bot, text)
+        }
       } catch (err) {
         log(`approvalResolved hook failed: ${err instanceof Error ? err.message : String(err)}`)
       }

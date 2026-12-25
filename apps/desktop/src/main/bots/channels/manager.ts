@@ -38,7 +38,13 @@ import * as registryModule from './registry.js'
 import * as channelsetModule from './channelset.js'
 import * as bindingsModule from './bindings.js'
 import * as onboardingModule from './onboarding.js'
-import { tryHandleChannelApprovalReply } from './approvalBridge'
+import {
+  setChannelApprovalMessageMeta,
+  tryHandleChannelApprovalAction,
+  tryHandleChannelApprovalReply,
+  type ChannelApprovalActionArgs,
+  type ChannelApprovalActionResult,
+} from './approvalBridge'
 
 const {
   appendEvent,
@@ -124,7 +130,10 @@ export interface ChannelHostPorts {
     botId: string
     peerKey: string
     text: string
+    locale?: string
   }) => { handled: boolean; resolved?: boolean; replyText?: string }
+  handleApprovalAction?: (args: ChannelApprovalActionArgs) => ChannelApprovalActionResult
+  setApprovalMessageMeta?: (requestId: string, meta: Record<string, unknown>) => void
 }
 
 export interface ChannelManagerOptions {
@@ -385,7 +394,17 @@ export async function initChannelManager(options: ChannelManagerOptions): Promis
               botId: string
               peerKey: string
               text: string
+              locale?: string
             }) => tryHandleChannelApprovalReply(args),
+      handleApprovalAction:
+        typeof options.ports.handleApprovalAction === 'function'
+          ? options.ports.handleApprovalAction
+          : (args: ChannelApprovalActionArgs) => tryHandleChannelApprovalAction(args),
+      setApprovalMessageMeta:
+        typeof options.ports.setApprovalMessageMeta === 'function'
+          ? options.ports.setApprovalMessageMeta
+          : (requestId: string, meta: Record<string, unknown>) =>
+              setChannelApprovalMessageMeta(requestId, meta),
     },
     log,
     warn,

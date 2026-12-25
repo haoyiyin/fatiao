@@ -43,9 +43,9 @@ export const API_TIMEOUT_MS = 30_000
 
 /**
  * https://core.telegram.org/bots/api#getupdates — `allowed_updates` is a list of
- * update types; we only ever act on new/edited messages.
+ * update types; we act on new/edited messages and inline-keyboard callback queries.
  */
-export const ALLOWED_UPDATES = Object.freeze(['message', 'edited_message'])
+export const ALLOWED_UPDATES = Object.freeze(['message', 'edited_message', 'callback_query'])
 
 /** Symbolic error codes (the wire codes stay on err.tgCode / err.httpStatus). */
 export const E_RATE_LIMITED = 'E_TG_RATE_LIMITED'
@@ -268,6 +268,13 @@ export function messageOf(update) {
   if (!update || typeof update !== 'object') return null
   const msg = update.message || update.edited_message
   return msg && typeof msg === 'object' ? msg : null
+}
+
+/** The callback_query object carried by an update, or null. */
+export function callbackQueryOf(update) {
+  if (!update || typeof update !== 'object') return null
+  const cq = update.callback_query
+  return cq && typeof cq === 'object' ? cq : null
 }
 
 /** https://core.telegram.org/bots/api#message — text for text messages, caption otherwise. */

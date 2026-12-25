@@ -2221,6 +2221,357 @@ await check('G7 Telegram sendMediaFile routes native media and falls back to sen
   }
 })
 
+await check('H1 Telegram outbound supports reply_markup, callback answers and graceful edits', async () => {
+  const tOut = await import(pathToFileURL(join(HERE, 'telegram', 'outbound.js')).href)
+  const tHttp = await import(pathToFileURL(join(HERE, 'telegram', 'http.js')).href)
+  const calls = []
+  let notModified = false
+  tHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body ?? '')
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    calls.push({ url, method: url.split('/').pop(), body: parsed })
+    if (url.endsWith('/sendMessage')) return fakeJsonResponse({ ok: true, result: { message_id: 321 } })
+    if (url.endsWith('/answerCallbackQuery')) return fakeJsonResponse({ ok: true, result: true })
+    if ((url.endsWith('/editMessageReplyMarkup') || url.endsWith('/editMessageText')) && notModified) {
+      return fakeJsonResponse({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' }, 400)
+    }
+    if (url.endsWith('/editMessageReplyMarkup') || url.endsWith('/editMessageText')) {
+      return fakeJsonResponse({ ok: true, result: { message_id: 321 } })
+    }
+    return fakeJsonResponse({ ok: true, result: true })
+  })
+  try {
+    const sent = await tOut.sendText({
+      baseUrl: 'https://api.telegram.org',
+      token: '123:abc',
+      chatId: '42',
+      text: 'hello',
+      replyMarkup: { inline_keyboard: [[{ text: 'A', callback_data: 'ap:o:x' }]] },
+      sleep: async () => {},
+    })
+    assert.equal(sent.sent, 1)
+    assert.equal(sent.lastMessageId, 321)
+    assert.equal(sent.chunks[0], 'hello')
+    const sendMsgCall = calls.find((c) => c.method === 'sendMessage')
+    assert.equal(sendMsgCall.body.reply_markup.inline_keyboard[0][0].text, 'A')
+    await tOut.answerCallbackQuery({
+      baseUrl: 'https://api.telegram.org',
+      token: '123:abc',
+      callbackQueryId: 'cb1',
+      text: 'done',
+      sleep: async () => {},
+    })
+    const cbCall = calls.find((c) => c.method === 'answerCallbackQuery')
+    assert.equal(cbCall.body.callback_query_id, 'cb1')
+    assert.equal(cbCall.body.text, 'done')
+    notModified = true
+    const r1 = await tOut.editMessageReplyMarkup({
+      baseUrl: 'https://api.telegram.org',
+      token: '123:abc',
+      chatId: '42',
+      messageId: 321,
+      replyMarkup: { inline_keyboard: [] },
+      sleep: async () => {},
+    })
+    assert.equal(r1, null)
+    const r2 = await tOut.editMessageText({
+      baseUrl: 'https://api.telegram.org',
+      token: '123:abc',
+      chatId: '42',
+      messageId: 321,
+      text: 'updated',
+      replyMarkup: { inline_keyboard: [] },
+      sleep: async () => {},
+    })
+    assert.equal(r2, null)
+    notModified = false
+    await tOut.editMessageText({
+      baseUrl: 'https://api.telegram.org',
+      token: '123:abc',
+      chatId: '42',
+      messageId: 321,
+      text: 'updated',
+      replyMarkup: { inline_keyboard: [] },
+      sleep: async () => {},
+    })
+    const editCall = [...calls].reverse().find((c) => c.method === 'editMessageText' && c.body && c.body.link_preview_options)
+    assert.deepEqual(editCall.body.link_preview_options, { is_disabled: true })
+    assert.equal(editCall.body.reply_markup.inline_keyboard.length, 0)
+  } finally {
+    tHttp.setTransportForTest(undefined)
+  }
+})
+
+await check('H2 Telegram approval hooks render inline keyboard and clear stale buttons', async () => {
+  const tHooks = await import(pathToFileURL(join(HERE, 'telegram', 'hooks.js')).href)
+  const sent = []
+  const metas = []
+  const edits = []
+  const bot = { id: 'b1', enabled: true, secret: { token: 'tok' }, dmPolicy: 'open' }
+  const session = { sessionId: 's1', botId: 'b1', chatId: '42', messageThreadId: 0, peerKey: 'chat:42' }
+  const hooks = tHooks.createHooks({
+    dataRoot: '/tmp/x',
+    dataDir: '/tmp/y',
+    readPackConfig: () => ({ enabled: true }),
+    readChannelConfig: () => ({ enabled: true, baseUrl: 'https://api.telegram.org' }),
+    log: () => {},
+    bots: { getBot: () => bot },
+    outbound: {
+      sendText: async (arg) => {
+        sent.push(arg)
+        return { chunks: [arg.text], sent: 1, lastMessageId: 900 }
+      },
+      sendMediaFile: async () => {},
+      isDeniedSendPath: () => false,
+    },
+    editMessageReplyMarkup: async (arg) => {
+      edits.push(arg)
+      return null
+    },
+    editMessageText: async () => null,
+    setApprovalMessageMeta: (id, meta) => metas.push({ id, meta }),
+  })
+  const buttons = [
+    { choice: 'once', label: 'Allow once', visitedLabel: 'Allow once', callbackData: 'ap:o:req', replyCommand: '1', style: 'primary', unsupportTips: 'x' },
+    { choice: 'session', label: 'Session', visitedLabel: 'Session', callbackData: 'ap:s:req', replyCommand: '2', style: 'secondary', unsupportTips: 'x' },
+    { choice: 'always', label: 'Always', visitedLabel: 'Always', callbackData: 'ap:a:req', replyCommand: '3', style: 'secondary', unsupportTips: 'x' },
+    { choice: 'deny', label: 'Deny', visitedLabel: 'Deny', callbackData: 'ap:d:req', replyCommand: '0', style: 'danger', unsupportTips: 'x' },
+  ]
+  await hooks.approvalPrompt({ session, event: { request: { requestId: 'req1' }, text: 'plain', interactiveText: 'interactive', buttons } })
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].text, 'interactive')
+  const rows = sent[0].replyMarkup.inline_keyboard
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[0].map((x) => x.callback_data), ['ap:o:req', 'ap:d:req'])
+  assert.deepEqual(rows[1].map((x) => x.callback_data), ['ap:s:req', 'ap:a:req'])
+  assert.equal(metas.length, 1)
+  assert.equal(metas[0].id, 'req1')
+  assert.equal(metas[0].meta.messageId, 900)
+  assert.equal(metas[0].meta.chatId, '42')
+  await hooks.approvalResolved({ session, event: { resolved: {}, text: '', answeredFromChannel: true, meta: metas[0].meta } })
+  assert.equal(edits.length, 1)
+  assert.equal(edits[0].messageId, 900)
+  assert.deepEqual(edits[0].replyMarkup, { inline_keyboard: [] })
+  assert.equal(sent.length, 1)
+  await hooks.approvalResolved({ session, event: { resolved: {}, text: 'Approved on desktop.', answeredFromChannel: false, meta: metas[0].meta } })
+  assert.equal(edits.length, 2)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].text, 'Approved on desktop.')
+})
+
+await check('H3 Telegram callback_query resolves approval, answers and edits the message with fallback', async () => {
+  const tInbound = await import(pathToFileURL(join(HERE, 'telegram', 'inbound.js')).href)
+  const calls = { answer: [], editText: [], editMarkup: [], send: [], chain: 0, actions: [] }
+  let failEdit = false
+  let actionResult = { handled: true, resolved: true, requestId: 'req', replyText: 'Approved' }
+  const pipeline = tInbound.createInboundPipeline({
+    channel: 'telegram',
+    readConfig: () => ({ enabled: true, baseUrl: 'https://api.telegram.org' }),
+    dataDir: '/tmp/telegram-inbound',
+    resolveAgentForBot: () => ({ id: 'bot-a' }),
+    roomKeyFor: (agentId, ch, botId, peerKey) => `${agentId}|${ch}|${botId}|${peerKey}`,
+    sessionIdFor: (roomKey) => `sid:${roomKey}`,
+    rememberSessionId: () => {},
+    rememberSession: () => {},
+    sessionContext: () => null,
+    ensureSession: async () => ({}),
+    runAgent: async () => ({ ok: true }),
+    patchBotRuntime: () => {},
+    startTyping: () => () => {},
+    runSerialized: async (_s, fn) => fn(),
+    chainPerPeer: async () => {
+      calls.chain++
+    },
+    sendText: async (arg) => {
+      calls.send.push(arg)
+    },
+    handleCommand: async () => false,
+    allowedUser: () => true,
+    handleApprovalAction: (args) => {
+      calls.actions.push(args)
+      return actionResult
+    },
+    answerCallbackQuery: async (arg) => {
+      calls.answer.push(arg)
+    },
+    editMessageText: async (arg) => {
+      if (failEdit) throw new Error('cannot edit')
+      calls.editText.push(arg)
+    },
+    editMessageReplyMarkup: async (arg) => {
+      calls.editMarkup.push(arg)
+    },
+    warn: () => {},
+  })
+  const runner = {}
+  const bot = { id: 'b1', dmPolicy: 'open', secret: { token: 'tok' }, groupPolicy: 'off', chunkChars: 500, chunkDelayMs: 0 }
+  const update = {
+    update_id: 7,
+    callback_query: {
+      id: 'cb1',
+      from: { id: 99, username: 'u' },
+      data: 'ap:o:req',
+      message: { message_id: 55, text: 'approval prompt', chat: { id: 42, type: 'private' } },
+    },
+  }
+  await pipeline.dispatchUpdate(runner, bot, update)
+  assert.equal(calls.answer.length, 1)
+  assert.equal(calls.answer[0].callbackQueryId, 'cb1')
+  assert.equal(calls.answer[0].text, 'Approved')
+  assert.equal(calls.actions[0].callbackData, 'ap:o:req')
+  assert.equal(calls.actions[0].channel, 'telegram')
+  assert.equal(calls.actions[0].botId, 'b1')
+  assert.equal(calls.actions[0].peerKey, 'chat:42')
+  assert.equal(calls.actions[0].sessionId, 'sid:bot-a|telegram|b1|chat:42')
+  assert.equal(calls.editText.length, 1)
+  assert.equal(calls.editText[0].text, 'approval prompt\n\nApproved')
+  assert.deepEqual(calls.editText[0].replyMarkup, { inline_keyboard: [] })
+  assert.equal(calls.chain, 0)
+
+  calls.answer.length = 0
+  calls.editText.length = 0
+  calls.editMarkup.length = 0
+  calls.send.length = 0
+  failEdit = true
+  await pipeline.dispatchUpdate(runner, bot, { ...update, update_id: 8 })
+  assert.equal(calls.answer.length, 1)
+  assert.equal(calls.editMarkup.length, 1)
+  assert.equal(calls.send.length, 1)
+  assert.equal(calls.send[0].text, 'Approved')
+  assert.equal(calls.chain, 0)
+
+  calls.answer.length = 0
+  calls.editText.length = 0
+  calls.editMarkup.length = 0
+  calls.send.length = 0
+  failEdit = false
+  actionResult = { handled: true, resolved: false, replyText: '' }
+  await pipeline.dispatchUpdate(runner, bot, { ...update, update_id: 9 })
+  assert.equal(calls.answer.length, 1)
+  assert.equal(calls.answer[0].text, '')
+  assert.equal(calls.editMarkup.length, 1)
+  assert.deepEqual(calls.editMarkup[0].replyMarkup, { inline_keyboard: [] })
+  assert.equal(calls.chain, 0)
+})
+
+await check('H4 QQ approval hooks build markdown command keyboard and fall back to plain text', async () => {
+  const qqHooks = await import(pathToFileURL(join(HERE, 'qq', 'hooks.js')).href)
+  const markdowns = []
+  const texts = []
+  let failMarkdown = false
+  const bot = { id: 'acc1', enabled: true, appId: 'app', appSecret: 'sec', maxFileMB: 10 }
+  const sessionRecord = { sessionId: 'qq-approval-s', botId: 'acc1', peerId: 'peer-1', scope: 'c2c', lastMsgId: 'm1', lastInboundAt: Date.now() }
+  const hooks = qqHooks.createHooks({
+    channel: 'qq',
+    dataDir: '/tmp/qq-hooks',
+    dataRoot: '/tmp/qq-hooks',
+    readPackConfig: () => ({ enabled: true }),
+    readChannelConfig: () => ({ enabled: true, baseUrl: 'https://example.invalid' }),
+    drain: async () => {},
+    log: () => {},
+    bots: {
+      botsFileMtime: () => 1,
+      readBots: () => [bot],
+      findBot: (bots, id) => bots.find((b) => b.id === id) || null,
+    },
+    sessionmap: { readSession: () => sessionRecord },
+    outbox: { enqueue: () => 1 },
+    outbound: {
+      sendText: async (arg) => {
+        texts.push(arg)
+        return {}
+      },
+      sendMarkdownWithKeyboard: async (arg) => {
+        if (failMarkdown) throw new Error('markdown rejected')
+        markdowns.push(arg)
+        return {}
+      },
+      sendMediaFile: async () => {},
+      isDeniedSendPath: () => false,
+      passiveUsable: () => true,
+    },
+  })
+  const session = { sessionId: 'qq-approval-s' }
+  const buttons = [
+    { choice: 'once', label: 'Allow once', visitedLabel: 'Allow once', callbackData: 'ap:o:req', replyCommand: '1', style: 'primary', unsupportTips: 'x' },
+    { choice: 'session', label: 'Session', visitedLabel: 'Session', callbackData: 'ap:s:req', replyCommand: '2', style: 'secondary', unsupportTips: 'x' },
+    { choice: 'always', label: 'Always', visitedLabel: 'Always', callbackData: 'ap:a:req', replyCommand: '3', style: 'secondary', unsupportTips: 'x' },
+    { choice: 'deny', label: 'Deny', visitedLabel: 'Deny', callbackData: 'ap:d:req', replyCommand: '0', style: 'danger', unsupportTips: 'x' },
+  ]
+  await hooks.approvalPrompt({ session, event: { text: 'plain', markdownText: '**md**', buttons } })
+  assert.equal(markdowns.length, 1)
+  assert.equal(markdowns[0].markdown, '**md**')
+  const rows = markdowns[0].keyboard.content.rows
+  assert.equal(rows.length, 2)
+  assert.ok(Array.isArray(rows[0].buttons))
+  assert.ok(Array.isArray(rows[1].buttons))
+  assert.equal(rows[0].buttons[0].render_data.style, 1)
+  assert.equal(rows[0].buttons[1].render_data.style, 0)
+  assert.equal(rows[0].buttons[0].action.type, 2)
+  assert.equal(rows[0].buttons[0].action.data, '1')
+  assert.equal(rows[0].buttons[0].action.enter, true)
+  assert.equal(rows[0].buttons[0].render_data.label, 'Allow once')
+  assert.equal(rows[0].buttons[0].render_data.visited_label, 'Allow once')
+  failMarkdown = true
+  await hooks.approvalPrompt({ session, event: { text: 'plain fallback', markdownText: '**md**', buttons } })
+  assert.equal(texts.length, 1)
+  assert.equal(texts[0].text, 'plain fallback')
+  await hooks.approvalResolved({ session, event: { text: '', answeredFromChannel: true } })
+  assert.equal(texts.length, 1)
+})
+
+await check('H5 QQ sendMarkdownWithKeyboard sends msg_type 2 with markdown + keyboard and no top-level content', async () => {
+  const qOut = await import(pathToFileURL(join(HERE, 'qq', 'outbound.js')).href)
+  const qHttp = await import(pathToFileURL(join(HERE, 'qq', 'http.js')).href)
+  const qOpenapi = await import(pathToFileURL(join(HERE, 'qq', 'openapi.js')).href)
+  const calls = []
+  qHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body ?? '')
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    if (url.includes('/app/getAppAccessToken')) return fakeJsonResponse({ access_token: 'tok', expires_in: 7200 })
+    calls.push({ url, body: parsed })
+    return fakeJsonResponse({ id: 'msg1' })
+  })
+  try {
+    qOpenapi.clearTokenCache()
+    await qOut.sendMarkdownWithKeyboard({
+      creds: { baseUrl: 'https://api.example.test', appId: 'app-md', appSecret: 'sec' },
+      scope: 'c2c',
+      peer: 'user1',
+      markdown: '**hi**',
+      keyboard: { content: { rows: [{ buttons: [{ id: 'ap_once' }] }] } },
+      msgId: 'm-in',
+      passive: true,
+      sleep: async () => {},
+      log: () => {},
+    })
+    assert.equal(calls.length, 1)
+    const body = calls[0].body
+    assert.equal(body.msg_type, 2)
+    assert.equal(body.markdown.content, '**hi**')
+    assert.equal(body.content, undefined)
+    assert.ok(body.keyboard)
+    assert.deepEqual(body.keyboard, { content: { rows: [{ buttons: [{ id: 'ap_once' }] }] } })
+    assert.equal(body.msg_id, 'm-in')
+    assert.ok(body.msg_seq > 0)
+  } finally {
+    qOpenapi.clearTokenCache()
+    qHttp.setTransportForTest(undefined)
+  }
+})
+
 await manager.shutdownChannelManager()
 cleanup()
 
