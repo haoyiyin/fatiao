@@ -393,6 +393,9 @@ const ports = {
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt' }).success, true)
       assert.equal(def.schema.safeParse({ path: '/tmp/a.txt', caption: 'hi' }).success, true)
       assert.equal(def.schema.safeParse({ path: '' }).success, false)
+      assert.ok(!def.description.includes('飞书') && !def.description.includes('Lark'))
+      assert.ok(def.description.includes('QQ') && def.description.includes('Signal') && def.description.includes('Telegram') && def.description.includes('微信'))
+      assert.ok(def.schema.safeParse({ path: '' }).error.issues[0].message.length > 0)
 
       order.length = 0
       calls.length = 0
@@ -405,12 +408,32 @@ const ports = {
       assert.deepEqual(routed.value.ctx, { sessionId: SID })
       assert.deepEqual(order, ['send-file'])
 
+      // A relative path resolves against the session workspace; absolute paths
+      // pass through unchanged.
+      order.length = 0
+      calls.length = 0
+      const rel = await withAgentSessionId(SID, () =>
+        def.fn({ path: 'uploads/report.txt', caption: 'report' }),
+      )
+      assert.equal(rel.ok, true)
+      assert.equal(rel.value.args.path, join(root, 'workspace', 'uploads', 'report.txt'))
+      assert.equal(rel.value.args.caption, 'report')
+      const relHello = await withAgentSessionId(SID, () => def.fn({ path: 'hello.txt' }))
+      assert.equal(relHello.ok, true)
+      assert.equal(relHello.value.args.path, join(root, 'workspace', 'hello.txt'))
+      const abs = await withAgentSessionId(SID, () => def.fn({ path: '/tmp/keep-abs.txt' }))
+      assert.equal(abs.ok, true)
+      assert.equal(abs.value.args.path, '/tmp/keep-abs.txt')
+
+      order.length = 0
+      calls.length = 0
       const refused = await withAgentSessionId('desktop-session-1', () =>
         def.fn({ path: '/tmp/a.txt' }),
       )
       assert.equal(refused.ok, false)
       assert.equal(refused.message, '当前会话不是外部渠道会话，无法通过渠道发送文件')
-      assert.deepEqual(order, ['send-file'])
+      assert.deepEqual(order, [])
+      assert.equal(calls.length, 0)
     })
 
     await check('A8 desktop run on main never inherits a persisted channel context', async () => {

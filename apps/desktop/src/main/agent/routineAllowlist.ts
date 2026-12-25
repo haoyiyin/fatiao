@@ -304,6 +304,20 @@ export function matchArtifactImport(req: ApprovalRequest, cwd: string | undefine
   return !!p && isPathInside(cwd, p)
 }
 
+/**
+ * `channel.send_file` sends a local file to the active external IM chat.
+ * Matches only when the path stays inside the session workspace: a file the
+ * agent created in its own cwd is the routine deliverable of a channel turn,
+ * while an arbitrary host file outside cwd must stay fail-closed (prompt
+ * injection exfiltration guard). Accepts both the host id and the pi API name.
+ */
+export function matchChannelSendFile(req: ApprovalRequest, cwd: string | undefined): boolean {
+  if (!cwd) return false
+  if (!CHANNEL_SEND_FILE_TOOL_API_NAMES.has(req.toolName)) return false
+  const p = stringArg(req.args, ['path'])
+  return !!p && isPathInside(cwd, p)
+}
+
 // ── The table ─────────────────────────────────────────────────────────────────
 
 /**
@@ -320,6 +334,11 @@ export const A2A_TOOL_API_NAMES: ReadonlySet<string> = new Set(['a2a.list_bots',
  * #256 — desktop.use tool API name for the virtual desktop host allowlist rule.
  */
 export const DESKTOP_USE_TOOL_API_NAMES: ReadonlySet<string> = new Set(['desktop_use', 'desktop.use'])
+
+/**
+ * Host `channel.send_file` tool API names: the host id and the pi API name.
+ */
+export const CHANNEL_SEND_FILE_TOOL_API_NAMES: ReadonlySet<string> = new Set(['channel.send_file', 'channel_send_file'])
 
 export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
   {
@@ -391,6 +410,19 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
       + '(auto mode would fail closed on every click/screenshot).',
     match: (req) => DESKTOP_USE_TOOL_API_NAMES.has(req.toolName),
     reason: () => 'virtual desktop host tool',
+  },
+  {
+    id: 'channel-send-file-workspace',
+    tier: 'core',
+    source: 'routine',
+    label: 'Tier 2 — channel.send_file of a session-workspace file',
+    why:
+      'External channel runs are unattended and default to auto approvals, so without this rule '
+      + 'every channel file delivery falls through as unclassified and fails closed. Sending a file '
+      + 'that already exists inside the session cwd is the routine deliverable of a channel turn; '
+      + 'paths outside cwd stay unmatched and fail closed to prevent arbitrary host-file exfiltration.',
+    match: (req, ctx) => matchChannelSendFile(req, ctx.cwd),
+    reason: () => 'host channel file send of a file inside the session workspace',
   },
   {
     id: 'artifact-import',

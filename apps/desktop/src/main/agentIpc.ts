@@ -463,7 +463,7 @@ export function registerAgentIpc(
     } catch {
       // never block the run on index recovery
     }
-    // Channel runs (Feishu/Lark, QQ, Signal, Telegram, WeChat) need their
+    // Channel runs (QQ, Signal, Telegram, WeChat) need their
     // adapter hooks to observe this run and deliver the final reply/progress/
     // files. Resolve the owning runtime once per run; non-channel sessions get
     // an inert observer. The cwd is best-effort so a missing session dir never
@@ -572,8 +572,9 @@ export function registerAgentIpc(
     // Only remember a choice the user actually holds. Persisting the invented
     // catalog head is what pinned installs to `auto` (see runModelPick.ts).
     if (effectiveOverride && (explicitOverride || !inventedByUs)) {
-      // A2A target runs must not mutate the user's global lastModel.
-      if (callerSlug !== A2A_CALLER_SLUG) {
+      // A2A target runs and external channel turns running a bot's custom
+      // defaultModel must not mutate the user's global lastModel.
+      if (callerSlug !== A2A_CALLER_SLUG && !effectiveChannelContext) {
         setMainSettings({ lastModel: effectiveOverride })
       }
     }
