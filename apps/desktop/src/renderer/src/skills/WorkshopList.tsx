@@ -5,7 +5,16 @@ import { t } from '../i18n/i18n'
 
 // Retired host-integrated packs (mirrors main/seedPlugins.ts#RETIRED_BUNDLED_SLUGS):
 // a stale workshop catalog item must never resurrect a pack the host now owns.
-const RETIRED_PLUGIN_SLUGS = new Set(['ask', 'subagent', 'todo', 'browser', 'file', 'memory', 'automation'])
+const RETIRED_PLUGIN_SLUGS = new Set([
+  'models', 'agents', 'decisions', 'phone', 'feishu-channel', 'qq-channel',
+  'signal-channel', 'telegram-channel', 'wechat-channel', 'clipboard', 'notify', 'jev',
+  'soul', 'ask', 'subagent', 'todo', 'browser', 'file',
+  'memory', 'automation', 'locale-ar', 'locale-es', 'locale-ja', 'locale-ko',
+  'locale-ru', 'locale-vi', 'locale-zh-hant', 'provider-anthropic', 'provider-azure', 'provider-deepseek',
+  'provider-google', 'provider-groq', 'provider-minimax', 'provider-mistral', 'provider-moonshot', 'provider-openai',
+  'provider-openrouter', 'provider-qwen', 'provider-xai', 'provider-zai', 'provider-github-copilot', 'provider-openai-codex',
+  'three-tone-chime', 'evolution',
+])
 import { ListPager, ListSearch, useListQuery } from './ListControls'
 
 const { Text } = Typography

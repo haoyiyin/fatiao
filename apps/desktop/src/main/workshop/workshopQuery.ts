@@ -5,6 +5,9 @@
  * fail-closed and never propagate into main. steamworks.js is loaded only
  * via getSteamClient() (lazy inside steamClient.ts), never at import time.
  */
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   getWorkshopClientAsync,
   ITEM_STATE_SUBSCRIBED,
@@ -13,6 +16,16 @@ import {
   yieldToEventLoop,
   type WorkshopKind,
 } from './steamClient'
+import {
+  buildWorkshopItemSlugMap,
+  filterAndTagWorkshopItems,
+  isRetiredWorkshopPlugin,
+} from './retiredWorkshopPlugins'
+import { derivePackageSlug, readSubscriptions, resolvePackageRoot } from './workshopInstall'
+import { resolveBundledCatalog } from './autoSubscribe'
+import { readPublishedMap, removePublishedEntryByItemId } from './workshopPublish'
+
+const SELF_DIR = dirname(fileURLToPath(import.meta.url))
 
 export type WorkshopItem = {
   itemId: string // String(publishedFileId)
@@ -205,6 +218,40 @@ export async function listWorkshopItems(
       tPhases.query = Date.now() - tQ
     }
 
+    // Local slug/publish/subscription maps are best-effort: a missing or
+    // corrupt file must never fail the Steam query. Built fresh per call so
+    // cached raw rows are always tagged and filtered consistently.
+    let subscriptions: Record<string, { kind: string; slug: string }> = {}
+    try {
+      subscriptions = readSubscriptions(dataRoot)
+    } catch {
+      subscriptions = {}
+    }
+    let published: Record<string, string> = {}
+    try {
+      published = readPublishedMap(dataRoot)
+    } catch {
+      published = {}
+    }
+    let catalog: ReturnType<typeof resolveBundledCatalog> = null
+    try {
+      catalog = resolveBundledCatalog(
+        (p) => readFileSync(p, 'utf-8'),
+        existsSync,
+        process.resourcesPath,
+        SELF_DIR,
+        process.cwd(),
+      )
+    } catch {
+      catalog = null
+    }
+    const slugByItemId = buildWorkshopItemSlugMap({
+      tag,
+      subscriptions,
+      published,
+      catalog: catalog ?? undefined,
+    })
+
     // Optimistic merge: item we just published is on the web but UGC query can lag
     // due to Steam indexing. If our local publish map knows an itemId that the
     // query did not return, verify via getItem so it appears immediately.
@@ -213,12 +260,14 @@ export async function listWorkshopItems(
     // instead of injecting a ghost row (which would render as slug title +
     // itemId-as-description, i.e. "a string of numbers").
     try {
-      const { readPublishedMap, removePublishedEntryByItemId } = await import('./workshopPublish')
-      const map = readPublishedMap(dataRoot)
       const prefix = `${tag}:`
       const knownIds = new Set(raws.map((r) => String(r.publishedFileId)))
-      for (const [k, v] of Object.entries(map)) {
+      for (const [k, v] of Object.entries(published)) {
         if (!k.startsWith(prefix)) continue
+        if (tag === 'plugin') {
+          const pubSlug = k.slice(prefix.length)
+          if (isRetiredWorkshopPlugin(v, pubSlug)) continue
+        }
         if (knownIds.has(v)) continue
         if (typeof steam.workshop.getItem === 'function') {
           let it: WorkshopEntry | null = null
@@ -276,25 +325,43 @@ export async function listWorkshopItems(
     for (const raw of raws) {
       if (!raw || raw.publishedFileId == null) continue
       const id = BigInt(raw.publishedFileId)
+      const itemId = publishedFileIdToString(id)
       const subscribed = subscribedSet
         ? subscribedSet.has(String(id))
         : ((await steam.workshop.state(id)) & SUBSCRIBED_BIT) !== 0
+      let slug = slugByItemId.get(itemId)
+      if (tag === 'plugin' && !slug && subscribed) {
+        try {
+          const info = await steam.workshop.installInfo(id)
+          const folder = info?.folder
+          if (typeof folder === 'string' && folder) {
+            const root = resolvePackageRoot(folder, 'plugin.json')
+            if (root) {
+              slug = derivePackageSlug(root, folder, 'plugin.json', false) ?? undefined
+            }
+          }
+        } catch {
+          // best-effort slug probe; retired official IDs are still dropped
+        }
+      }
       const item: WorkshopItem = {
-        itemId: publishedFileIdToString(id),
+        itemId,
         title: raw.title,
         installed: false,
         subscribed,
+        ...(slug ? { slug } : {}),
       }
       if (raw.description) item.description = raw.description
       items.push(item)
     }
+    const visibleItems = filterAndTagWorkshopItems(items, tag, slugByItemId)
     tPhases.tail = Date.now() - t0 - tPhases.client - tPhases.query
     timingLog(
       `list ${tag}${cacheFresh ? ' (cache)' : ''}`,
       t0,
       `client=${tPhases.client} query=${tPhases.query} pages=${tPhases.pages} raws=${raws.length} partial=${partial} tail=${Math.max(0, tPhases.tail)}`,
     )
-    return { available: true, items, hasMore: partial }
+    return { available: true, items: visibleItems, hasMore: partial }
   } catch (err) {
     logOnce(
       `workshop list failed: ${err instanceof Error ? err.message : String(err)}`,

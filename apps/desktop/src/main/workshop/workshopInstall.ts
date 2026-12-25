@@ -475,7 +475,7 @@ function hashPackageDirCached(root: string, marker: string): string {
  * Package root = marker at folder root, else exactly one real (non-symlink)
  * child dir that has the marker. No deep walk.
  */
-function resolvePackageRoot(folder: string, marker: string): string | null {
+export function resolvePackageRoot(folder: string, marker: string): string | null {
   try {
     if (existsSync(join(folder, marker))) return folder
     const children = readdirSync(folder, { withFileTypes: true }).filter(
