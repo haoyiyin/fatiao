@@ -1077,6 +1077,57 @@ export type MessageKey =
   | 'chat.err.E_UPLOAD_RESERVED_NAME'
   | 'chat.err.E_UPLOAD_FAILED'
   | 'chat.err.E_UPLOAD_NAME_UNUSABLE'
+  | 'chat.err.E_UIPI'
+  | 'chat.err.E_NEED_HELPER'
+  | 'chat.err.E_HELPER_DENIED'
+  | 'chat.err.E_HELPER_UNAVAILABLE'
+  | 'chat.err.E_BIND_DX'
+  | 'chat.err.E_FETCH_NETWORK'
+  | 'chat.err.E_FETCH_SSRF'
+  | 'chat.err.E_FETCH_TIMEOUT'
+  | 'chat.err.E_FETCH_TOO_LARGE'
+  | 'chat.err.E_FETCH_BAD_URL'
+  | 'chat.err.E_FETCH_EMPTY'
+  | 'chat.err.E_SEARCH_PROVIDER'
+  | 'chat.err.E_SEARCH_RATE_LIMIT'
+  | 'chat.err.E_ARTIFACT_NOT_FOUND'
+  | 'chat.err.E_ARTIFACT_EXPORT_FAILED'
+  | 'chat.err.E_ARTIFACT_INVALID_CONTENT'
+  | 'chat.err.E_ARTIFACT_UNSUPPORTED_FORMAT'
+  | 'chat.err.E_ARTIFACT_OUTPUT_TOO_LARGE'
+  | 'chat.err.E_ARTIFACT_TIMEOUT'
+  | 'chat.err.E_ARTIFACT_UNAVAILABLE'
+  | 'chat.err.E_ARTIFACT_SHEET_SELECTION_REQUIRED'
+  | 'chat.err.E_ARTIFACT_EXPORT_BUSY'
+  | 'chat.err.E_OFFICE_ENGINE'
+  | 'chat.err.E_OFFICE_BINARY_MISSING'
+  | 'chat.err.E_OFFICE_UNSUPPORTED'
+  | 'chat.err.E_AGENT_WORKER_NOT_READY'
+  | 'chat.err.E_KB_SIDECAR_UNREACHABLE'
+  | 'chat.err.E_KB_TIMEOUT'
+  | 'chat.err.E_KB_BOOTSTRAP_FAILED'
+  | 'chat.err.E_KB_PYTHON_NOT_FOUND'
+  | 'chat.err.E_KB_PARSE_FAILED'
+  | 'chat.err.E_KB_UNSUPPORTED_FORMAT'
+  | 'chat.err.E_KB_TESSERACT_FAILED'
+  | 'chat.err.E_KB_AUDIO_UNAVAILABLE'
+  | 'chat.err.E_KB_EMBED_NOT_READY'
+  | 'chat.err.E_KB_NOT_FOUND'
+  | 'chat.err.E_KB_DUPLICATE_NAME'
+  | 'chat.err.E_KB_NOT_INGESTED'
+  | 'chat.err.E_PLUGIN_NEEDS_MANIFEST'
+  | 'chat.err.E_PLUGIN_DISABLED'
+  | 'chat.err.E_PLUGIN_PANE_TAKEN'
+  | 'chat.err.E_PLUGIN_RESERVED_SLUG'
+  | 'chat.err.E_PLUGIN_ASSET_NOT_FOUND'
+  | 'chat.err.E_PLUGIN_ASSET_DENIED'
+  | 'chat.err.E_PLUGIN_ASSET_BAD_NAME'
+  | 'chat.err.E_PLUGIN_ASSET_TOO_LARGE'
+  | 'chat.err.E_SCHEDULE_DENIED'
+  | 'chat.err.E_STEAM_HELPER_MISSING'
+  | 'chat.err.E_STEAM_HELPER_CRASHED'
+  | 'chat.err.E_STEAM_HELPER_TIMEOUT'
+  | 'chat.err.E_STEAM_X64_DOWNLOAD_FAILED'
   | 'chat.warn.E_UPLOAD_WARN_DUPLICATE'
   | 'chat.warn.E_UPLOAD_WARN_EMPTY'
   | 'chat.warn.E_UPLOAD_WARN_RENAMED'
@@ -2580,6 +2631,57 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
   'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
   'chat.err.E_UPLOAD_NAME_UNUSABLE': '文件「{name}」的文件名不可用：{reason}。请改名后重试。',
+  'chat.err.E_UIPI': '目标窗口权限更高，无法控制。可启动提权助手或关闭目标程序的管理员运行。',
+  'chat.err.E_NEED_HELPER': '此操作需要管理员权限。',
+  'chat.err.E_HELPER_DENIED': '已取消管理员授权，操作未执行。',
+  'chat.err.E_HELPER_UNAVAILABLE': '提权助手不可用。',
+  'chat.err.E_BIND_DX': '不支持 dx 绑窗模式。',
+  'chat.err.E_FETCH_NETWORK': '网络请求失败。',
+  'chat.err.E_FETCH_SSRF': '禁止访问内网地址。',
+  'chat.err.E_FETCH_TIMEOUT': '请求超时。',
+  'chat.err.E_FETCH_TOO_LARGE': '响应内容过大。',
+  'chat.err.E_FETCH_BAD_URL': 'URL 格式错误或不允许。',
+  'chat.err.E_FETCH_EMPTY': '抓取成功但正文为空（反爬 / 登录墙 / 纯 JS 页面）。',
+  'chat.err.E_SEARCH_PROVIDER': '搜索服务暂时不可用。',
+  'chat.err.E_SEARCH_RATE_LIMIT': '搜索请求过于频繁，请稍后再试。',
+  'chat.err.E_ARTIFACT_NOT_FOUND': '产物不存在或已被删除。',
+  'chat.err.E_ARTIFACT_EXPORT_FAILED': '导出失败。',
+  'chat.err.E_ARTIFACT_INVALID_CONTENT': '产物内容无效。',
+  'chat.err.E_ARTIFACT_UNSUPPORTED_FORMAT': '不支持该导出格式。',
+  'chat.err.E_ARTIFACT_OUTPUT_TOO_LARGE': '内容过大，无法完成。',
+  'chat.err.E_ARTIFACT_TIMEOUT': '导出超时，请重试或改用其他格式。',
+  'chat.err.E_ARTIFACT_UNAVAILABLE': '产物功能暂不可用。',
+  'chat.err.E_ARTIFACT_SHEET_SELECTION_REQUIRED': '该表格含多张工作表，请先选择要导出的一张。',
+  'chat.err.E_ARTIFACT_EXPORT_BUSY': '该窗口已有导出对话框，请先完成或关闭它。',
+  'chat.err.E_OFFICE_ENGINE': 'Office 引擎执行失败。',
+  'chat.err.E_OFFICE_BINARY_MISSING': 'Office 引擎未安装。',
+  'chat.err.E_OFFICE_UNSUPPORTED': '不支持的 Office 文件。',
+  'chat.err.E_AGENT_WORKER_NOT_READY': '后台执行器未在硬上限内就绪，本次运行已中止。',
+  'chat.err.E_KB_SIDECAR_UNREACHABLE': '知识库服务不可用',
+  'chat.err.E_KB_TIMEOUT': '知识库服务响应超时',
+  'chat.err.E_KB_BOOTSTRAP_FAILED': '知识库服务启动失败',
+  'chat.err.E_KB_PYTHON_NOT_FOUND': '未找到 Python 3.12，无法启动知识库服务',
+  'chat.err.E_KB_PARSE_FAILED': '文件解析失败',
+  'chat.err.E_KB_UNSUPPORTED_FORMAT': '不支持的文件格式',
+  'chat.err.E_KB_TESSERACT_FAILED': 'OCR 组件不可用',
+  'chat.err.E_KB_AUDIO_UNAVAILABLE': '音频转写不可用',
+  'chat.err.E_KB_EMBED_NOT_READY': '向量模型未就绪',
+  'chat.err.E_KB_NOT_FOUND': '知识库不存在',
+  'chat.err.E_KB_DUPLICATE_NAME': '知识库名称已存在',
+  'chat.err.E_KB_NOT_INGESTED': '知识库尚未入库文档',
+  'chat.err.E_PLUGIN_NEEDS_MANIFEST': '插件缺少 plugin.json（api:2）。旧版仅 PLUGIN.md 的包无法加载，请补清单后重新上传。',
+  'chat.err.E_PLUGIN_DISABLED': '该能力所属出厂插件已关闭。',
+  'chat.err.E_PLUGIN_PANE_TAKEN': '该面板已被其他插件占用。',
+  'chat.err.E_PLUGIN_RESERVED_SLUG': '出厂插件 id 不可被市场/导入覆盖。',
+  'chat.err.E_PLUGIN_ASSET_NOT_FOUND': '资源不存在',
+  'chat.err.E_PLUGIN_ASSET_DENIED': '插件未启用或禁止访问该资源',
+  'chat.err.E_PLUGIN_ASSET_BAD_NAME': '缓存文件名非法',
+  'chat.err.E_PLUGIN_ASSET_TOO_LARGE': '资源/缓存超出大小限制',
+  'chat.err.E_SCHEDULE_DENIED': '计划能力未启用或插件未授权',
+  'chat.err.E_STEAM_HELPER_MISSING': 'Steam 辅助进程缺失（helper 二进制或脚本未找到）',
+  'chat.err.E_STEAM_HELPER_CRASHED': 'Steam 辅助进程崩溃或超时',
+  'chat.err.E_STEAM_HELPER_TIMEOUT': 'Steam 辅助进程响应超时',
+  'chat.err.E_STEAM_X64_DOWNLOAD_FAILED': 'x64 Electron 下载失败',
   // 上传「警告」通道（非致命）：main 发 {码 + vars} 信封，渲染层按码取本表。
   // zh 文案与 uploadWarning() 里的 message 逐字节一致，作为兜底必须保持同步。
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': '“{name}” 已添加，已跳过重复文件',
@@ -4069,6 +4171,57 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
   'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',
   'chat.err.E_UPLOAD_NAME_UNUSABLE': 'File "{name}" cannot be stored: {reason}. Rename it and try again.',
+  'chat.err.E_UIPI': 'The target window runs with higher privileges and cannot be controlled. Start the elevation helper or stop running the target app as administrator.',
+  'chat.err.E_NEED_HELPER': 'This action requires administrator privileges.',
+  'chat.err.E_HELPER_DENIED': 'Administrator authorization was cancelled; the action was not performed.',
+  'chat.err.E_HELPER_UNAVAILABLE': 'The elevation helper is unavailable.',
+  'chat.err.E_BIND_DX': 'The dx window-binding mode is not supported.',
+  'chat.err.E_FETCH_NETWORK': 'Network request failed.',
+  'chat.err.E_FETCH_SSRF': 'Access to internal network addresses is blocked.',
+  'chat.err.E_FETCH_TIMEOUT': 'Request timed out.',
+  'chat.err.E_FETCH_TOO_LARGE': 'The response is too large.',
+  'chat.err.E_FETCH_BAD_URL': 'The URL is malformed or not allowed.',
+  'chat.err.E_FETCH_EMPTY': 'The fetch succeeded but the page body is empty (bot protection, login wall, or JavaScript-only page).',
+  'chat.err.E_SEARCH_PROVIDER': 'The search service is temporarily unavailable.',
+  'chat.err.E_SEARCH_RATE_LIMIT': 'Too many search requests. Please try again later.',
+  'chat.err.E_ARTIFACT_NOT_FOUND': 'The artifact does not exist or has been deleted.',
+  'chat.err.E_ARTIFACT_EXPORT_FAILED': 'Export failed.',
+  'chat.err.E_ARTIFACT_INVALID_CONTENT': 'The artifact content is invalid.',
+  'chat.err.E_ARTIFACT_UNSUPPORTED_FORMAT': 'This export format is not supported.',
+  'chat.err.E_ARTIFACT_OUTPUT_TOO_LARGE': 'The content is too large to complete this operation.',
+  'chat.err.E_ARTIFACT_TIMEOUT': 'The export timed out. Retry or choose another format.',
+  'chat.err.E_ARTIFACT_UNAVAILABLE': 'The artifact feature is temporarily unavailable.',
+  'chat.err.E_ARTIFACT_SHEET_SELECTION_REQUIRED': 'This spreadsheet has multiple sheets. Choose the one to export first.',
+  'chat.err.E_ARTIFACT_EXPORT_BUSY': 'An export dialog is already open in this window. Finish or close it first.',
+  'chat.err.E_OFFICE_ENGINE': 'The Office engine failed.',
+  'chat.err.E_OFFICE_BINARY_MISSING': 'The Office engine is not installed.',
+  'chat.err.E_OFFICE_UNSUPPORTED': 'Unsupported Office file.',
+  'chat.err.E_AGENT_WORKER_NOT_READY': 'The background worker did not become ready within the hard limit; this run was aborted.',
+  'chat.err.E_KB_SIDECAR_UNREACHABLE': 'The knowledge base service is unavailable.',
+  'chat.err.E_KB_TIMEOUT': 'The knowledge base service timed out.',
+  'chat.err.E_KB_BOOTSTRAP_FAILED': 'Failed to start the knowledge base service.',
+  'chat.err.E_KB_PYTHON_NOT_FOUND': 'Python 3.12 was not found, so the knowledge base service cannot start.',
+  'chat.err.E_KB_PARSE_FAILED': 'Failed to parse the file.',
+  'chat.err.E_KB_UNSUPPORTED_FORMAT': 'Unsupported file format.',
+  'chat.err.E_KB_TESSERACT_FAILED': 'The OCR component is unavailable.',
+  'chat.err.E_KB_AUDIO_UNAVAILABLE': 'Audio transcription is unavailable.',
+  'chat.err.E_KB_EMBED_NOT_READY': 'The embedding model is not ready yet.',
+  'chat.err.E_KB_NOT_FOUND': 'The knowledge base does not exist.',
+  'chat.err.E_KB_DUPLICATE_NAME': 'A knowledge base with this name already exists.',
+  'chat.err.E_KB_NOT_INGESTED': 'No documents have been ingested into the knowledge base yet.',
+  'chat.err.E_PLUGIN_NEEDS_MANIFEST': 'The plugin is missing plugin.json (api:2). Legacy PLUGIN.md-only packs cannot be loaded; add the manifest and upload it again.',
+  'chat.err.E_PLUGIN_DISABLED': 'The bundled plugin that provides this capability is disabled.',
+  'chat.err.E_PLUGIN_PANE_TAKEN': 'This pane is already used by another plugin.',
+  'chat.err.E_PLUGIN_RESERVED_SLUG': 'Bundled plugin IDs cannot be overwritten by the marketplace or import.',
+  'chat.err.E_PLUGIN_ASSET_NOT_FOUND': 'The asset does not exist.',
+  'chat.err.E_PLUGIN_ASSET_DENIED': 'The plugin is disabled or access to this asset is denied.',
+  'chat.err.E_PLUGIN_ASSET_BAD_NAME': 'Invalid cache file name.',
+  'chat.err.E_PLUGIN_ASSET_TOO_LARGE': 'The asset or cache exceeds the size limit.',
+  'chat.err.E_SCHEDULE_DENIED': 'Scheduling is disabled or the plugin is not authorized.',
+  'chat.err.E_STEAM_HELPER_MISSING': 'The Steam helper is missing (helper binary or script not found).',
+  'chat.err.E_STEAM_HELPER_CRASHED': 'The Steam helper crashed or timed out.',
+  'chat.err.E_STEAM_HELPER_TIMEOUT': 'The Steam helper timed out.',
+  'chat.err.E_STEAM_X64_DOWNLOAD_FAILED': 'Failed to download x64 Electron.',
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': 'File "{name}" was already added — duplicate skipped',
   'chat.warn.E_UPLOAD_WARN_EMPTY': 'File "{name}" is empty (0 bytes) so it has no preview card',
   'chat.warn.E_UPLOAD_WARN_RENAMED': 'Filename “{from}” was normalized to “{to}” on upload',

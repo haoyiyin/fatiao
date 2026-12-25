@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SHIPPED = join(HERE, 'firstGreeting.ts')
-const { sendBotFirstGreeting, fallbackGreeting, cleanGreetingText, greetingPrompt, readUiLocale } = await import(
+const { sendBotFirstGreeting, fallbackGreeting, normalizeGreetingLocale, cleanGreetingText, greetingPrompt, readUiLocale } = await import(
   pathToFileURL(SHIPPED).href
 )
 const { createBot, removeBotRecord } = await import(pathToFileURL(join(HERE, 'store.ts')).href)
@@ -352,11 +352,48 @@ await check('(v) fenced / quoted answers are unwrapped, long ones capped', async
   assert.ok(long.endsWith('…'), 'cap marker')
 })
 
-await check('(v) the localized welcome follows the locale family', async () => {
-  assert.ok(fallbackGreeting('zh-hant', 'Mira').startsWith('你好'), 'zh-hant → zh')
-  assert.ok(fallbackGreeting('en-US', 'Mira').startsWith('Hi'), 'en-US → en')
-  assert.ok(fallbackGreeting('ja', 'Mira').startsWith('Hi'), 'anything else → en')
-  assert.ok(fallbackGreeting('zh', 'Mira').includes('Mira'), 'name is interpolated')
+await check('(v) the localized welcome covers all 9 desktop locales', async () => {
+  const locales = ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ar', 'es', 'ru', 'vi']
+  const greetingEn = fallbackGreeting('en', 'Mira')
+  for (const locale of locales) {
+    const text = fallbackGreeting(locale, 'Mira')
+    assert.ok(typeof text === 'string' && text.trim().length > 0, `${locale}: non-empty greeting`)
+    assert.ok(text.includes('Mira'), `${locale}: bot name interpolated`)
+    if (locale !== 'en') {
+      assert.ok(!text.includes("Tell me what you'd like to get done"), `${locale}: not the English fallback`)
+      assert.ok(text !== greetingEn, `${locale}: must not be English`)
+    }
+  }
+  assert.ok(fallbackGreeting('zh', 'Mira').startsWith('你好'), 'zh greeting')
+  assert.ok(fallbackGreeting('zh-hant', 'Mira').includes('有什麼想做的'), 'zh-hant greeting is Traditional')
+  assert.ok(fallbackGreeting('ja', 'Mira').includes('こんにちは'), 'ja greeting')
+  assert.ok(fallbackGreeting('ko', 'Mira').includes('안녕하세요'), 'ko greeting')
+  assert.ok(fallbackGreeting('ar', 'Mira').includes('مرحبًا'), 'ar greeting')
+  assert.ok(fallbackGreeting('es', 'Mira').includes('Hola'), 'es greeting')
+  assert.ok(fallbackGreeting('ru', 'Mira').includes('Привет'), 'ru greeting')
+  assert.ok(fallbackGreeting('vi', 'Mira').includes('Xin chào'), 'vi greeting')
+})
+
+await check('(v) locale tags normalize to the 9 shipped greeting families', async () => {
+  const cases = {
+    zh: ['zh', 'zh-CN', 'zh_SG', 'ZH-hans'],
+    'zh-hant': ['zh-hant', 'zh-Hant', 'zh-TW', 'zh_HK', 'zh-MO'],
+    en: ['en', 'en-US', 'fr', '', 'de-DE'],
+    ja: ['ja', 'ja-JP'],
+    ko: ['ko', 'ko-KR'],
+    ar: ['ar', 'ar-SA', 'ar_EG'],
+    es: ['es', 'es-ES'],
+    ru: ['ru', 'ru-RU'],
+    vi: ['vi', 'vi-VN'],
+  }
+  for (const [expected, tags] of Object.entries(cases)) {
+    for (const tag of tags) {
+      assert.equal(normalizeGreetingLocale(tag), expected, `${JSON.stringify(tag)} → ${expected}`)
+    }
+  }
+  assert.ok(fallbackGreeting('zh-Hant', 'Mira').includes('有什麼想做的'), 'zh-Hant → zh-hant')
+  assert.ok(fallbackGreeting('ja-JP', 'Mira').includes('こんにちは'), 'ja-JP → ja')
+  assert.ok(fallbackGreeting('ar-SA', 'Mira').includes('مرحبًا'), 'ar-SA → ar')
 })
 
 await check('(v) UI locale comes from <dataRoot>/ui-locale first', async () => {
