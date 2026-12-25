@@ -29,6 +29,7 @@ export type AcpStdioClientOptions = {
   allowedMcpServerName?: string;
   /** When false (default), pass `--include-default-customizations=false` to agy. */
   includeDefaultCustomizations?: boolean;
+  logFilePath?: string;
   onPermissionDenied?: (toolCall: any) => void;
   onSessionUpdate?: AcpSessionUpdateHandler;
 };
@@ -212,6 +213,9 @@ export class AcpStdioClient {
       opts.includeDefaultCustomizations === true
         ? ['acp', '--stdio', '--disable-telemetry']
         : ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'];
+    if (typeof opts.logFilePath === 'string' && opts.logFilePath.trim().length > 0) {
+      defaultArgs.push('--log-file', opts.logFilePath.trim());
+    }
     this.proc = spawnFn(binaryPath, opts.argsOverride ?? defaultArgs, {
       cwd,
       env: opts.env ?? buildIsolatedAcpEnv(),

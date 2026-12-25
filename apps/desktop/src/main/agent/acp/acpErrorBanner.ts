@@ -28,6 +28,13 @@ function isAgyNoticeMetadataLine(line: string): boolean {
   return AGY_NOTICE_LINE_PATTERNS.some((pattern) => pattern.test(line));
 }
 
+export function isAgyRateLimitRetryLogLine(line: string): boolean {
+  const text = String(line ?? '');
+  if (!/attempt\s+\d+\s+failed\b/i.test(text)) return false;
+  if (!/\bretrying\s+in\b/i.test(text)) return false;
+  return /\bHTTP\s*429\b|\bcode\s*429\b|\bRESOURCE_EXHAUSTED\b|\bResourceExhausted\b/i.test(text);
+}
+
 function bannerError(
   status: number,
   code: AcpBannerError['code'],

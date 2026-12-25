@@ -854,6 +854,28 @@ async function testSpawnArgs() {
     JSON.stringify(spawnCalls[2]?.args) === JSON.stringify(['custom-arg']),
     JSON.stringify(spawnCalls[2]?.args)
   );
+
+  await makeClient({ logFilePath: '/tmp/agy-acp-test.log' });
+  check(
+    'logFilePath appends --log-file <path> to default args',
+    JSON.stringify(spawnCalls[3]?.args) ===
+      JSON.stringify([
+        'acp',
+        '--stdio',
+        '--disable-telemetry',
+        '--include-default-customizations=false',
+        '--log-file',
+        '/tmp/agy-acp-test.log'
+      ]),
+    JSON.stringify(spawnCalls[3]?.args)
+  );
+
+  await makeClient({ logFilePath: '/tmp/agy-acp-test.log', argsOverride: ['custom-override'] });
+  check(
+    'argsOverride still wins when logFilePath is set',
+    JSON.stringify(spawnCalls[4]?.args) === JSON.stringify(['custom-override']),
+    JSON.stringify(spawnCalls[4]?.args)
+  );
 }
 
 // ---------------------------------------------------------------------------
