@@ -222,6 +222,41 @@ export function createInbound({ deps, store, getRpc, outbound, warn, recordError
       return
     }
     const roomKey = deps.roomKeyFor(agent.id, CHANNEL, bot.id, sender.peerKey)
+    const sessionId = sessionIdFor(roomKey)
+
+    if (String(text).trim().toLowerCase().split(/\s+/)[0] === '/stop') {
+      await handleCommand(bot, cfg, sender, text, agent, roomKey)
+      return
+    }
+    const approval = deps.handleApprovalReply?.({
+      sessionId,
+      channel: CHANNEL,
+      botId: bot.id,
+      peerKey: sender.peerKey,
+      text,
+    })
+    if (approval?.handled) {
+      if (approval.replyText) {
+        const live = rpc()
+        if (live) {
+          try {
+            await sendTextReal({
+              rpc: live,
+              account: bot.account,
+              peer: sender.peerKey,
+              text: approval.replyText,
+              chunkChars: cfg.chunkChars,
+              chunkDelayMs: cfg.chunkDelayMs,
+              timeoutMs: SEND_TIMEOUT_MS,
+            })
+          } catch (e) {
+            console.warn(`[${SLUG}] approval reply failed: ${truncateReason(e)}`)
+          }
+        }
+      }
+      return
+    }
+
     store.writeAccountState(bot.id, { lastInboundAt: Date.now() })
     deps.onInbound({ channel: CHANNEL, kind: 'inbound', botId: bot.id, peerKey: sender.peerKey, agentId: agent.id })
 

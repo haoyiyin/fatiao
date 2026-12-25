@@ -416,7 +416,9 @@ export function createRuntime(deps) {
       void sendTyping({ creds: botCredentials(bot), peer, scope: 'c2c', log: () => {} })
     },
     handleCommand: (bot, ev, agent, roomKey) => commands.handleCommand(bot, ev, agent, roomKey),
+    handleApprovalReply: (args) => deps.handleApprovalReply?.(args) ?? { handled: false },
     botCreds: (bot, baseUrl) => botCreds(bot, baseUrl),
+    readSession: (sessionId) => readSession(dataDir(), sessionId),
     writeSession: (sessionId, patch) => writeSession(dataDir(), sessionId, patch),
     warn: (m) => deps.warn(`[qq] ${m}`),
   })

@@ -109,6 +109,22 @@ export function pendingApprovalCount(sessionId?: string): number {
   return n
 }
 
+/** Earliest pending approval for a session, in insertion order; null when none. */
+export function getPendingApprovalForSession(
+  sessionId: string,
+): { requestId: string; toolName: string; allowSession: boolean; allowPermanent: boolean } | null {
+  for (const entry of pending.values()) {
+    if (entry.sessionId !== sessionId) continue
+    return {
+      requestId: entry.requestId,
+      toolName: entry.toolName,
+      allowSession: entry.allowSession,
+      allowPermanent: entry.allowPermanent,
+    }
+  }
+  return null
+}
+
 function cleanupEntry(entry: PendingApproval): void {
   clearTimeout(entry.timer)
   if (entry.signal && entry.abortListener) {

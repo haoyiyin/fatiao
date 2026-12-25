@@ -621,6 +621,7 @@ export function registerAgentIpc(
       ...(approvalReadRoots ? { readRoots: approvalReadRoots } : {}),
       ...(callerSlug ? { callerSlug } : {}),
       ...(attended ? { attended } : {}),
+      ...(effectiveChannelContext ? { approvalInteractive: true } : {}),
       approvals: permissionMode.approvals,
     })
 

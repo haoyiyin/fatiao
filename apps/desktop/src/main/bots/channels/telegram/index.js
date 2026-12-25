@@ -344,6 +344,7 @@ export function createRuntime(deps) {
     chainPerPeer,
     sendText,
     handleCommand: (bot, room, parsed, msg, agent, roomKey) => handleCommand(bot, room, parsed, msg, agent, roomKey),
+    handleApprovalReply: (args) => deps.handleApprovalReply?.(args) ?? { handled: false },
     denied: noteDenied,
     downloadMaxMB: DOWNLOAD_MAX_MB,
     onInbound: (event) => deps.onInbound(event),

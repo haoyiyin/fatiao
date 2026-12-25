@@ -1023,6 +1023,9 @@ export function createRuntime(deps) {
       readPackConfig: () => deps.readConfig(),
       readChannelConfig: () => store.readConfig(),
       log: (line) => log(line),
+      drain: () => {
+        if (daemonRunning()) void inbound.drain().catch(() => {})
+      },
     }),
     tools: {
       'send-file': (args, ctx) => sendFileTool(args, ctx),

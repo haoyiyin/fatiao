@@ -328,6 +328,48 @@ export function createInboundPipeline(deps) {
     }
     const roomKey = roomKeyFor(agent.id, channel, bot.id, peerKey)
 
+    const text = textOf(msg)
+    const entities = entitiesOf(msg)
+    const clean =
+      room.chatType === 'private'
+        ? text
+        : stripBotMention(text, { botUsername: bot.botUsername, botUserId: bot.botUserId, entities })
+    const sessionId = sessionIdFor(roomKey, channel)
+    const parsed = parseCommand(clean)
+    if (parsed?.command === '/stop') {
+      await deps.handleCommand(bot, room, parsed, msg, agent, roomKey)
+      return
+    }
+    const approval = deps.handleApprovalReply?.({
+      sessionId,
+      channel,
+      botId: bot.id,
+      peerKey: room.peerKey,
+      text: clean,
+    })
+    if (approval?.handled) {
+      if (approval.replyText) {
+        try {
+          const cfg = readConfig()
+          if (cfg.enabled && bot.secret?.token && typeof sendText === 'function') {
+            await sendText({
+              baseUrl: cfg.baseUrl,
+              token: bot.secret.token,
+              chatId: room.chatId,
+              messageThreadId: room.messageThreadId,
+              text: approval.replyText,
+              replyToMessageId: Number(msg?.message_id) || 0,
+              chunkChars: bot.chunkChars,
+              chunkDelayMs: bot.chunkDelayMs,
+            })
+          }
+        } catch (e) {
+          warn(`approval reply failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      return
+    }
+
     await deps.chainPerPeer(roomKey, () => deliverMessage(runner, bot, room, msg, agent, roomKey))
   }
 
