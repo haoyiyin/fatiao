@@ -9165,9 +9165,13 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-variant-numeric: tabular-nums;
 }
 .ft-sharing-giftcard-created {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
   padding: 10px 12px;
   border: var(--ft-border);
   border-inline-start: 3px solid var(--ft-ok);
@@ -9273,9 +9277,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
 }
 .ft-sharing-giftcard-canvas {
+  box-sizing: border-box;
   display: block;
-  width: 100%;
+  width: min(100%, clamp(184px, 56cqi, 248px));
   max-width: 100%;
+  aspect-ratio: 1200 / 756;
   height: auto;
   border: var(--ft-border);
   border-radius: var(--ft-radius-md);
@@ -9292,6 +9298,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   gap: 8px;
 }
 .ft-sharing-giftcard-face-picker-label {
+  flex: 0 0 100%;
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
@@ -9316,22 +9323,25 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-giftcard-face-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   width: 100%;
+  max-width: 348px;
 }
-@media (max-width: 560px) {
+@media (max-width: 380px) {
   .ft-sharing-giftcard-face-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 232px;
   }
 }
 .ft-sharing-giftcard-face-option {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  padding: 6px;
+  padding: 5px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-md);
   background: var(--ft-bg-muted);
@@ -9362,24 +9372,28 @@ html[data-platform="darwin"] .ft-bot-rail {
   object-fit: contain;
 }
 .ft-sharing-giftcard-face-option-label {
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 11px;
+  line-height: 1.25;
   color: var(--ft-text);
   overflow-wrap: anywhere;
 }
 .ft-sharing-giftcard-draft-preview {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  width: 100%;
+  container-type: inline-size;
 }
 .ft-sharing-giftcard-draft-preview-label {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
 .ft-sharing-giftcard-draft-canvas {
-  width: 100%;
+  width: min(100%, clamp(180px, 54cqi, 240px));
   max-width: 100%;
+  aspect-ratio: 1200 / 756;
   height: auto;
 }
 .ft-sharing-giftcard-actions {
