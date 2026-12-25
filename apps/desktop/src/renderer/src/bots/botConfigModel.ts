@@ -4,9 +4,9 @@
  *
  * The seven tabs are the product contract for a bot's config surface. Two rules
  * live here rather than in JSX because they are the ones that can bite:
- *   · `default` is the pre-#248 install and must never be deletable (host side:
- *     `main/bots/types.ts#IMMUTABLE_BOT_IDS` + `E_BOT_DEFAULT_IMMUTABLE`);
- *   · deleting the bot you are looking at must land on `default`'s main chat,
+ *   · `default` is deletable like any other bot, but the LAST remaining bot is
+ *     locked (host side: `E_BOT_LAST_ONE`), so with one bot nothing can be deleted;
+ *   · deleting any bot (including `default`) lands on a surviving bot's main chat,
  *     never on a dead id (`state/mainChat.ts#mainChatId`).
  *
  * #265 put `plugins` beside `skills`: both are the SHARED catalog seen through
@@ -38,31 +38,53 @@ export function botConfigTabs(): BotConfigTabSpec[] {
   return BOT_CONFIG_TABS.map((id) => ({ id, labelKey: BOT_CONFIG_TAB_KEYS[id] }))
 }
 
-/** `default` is immutable — the delete button renders disabled, never hidden. */
-export function canDeleteBot(botId: string | null | undefined): boolean {
-  const id = typeof botId === 'string' ? botId : ''
-  return id.length > 0 && id !== DEFAULT_BOT_ID
+/** Any bot is deletable while at least 2 exist; the last remaining bot is locked (rendered disabled, never hidden). */
+export function canDeleteBot(
+  botId: string | null | undefined,
+  botsOrCount: readonly Pick<BotRecord, 'id'>[] | number,
+): boolean {
+  const id = typeof botId === 'string' ? botId.trim() : ''
+  if (!id) return false
+  const count = Array.isArray(botsOrCount) ? botsOrCount.length : typeof botsOrCount === 'number' ? botsOrCount : 0
+  return count > 1
 }
 
 /**
- * A custom-bot delete is destructive and irreversible (the cascade removes
- * sessions, artifacts, memory, skills, cron jobs and channel bindings), so it
- * always goes through the confirmation modal. Kept as a function, not a
- * constant, so the rule has a name at the call site and a place to grow.
+ * A bot delete is destructive and irreversible (the cascade removes sessions,
+ * artifacts, memory, skills, cron jobs and channel bindings), so it always goes
+ * through the confirmation modal. Kept as a function, not a constant, so the rule
+ * has a name at the call site and a place to grow.
  */
-export function needsDeleteConfirm(botId: string | null | undefined): boolean {
-  return canDeleteBot(botId)
+export function needsDeleteConfirm(
+  botId: string | null | undefined,
+  botsOrCount: readonly Pick<BotRecord, 'id'>[] | number,
+): boolean {
+  return canDeleteBot(botId, botsOrCount)
 }
 
 /** What the delete confirmation warns about — one row each, mapped to i18n in the modal. */
 export const DELETE_IMPACT_KEYS = ['sessions', 'memory', 'skills', 'cron', 'channels', 'credentials'] as const
 
-/** Where the UI goes after a successful delete: `default`'s main chat. */
-export function mainChatAfterBotDelete(botId: string | null | undefined): string {
-  // Never echo the deleted id back — even if it was `default` (which the host
-  // refuses anyway), the safe landing spot is the same fixed chat.
-  void botId
-  return mainChatId(DEFAULT_BOT_ID)
+/** The surviving bot the UI should land on after deleting `deletedBotId`. */
+export function nextBotAfterDelete(
+  deletedBotId: string | null | undefined,
+  bots?: readonly Pick<BotRecord, 'id'>[],
+): string {
+  const deleted = typeof deletedBotId === 'string' ? deletedBotId.trim() : ''
+  if (Array.isArray(bots) && bots.length > 0) {
+    const survivor = bots.find((b) => b.id !== deleted)
+    if (survivor) return survivor.id
+  }
+  return deleted !== DEFAULT_BOT_ID ? DEFAULT_BOT_ID : ''
+}
+
+/** Where the UI goes after a successful delete: a surviving bot's main chat. */
+export function mainChatAfterBotDelete(
+  deletedBotId: string | null | undefined,
+  bots?: readonly Pick<BotRecord, 'id'>[],
+): string {
+  const nextBotId = nextBotAfterDelete(deletedBotId, bots)
+  return mainChatId(nextBotId || DEFAULT_BOT_ID)
 }
 
 /** Cron rows are per bot: the target is this bot's main chat, or a fresh session. */

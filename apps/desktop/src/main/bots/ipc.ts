@@ -37,7 +37,6 @@ import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../ipcSender'
 import {
-  DEFAULT_BOT_ID,
   assertSafeBotId,
   type BotRecord,
   type CreateBotInput,
@@ -50,7 +49,6 @@ import {
   botMemoryDir,
   botSkillsDir,
   createBot,
-  ensureDefaultBot,
   getBot,
   listBots,
   updateBot,
@@ -353,6 +351,7 @@ function invalidParams(error: z.ZodError): Err {
 /** Store errors carry actionable text but no stable code; map the known ones. */
 function storeFailure(error: unknown): Err {
   const message = error instanceof Error ? error.message : String(error)
+  if (/last remaining bot/.test(message)) return failure(message, 'E_BOT_LAST_ONE')
   if (/reserved|cannot be removed/.test(message)) return failure(message, 'E_BOT_RESERVED')
   if (/does not exist/.test(message)) return failure(message, 'E_BOT_NOT_FOUND')
   if (/already exists/.test(message)) return failure(message, 'E_BOT_EXISTS')
@@ -377,14 +376,14 @@ function mutationFailure(
   return memoryFailure(result.error ?? result.reason ?? fallback, fallback)
 }
 
-/** Vault channels are per existing bot (the immutable `default` always counts). */
+/** Vault channels are per existing bot (`default` is checked like every other after deletion). */
 function vaultBotGuard(dataRoot: string, botId: string): Err | null {
   try {
     assertSafeBotId(botId)
   } catch (error) {
     return failure(error instanceof Error ? error.message : String(error), 'E_BOT_ID_UNSAFE')
   }
-  if (botId !== DEFAULT_BOT_ID && !getBot(dataRoot, botId)) {
+  if (!getBot(dataRoot, botId)) {
     return failure(`bot "${botId}" does not exist`, 'E_BOT_NOT_FOUND')
   }
   return null
@@ -512,7 +511,7 @@ export function registerBotsIpc(
 
   try {
     const dataRoot = currentDataRoot()
-    if (dataRoot) ensureDefaultBot(dataRoot)
+    if (dataRoot) listBots(dataRoot)
   } catch (error) {
     // A registry that cannot be written must not stop the app from booting;
     // `bots:list` retries (and reports) on demand.
@@ -655,11 +654,6 @@ export function registerBotsIpc(
       if (!parsed.success) return invalidParams(parsed.error)
       const dataRoot = currentDataRoot()
       if (!dataRoot) return noDataRoot()
-      // `default` fails closed inside the cascade too; reject it here FIRST so no
-      // hook ever runs for the one bot we can never re-create.
-      if (parsed.data.botId === DEFAULT_BOT_ID) {
-        return failure('默认 Bot 不可删除', 'E_BOT_DEFAULT_IMMUTABLE')
-      }
       assertSafeBotId(parsed.data.botId)
       const result = await deleteBot(dataRoot, parsed.data.botId, resolveDeps())
       if (!result.ok) return failure(result.error, result.fatiaoCode)

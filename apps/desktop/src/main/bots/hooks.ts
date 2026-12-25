@@ -17,7 +17,7 @@ import { DEFAULT_BOT_ID } from './types'
 import { stopAndRemoveHostBotJobs } from '../automation/index'
 import { cancelBotConsolidation } from '../memory/consolidationScheduler'
 import { closeMemoryDb } from '../memory/memoryDb'
-import { hostMemoryDirForBot } from '../memory/index'
+import { deleteBotMemory, hostMemoryDirForBot } from '../memory/index'
 
 /**
  * Data root injected at registration (`registerBotsIpc`). No hook reads it since
@@ -41,7 +41,7 @@ export function ownedSessionIds(botId: string): string[] {
   } catch {
     /* no index yet — the main chat id below is still cleanable */
   }
-  if (botId !== DEFAULT_BOT_ID) owned.add(mainChatId(botId))
+  owned.add(mainChatId(botId))
   return [...owned]
 }
 
@@ -79,6 +79,15 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
     closeMemoryDb(hostMemoryDirForBot(dataRootFor(), botId))
   } catch {
     /* best-effort */
+  }
+  if (botId === DEFAULT_BOT_ID) {
+    try {
+      // `default` keeps its memory in the legacy partition; purge it with the
+      // explicit force flag just like any custom bot's `bots/<id>/memory`.
+      deleteBotMemory(dataRootFor(), DEFAULT_BOT_ID, { force: true })
+    } catch {
+      /* best-effort */
+    }
   }
   const ids = ownedSessionIds(botId)
   for (const sessionId of ids) {
@@ -143,8 +152,8 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
  *
  * The jobs live in the automation pack's own store (`<dataRoot>/pluginJobs.json`)
  * and are driven by that pack's 15s interval, so the host cannot cancel them
- * itself: it asks the pack to drop the rows (`stopAndRemoveBotJobs`), which
- * refuses `default` (immutable bot) and leaves every other bot untouched.
+ * itself: it asks the pack to drop the rows (`stopAndRemoveHostBotJobs`), which
+ * forces `default`'s own jobs out on delete and leaves every other bot untouched.
  *
  * Nothing here may fail a deletion: an absent/disabled pack, an old pack without
  * the service, or a broken store are all logged and swallowed — the bot is

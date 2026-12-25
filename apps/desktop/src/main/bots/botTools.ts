@@ -9,8 +9,9 @@
 //
 //   1. id safety        `assertSafeBotId` before any id becomes a path, and the
 //                       target must exist in the registry
-//   2. protected target `default` is immutable (E_BOT_DEFAULT_IMMUTABLE) and a
-//                       bot may never delete itself (E_BOT_SELF_DELETE_FORBIDDEN)
+//   2. protected target a bot may never delete itself
+//                       (E_BOT_SELF_DELETE_FORBIDDEN) and deleting the last
+//                       remaining bot is refused (E_BOT_LAST_ONE)
 //   3. approval         destructive actions need a human. An UNATTENDED run
 //                       (cron fire, channel inbound) fails closed with
 //                       E_BOT_APPROVAL_UNATTENDED — "allow because nobody
@@ -52,6 +53,7 @@ import { isBuiltinAvatarId } from './builtinAvatars'
 import { sanitize } from './channels/manager'
 import {
   E_BOT_DEFAULT_IMMUTABLE,
+  E_BOT_LAST_ONE,
   E_BOT_NOT_FOUND,
   deleteBot as cascadeDeleteBot,
   type DeleteBotDeps,
@@ -82,7 +84,7 @@ import {
 } from '../memory/index'
 import { createHostBotCronPort } from '../automation/index'
 
-export { E_BOT_DEFAULT_IMMUTABLE, E_BOT_NOT_FOUND }
+export { E_BOT_DEFAULT_IMMUTABLE, E_BOT_LAST_ONE, E_BOT_NOT_FOUND }
 
 // ── Deterministic codes (the UI packs/tests map these, never the message) ────
 
@@ -1041,13 +1043,13 @@ async function opDelete(ctx: BotToolCtx, args: z.infer<typeof DeleteArgsSchema>)
   const targetBotId = safeBotId(args.botId)
   // Guard order is the spec: protected targets are refused BEFORE any prompt or
   // hook runs, so a refused delete cannot ask the user for permission first.
-  if (targetBotId === DEFAULT_BOT_ID) {
-    throw new BotToolError(E_BOT_DEFAULT_IMMUTABLE, 'the default bot is every pre-#248 install and cannot be deleted')
-  }
   if (targetBotId === ctx.callerBotId) {
     throw new BotToolError(E_BOT_SELF_DELETE_FORBIDDEN, `bot "${ctx.callerBotId}" may not delete itself`)
   }
   const target = await requireBot(ctx.dataRoot, targetBotId)
+  if (listBots(ctx.dataRoot).length <= 1) {
+    throw new BotToolError(E_BOT_LAST_ONE, 'cannot delete the last remaining bot')
+  }
   return mutate(
     ctx,
     {
@@ -1576,7 +1578,7 @@ export const BOT_TOOL_SPECS: readonly BotToolSpec[] = [
   {
     name: 'bot.delete',
     description:
-      'Delete a non-default bot through the host ordered cascade (cancel runs → stop cron → disconnect channels → delete sessions → sweep search/artifacts → remove dir + record). DESTRUCTIVE: needs a human approval; unattended runs get E_BOT_APPROVAL_UNATTENDED. Refuses `default` (E_BOT_DEFAULT_IMMUTABLE) and self-deletion (E_BOT_SELF_DELETE_FORBIDDEN).',
+      'Delete any bot (including the default bot) through the host ordered cascade (cancel runs → stop cron → disconnect channels → delete sessions → sweep search/artifacts → remove dir + record) as long as at least one other bot remains. DESTRUCTIVE: needs a human approval; unattended runs get E_BOT_APPROVAL_UNATTENDED. Refuses self-deletion (E_BOT_SELF_DELETE_FORBIDDEN) and deleting the last remaining bot (E_BOT_LAST_ONE).',
     schema: DeleteArgsSchema,
     run: (ctx, args) => opDelete(ctx, args as z.infer<typeof DeleteArgsSchema>),
   },

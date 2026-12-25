@@ -644,7 +644,7 @@
   "bot.delete.warn": "Отменить нельзя: удалятся чаты, память, навыки, задачи и привязки каналов этого бота.",
   "bot.delete.confirm": "Удалить бота",
   "bot.delete.action": "Удалить",
-  "bot.delete.defaultLocked": "Бота по умолчанию удалить нельзя",
+  "bot.delete.lastLocked": "Нельзя удалить единственного оставшегося бота",
   "bot.delete.failed": "Не удалось удалить",
   "bot.delete.impact.sessions": "Все чаты",
   "bot.delete.impact.memory": "Вся память",

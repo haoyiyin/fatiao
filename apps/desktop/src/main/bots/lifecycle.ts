@@ -26,8 +26,8 @@
 // instrumented stubs and prove the step order from the outside.
 
 import { existsSync, rmSync } from 'node:fs'
-import { DEFAULT_BOT_ID, type DeleteBotResult } from './types'
-import { botDir, getBot, removeBotRecord } from './store'
+import type { DeleteBotResult } from './types'
+import { botDir, listBots, removeBotRecord } from './store'
 import { purgeBotCredentials } from './credentials/store'
 
 export interface DeleteBotDeps {
@@ -56,7 +56,9 @@ export const DELETE_BOT_STEPS = [
 
 export type DeleteBotStep = (typeof DELETE_BOT_STEPS)[number]
 
+/** @deprecated kept for compatibility; deleting `default` is now governed by E_BOT_LAST_ONE. */
 export const E_BOT_DEFAULT_IMMUTABLE = 'E_BOT_DEFAULT_IMMUTABLE'
+export const E_BOT_LAST_ONE = 'E_BOT_LAST_ONE'
 export const E_BOT_ID_UNSAFE = 'E_BOT_ID_UNSAFE'
 export const E_BOT_DELETING = 'E_BOT_DELETING'
 export const E_BOT_STEP_FAILED = 'E_BOT_STEP_FAILED'
@@ -126,9 +128,10 @@ function record(step: DeleteBotStep, botId: string): void {
 /**
  * Delete one bot, in the fixed order of `DELETE_BOT_STEPS`.
  *
- * Fail-closed on `default`: it is the bot every pre-#248 install already has, so
- * deleting it would be deleting the user's only data. Returns `{ ok: false }`
- * instead of throwing — the IPC layer forwards it verbatim.
+ * Any bot (including `default`) may be deleted as long as at least one other
+ * live bot remains. Deleting the last remaining bot is refused with
+ * `E_BOT_LAST_ONE` before any hook runs. Returns `{ ok: false }` instead of
+ * throwing — the IPC layer forwards it verbatim.
  *
  * A throwing step aborts the cascade: the remaining steps would run against
  * half-deleted state, and a failed delete must stay retriable.
@@ -144,16 +147,18 @@ export async function deleteBot(
   if (typeof botId !== 'string' || botId.trim() === '' || botId !== botId.trim()) {
     return { ok: false, botId, error: 'bots: botId must be a non-empty string', fatiaoCode: E_BOT_ID_UNSAFE }
   }
-  if (botId === DEFAULT_BOT_ID) {
-    return { ok: false, botId, error: 'bots: the default bot cannot be deleted', fatiaoCode: E_BOT_DEFAULT_IMMUTABLE }
-  }
   if (deleting.has(botId)) {
     return { ok: false, botId, error: `bots: ${botId} is already being deleted`, fatiaoCode: E_BOT_DELETING }
   }
+  const bots = listBots(dataRoot)
   // Refuse BEFORE any hook: a cascade for a bot that is not in the registry has
   // nothing to clean up, and reporting `removed: true` for it would be a lie.
-  if (!getBot(dataRoot, botId)) {
+  if (!bots.some((b) => b.id === botId)) {
     return { ok: false, botId, error: `bots: ${botId} does not exist`, fatiaoCode: E_BOT_NOT_FOUND }
+  }
+  const remaining = bots.filter((b) => b.id !== botId && !deleting.has(b.id)).length
+  if (remaining < 1) {
+    return { ok: false, botId, error: 'bots: cannot delete the last remaining bot', fatiaoCode: E_BOT_LAST_ONE }
   }
 
   const steps: string[] = []

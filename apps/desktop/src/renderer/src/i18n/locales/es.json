@@ -644,7 +644,7 @@
   "bot.delete.warn": "No se puede deshacer: se eliminan sus chats, memoria, habilidades, tareas programadas y canales.",
   "bot.delete.confirm": "Eliminar bot",
   "bot.delete.action": "Eliminar",
-  "bot.delete.defaultLocked": "El bot predeterminado no se puede eliminar",
+  "bot.delete.lastLocked": "No se puede eliminar el único bot restante",
   "bot.delete.failed": "No se pudo eliminar",
   "bot.delete.impact.sessions": "Todos los chats",
   "bot.delete.impact.memory": "Toda la memoria",

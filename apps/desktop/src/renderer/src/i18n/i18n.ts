@@ -518,7 +518,7 @@ export type MessageKey =
   | 'bot.delete.warn'
   | 'bot.delete.confirm'
   | 'bot.delete.action'
-  | 'bot.delete.defaultLocked'
+  | 'bot.delete.lastLocked'
   | 'bot.delete.failed'
   | 'nav.market'
   | 'marketplace.tab.bots'
@@ -2011,7 +2011,7 @@ const zh: Record<MessageKey, string> = {
   'bot.delete.warn': '删除后不可恢复：该 Bot 的会话、记忆、技能、定时任务与渠道绑定会一并移除。',
   'bot.delete.confirm': '删除 Bot',
   'bot.delete.action': '删除',
-  'bot.delete.defaultLocked': '默认 Bot 不可删除',
+  'bot.delete.lastLocked': '至少保留一个 Bot，不可删除',
   'bot.delete.failed': '删除失败',
   'nav.market': '市场',
   'marketplace.tab.bots': 'Bot',
@@ -3517,7 +3517,7 @@ const en: Record<MessageKey, string> = {
   'bot.delete.warn': 'This cannot be undone: the bot’s chats, memory, skills, scheduled jobs and channel bindings go with it.',
   'bot.delete.confirm': 'Delete bot',
   'bot.delete.action': 'Delete',
-  'bot.delete.defaultLocked': 'The default bot cannot be deleted',
+  'bot.delete.lastLocked': 'Cannot delete the only remaining bot',
   'bot.delete.failed': 'Could not delete',
   'nav.market': 'Market',
   'marketplace.tab.bots': 'Bots',

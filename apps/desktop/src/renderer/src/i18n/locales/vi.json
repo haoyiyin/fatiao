@@ -644,7 +644,7 @@
   "bot.delete.warn": "Không thể hoàn tác: các cuộc trò chuyện, bộ nhớ, kỹ năng, lịch chạy và kênh của bot sẽ bị xoá.",
   "bot.delete.confirm": "Xoá bot",
   "bot.delete.action": "Xoá",
-  "bot.delete.defaultLocked": "Không thể xoá bot mặc định",
+  "bot.delete.lastLocked": "Không thể xoá bot duy nhất còn lại",
   "bot.delete.failed": "Không xoá được",
   "bot.delete.impact.sessions": "Tất cả cuộc trò chuyện",
   "bot.delete.impact.memory": "Toàn bộ bộ nhớ",

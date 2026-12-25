@@ -9,8 +9,9 @@
 // so this gate pins the five guards that bound it:
 //
 //   A. profile reads never leak a soul or a secret; profile writes land on disk.
-//   B. `default` is immutable and a bot may not delete itself — refused BEFORE
-//      any approval prompt is even built.
+//   B. a bot may not delete itself, deleting the last remaining bot is refused
+//      with E_BOT_LAST_ONE BEFORE any approval prompt is built, and `default`
+//      is deletable when another bot survives.
 //   C. every destructive action is approval-gated, and an UNATTENDED run fails
 //      closed with E_BOT_APPROVAL_UNATTENDED (`attended` is read from the real
 //      `toolApproval` run context, not from the caller).
@@ -37,6 +38,7 @@ const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
 const botTools = await load('botTools.ts')
 const { normalizeBotToolAvatar } = botTools
 const botStore = await load('store.ts')
+const lifecycle = await load('lifecycle.ts')
 const builtinAvatars = await load('builtinAvatars.ts')
 const sessions = await load('../session/store.ts')
 const paths = await load('../session/paths.ts')
@@ -266,12 +268,57 @@ await check('A6 bot.delete runs the REAL cascade (bot dir + sessions gone)', asy
 // B. protected targets — refused before any prompt
 // ════════════════════════════════════════════════════════════════════════════
 
-await check('B1 the default bot is immutable and never reaches the approval gate', async () => {
-  gateVerdict = 'allow'
-  gateCalls = []
-  err(await call('bot.delete', { botId: 'default' }), 'E_BOT_DEFAULT_IMMUTABLE')
-  assert.equal(gateCalls.length, 0, 'the gate was consulted for an immutable target')
-  assert.ok(botStore.getBot(dataRoot, 'default'), 'the default bot is gone')
+await check('B1 default is deletable with a survivor; deleting the last remaining bot is refused pre-prompt', async () => {
+  const freshRoot = mkdtempSync(join(tmpdir(), 'fatiao-bot-tools-default-del-'))
+  const previousDelete = botTools.getBotToolPorts().deleteBot
+  try {
+    botStore.listBots(freshRoot)
+    botStore.createBot(freshRoot, { id: 'botA', name: 'Bot A' })
+    botTools.setBotToolPorts({
+      deleteBot: (root, botId) =>
+        lifecycle.deleteBot(root, botId, {
+          cancelRuns: () => {},
+          stopCronJobs: () => {},
+          disconnectChannels: () => {},
+          deleteSessions: () => {},
+          cleanupSearchAndArtifacts: () => {},
+        }),
+    })
+    gateVerdict = 'allow'
+    gateCalls = []
+    const value = ok(
+      await botTools.invokeBotTool(
+        'bot.delete',
+        { botId: 'default' },
+        { dataRoot: freshRoot, callerBotId: 'botA', attended: true },
+      ),
+    )
+    assert.equal(value.ok, true)
+    assert.equal(value.removed, true)
+    assert.equal(gateCalls.length, 1, 'deleting default with a survivor must ask the human exactly once')
+    assert.equal(botStore.getBot(freshRoot, 'default'), undefined, 'the default bot survived the approved delete')
+    assert.deepEqual(
+      botStore.listBots(freshRoot).map((bot) => bot.id),
+      ['botA'],
+      'listBots must return only the surviving bot and not resurrect default',
+    )
+
+    // Only botA remains: deleting it is refused BEFORE the approval gate.
+    gateCalls = []
+    err(
+      await botTools.invokeBotTool(
+        'bot.delete',
+        { botId: 'botA' },
+        { dataRoot: freshRoot, callerBotId: 'otherBot', attended: true },
+      ),
+      'E_BOT_LAST_ONE',
+    )
+    assert.equal(gateCalls.length, 0, 'the gate was consulted for the last remaining bot')
+    assert.ok(botStore.getBot(freshRoot, 'botA'), 'the last bot was deleted')
+  } finally {
+    botTools.setBotToolPorts({ deleteBot: previousDelete })
+    rmSync(freshRoot, { recursive: true, force: true })
+  }
 })
 
 await check('B2 a bot may not delete itself, and that is also pre-prompt', async () => {

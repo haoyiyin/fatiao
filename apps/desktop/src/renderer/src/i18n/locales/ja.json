@@ -644,7 +644,7 @@
   "bot.delete.warn": "取り消せません。このボットのチャット・メモリ・スキル・スケジュール・チャネルも削除されます。",
   "bot.delete.confirm": "ボットを削除",
   "bot.delete.action": "削除",
-  "bot.delete.defaultLocked": "既定のボットは削除できません",
+  "bot.delete.lastLocked": "最後の1体のボットは削除できません",
   "bot.delete.failed": "削除できませんでした",
   "bot.delete.impact.sessions": "すべてのチャット",
   "bot.delete.impact.memory": "すべてのメモリ",

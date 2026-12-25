@@ -644,7 +644,7 @@
   "bot.delete.warn": "되돌릴 수 없습니다. 이 봇의 채팅, 메모리, 스킬, 일정, 채널 연결도 함께 삭제됩니다.",
   "bot.delete.confirm": "봇 삭제",
   "bot.delete.action": "삭제",
-  "bot.delete.defaultLocked": "기본 봇은 삭제할 수 없습니다",
+  "bot.delete.lastLocked": "마지막 남은 봇은 삭제할 수 없습니다",
   "bot.delete.failed": "삭제하지 못했습니다",
   "bot.delete.impact.sessions": "모든 채팅",
   "bot.delete.impact.memory": "모든 메모리",
