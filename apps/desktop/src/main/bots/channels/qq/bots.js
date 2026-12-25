@@ -19,7 +19,7 @@ export const MASK = '••••'
 
 // Bot ids are opaque here; generated ones look like `b3f9c`, but the pack core
 // binds one bot per agent and needs `id` to be the AGENT id (a1, a2, …) — the
-// same shape telegram/feishu already store. Widened to the pack-wide slug rule
+// same shape telegram/wechat already store. Widened to the pack-wide slug rule
 // so a caller-provided id survives normalizeBot instead of being dropped.
 const SAFE_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/
 

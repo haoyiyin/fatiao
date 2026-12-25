@@ -1,25 +1,23 @@
 #!/usr/bin/env node
-// channelBrands.selfcheck — the agents pack's Feishu / Lark brand lock.
+// channelBrands.selfcheck — shipped channel catalog lock after removing Feishu/Lark.
 //
-// The five standalone channel packs are gone: `agents` serves every channel
-// from `channels/<id>/`, and the Feishu/Lark twins are ONE channel that carries
-// a per-BOT brand (`feishu` | `lark`). `feishu/brands.js` is the only
-// place the two services are named; every request host is derived per bot. This
-// file locks:
+// The host ships exactly four channel adapters now (`qq`, `signal`, `telegram`,
+// `wechat`). The Feishu/Lark twin and its service hosts are gone. This file locks:
 //
-//   (a) none of the old pack directories exist and no source file still names
-//       `lark-channel` (or any `*-channel` pack directory);
-//   (b) the two service hosts appear ONLY in feishu/brands.js;
-//   (c) normalizeBrand / brandHosts semantics (unknown / missing / mixed case);
-//   (d) bots.js per-bot brand round-trip + mask rules + pre-merge records;
-//   (e) no pack-level service constants survive; the UI carries the brand radio
-//       and passes the selected brand into the scan-to-create flow;
-//   (f) session ids come from one producer (`sessionmap-core.js`, `plugin_sess_bot_`)
-//       and every room key embeds the channel, so two channels never collide.
+//   (a) the old standalone pack directories AND the removed `feishu/` adapter
+//       directory no longer exist;
+//   (b) no Feishu/Lark service host or `lark-channel` reference survives in
+//       source / scripts / resources (this file excepted);
+//   (c) staticChannels / manager / sessiontitle / CONTRACT no longer carry
+//       feishu/lark entries;
+//   (d) registry discovery finds exactly the four adapters, id === directory;
+//   (e) session ids come from one producer (`sessionmap-core.js`,
+//       `plugin_sess_bot_`) and every room key embeds the channel, so two
+//       channels never collide.
 //
-// Run: node apps/desktop/scripts/channelBrands.selfcheck.mjs
+// Run: node --import tsx apps/desktop/scripts/channelBrands.selfcheck.mjs
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -29,8 +27,8 @@ const REPO = join(HERE, '..', '..', '..')
 const PACKS_DIR = join(REPO, 'apps', 'desktop', 'resources', 'plugins')
 // #251: the `agents` pack is gone; its adapters are host code. Same guards, new home.
 const PACK = join(REPO, 'apps', 'desktop', 'src', 'main', 'bots', 'channels')
-const FEISHU = join(PACK, 'feishu')
 const SELF = fileURLToPath(import.meta.url)
+const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
 
 const OLD_PACKS = ['wechat-channel', 'telegram-channel', 'qq-channel', 'feishu-channel', 'signal-channel', 'lark-channel']
 
@@ -45,7 +43,13 @@ function ok(cond, name) {
   }
 }
 
-const read = (rel) => readFileSync(join(PACK, rel), 'utf8')
+const read = (rel) => {
+  try {
+    return readFileSync(join(PACK, rel), 'utf8')
+  } catch {
+    return ''
+  }
+}
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 
 /** Files under a root with the given extensions, skipping node_modules/out/dist. */
@@ -71,11 +75,12 @@ function walk(dir, exts, out = []) {
   return out
 }
 
-// ── (a) the five old packs + the lark twin are gone, and unreferenced ────────
+// ── (a) the old packs + the removed feishu adapter are gone ────────────────
 
 for (const slug of OLD_PACKS) {
   ok(!statSync(join(PACKS_DIR, slug), { throwIfNoEntry: false }), `no ${slug} directory in resources/plugins`)
 }
+ok(!existsSync(join(PACK, 'feishu')), 'the removed feishu adapter directory must not exist')
 
 {
   const roots = [
@@ -102,102 +107,54 @@ for (const slug of OLD_PACKS) {
   ok(offenders.length === 0, `references to the deleted twin survive:\n    ${offenders.join('\n    ')}`)
 }
 
-// ── (b) hosts live only in feishu/brands.js ─────────────────────────
+// ── (b) no Feishu/Lark service hosts survive ───────────────────────────────
 
 {
   const HOSTS = [/open\.feishu\.cn/, /open\.larksuite\.com/, /accounts\.feishu\.cn/, /accounts\.larksuite\.com/]
   const offenders = []
   for (const file of walk(PACK, ['.js'])) {
     const rel = file.slice(PACK.length + 1)
-    if (rel === 'feishu/brands.js') continue
     if (rel.endsWith('.selfcheck.mjs')) continue
     const src = stripComments(readFileSync(file, 'utf8'))
     for (const re of HOSTS) {
       if (re.test(src)) offenders.push(`${rel} (${re})`)
     }
   }
-  ok(offenders.length === 0, `service hosts must live only in feishu/brands.js:\n    ${offenders.join('\n    ')}`)
-  const brands = read('feishu/brands.js')
-  for (const host of ['https://open.feishu.cn', 'https://open.larksuite.com', 'https://accounts.feishu.cn', 'https://accounts.larksuite.com']) {
-    ok(brands.includes(host), `brands.js declares ${host}`)
+  ok(offenders.length === 0, `Feishu/Lark service hosts must be gone:\n    ${offenders.join('\n    ')}`)
+}
+
+// ── (c) static lists / labels / contract carry only the four channels ───────
+
+{
+  for (const rel of ['staticChannels.ts', 'manager.ts', 'sessiontitle.js', 'channelset.js', 'CONTRACT.md']) {
+    const src = read(rel)
+    ok(src !== '', `${rel} must exist`)
+    ok(!/feishu|\blark\b/i.test(src), `${rel} must not mention feishu/lark`)
+  }
+  const statics = read('staticChannels.ts')
+  for (const id of CHANNEL_IDS) {
+    ok(new RegExp(`from '\\./${id}/index\\.js'`).test(statics), `staticChannels.ts imports ./${id}/index.js`)
+  }
+  ok(!/\.\/feishu\/index\.js/.test(statics), 'staticChannels.ts must not import the removed feishu adapter')
+}
+
+// ── (d) registry discovery finds exactly the four adapters ──────────────────
+
+{
+  const { discoverChannels } = await import(pathToFileURL(join(PACK, 'registry.js')).href)
+  const modules = await discoverChannels(PACK, { log: () => {} })
+  ok(
+    JSON.stringify([...modules.keys()].sort()) === JSON.stringify(CHANNEL_IDS),
+    `discovered channels must be ${CHANNEL_IDS.join(', ')}`,
+  )
+  for (const [id, mod] of modules) {
+    ok(mod.id === id, `${id}: module id must equal the directory`)
+    ok(typeof mod.createRuntime === 'function', `${id}: createRuntime missing`)
+    ok(mod.label && typeof mod.label.zh === 'string' && typeof mod.label.en === 'string', `${id}: bilingual label missing`)
   }
 }
 
-// ── (c) normalizeBrand + brandHosts semantics ─────────────────────────────────
-
-const brandsMod = await import(pathToFileURL(join(FEISHU, 'brands.js')).href)
-const { DEFAULT_BRAND, BRAND_IDS, normalizeBrand, brandHosts, consoleUrl, qrPageUrl } = brandsMod
-
-ok(DEFAULT_BRAND === 'feishu', 'default brand is feishu')
-ok(JSON.stringify([...BRAND_IDS]) === JSON.stringify(['feishu', 'lark']), 'both brands are declared')
-for (const [input, expected] of [
-  ['feishu', 'feishu'],
-  ['lark', 'lark'],
-  ['LARK', 'lark'],
-  ['  Lark  ', 'lark'],
-  ['wechat', 'feishu'],
-  ['', 'feishu'],
-  [null, 'feishu'],
-  [undefined, 'feishu'],
-  [42, 'feishu'],
-  [{}, 'feishu'],
-]) {
-  ok(normalizeBrand(input) === expected, `normalizeBrand(${JSON.stringify(input)}) === ${expected}`)
-}
-ok(brandHosts('lark').apiBase === 'https://open.larksuite.com', 'lark apiBase')
-ok(brandHosts('feishu').apiBase === 'https://open.feishu.cn', 'feishu apiBase')
-ok(brandHosts('junk').id === 'feishu', 'unknown brand resolves to feishu hosts')
-ok(consoleUrl('lark').startsWith('https://open.larksuite.com/'), 'lark console URL')
-ok(qrPageUrl('lark', 'uc-1') === 'https://open.larksuite.com/page/cli?user_code=uc-1', 'lark QR fallback page')
-ok(qrPageUrl('feishu', 'a b') === 'https://open.feishu.cn/page/cli?user_code=a%20b', 'user code is URL-encoded')
-
-// ── (d) bots.js brand round-trip + mask rules ────────────────────────────────
-
-{
-  const bots = await import(pathToFileURL(join(FEISHU, 'bots.js')).href)
-  const dir = mkdtempSync(join(tmpdir(), 'fatiao-brand-lock-'))
-  try {
-    const added = bots.addBot(dir, { id: 'b-lark', label: 'L', appId: 'cli_l', appSecret: 's', brand: 'lark' })
-    ok(added.brand === 'lark', 'addBot stores the explicit brand')
-    ok(bots.publicBot(added).brand === 'lark', 'publicBot exposes the brand')
-    ok(!JSON.stringify(bots.publicBot(added)).includes('"s"'), 'publicBot still masks the secret')
-    bots.updateBot(dir, 'b-lark', { appSecret: bots.SECRET_MASK })
-    ok(bots.getBot(dir, 'b-lark').secret.appSecret === 's', 'a mask patch keeps the stored secret')
-    ok(bots.getBot(dir, 'b-lark').brand === 'lark', 'a mask patch keeps the brand')
-    bots.updateBot(dir, 'b-lark', { brand: 'wechat' })
-    ok(bots.getBot(dir, 'b-lark').brand === 'feishu', 'unknown brand writes as feishu')
-    // A pre-merge record (no brand field) reads as the default brand.
-    writeFileSync(join(dir, 'bots.json'), JSON.stringify({ version: 1, bots: [{ ...bots.getBot(dir, 'b-lark'), brand: undefined }] }), 'utf8')
-    ok(bots.listPublicBots(dir)[0].brand === 'feishu', 'a pre-merge record reads as feishu')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-// ── (e) host resolution is per bot; no pack-level constants survive ──────────
-
-for (const rel of ['feishu/index.js', 'feishu/inbound.js', 'feishu/hooks.js', 'feishu/outbound.js']) {
-  const src = read(rel)
-  ok(!/PACK_BRAND|PACK_BASE_URL|FEISHU_BASE_URL|LARK_BASE_URL/.test(src), `${rel}: old pack-level service constants must be gone`)
-}
-ok(read('feishu/index.js').includes('brandHosts(bot.brand)'), 'the runtime derives the host from the bot brand')
-ok(read('feishu/inbound.js').includes('brandHosts(bot.brand)'), 'inbound derives the host from the bot brand')
-ok(read('feishu/hooks.js').includes('brandHosts(bot.brand)'), 'hooks derive the host from the bot brand')
-ok(read('feishu/pair.js').includes("brandHosts('feishu').accountsBase"), 'pair begin host comes from brands.js')
-ok(read('feishu/pair.js').includes("brandHosts('lark').accountsBase"), 'pair switch host comes from brands.js')
-{
-  // #251: the pack's `ui/client.js` is gone (the six`settings.tab`/`shell.nav.item` seats
-  // and the whole pairing page were pack UI). What remains testable is that the
-  // pair SERVICE still accepts and persists a brand, which is the contract the UI
-  // used to drive — asserted on the adapter source instead of on deleted JSX.
-  const pair = read('feishu/pair.js')
-  ok(/brand/.test(pair), 'feishu/pair.js still carries the brand switch')
-  const idx = read('feishu/index.js')
-  ok(/'pairStart'|pairStart\s*:/.test(idx), 'feishu runtime still serves pairStart')
-  ok(/normalizeBrand/.test(idx + pair), 'the brand is normalized through brands.js, not accepted raw')
-}
-
-// ── (f) one session-id producer, channel-scoped room keys ────────────────────
+// ── (e) one session-id producer, channel-scoped room keys ────────────────────
 
 {
   const core = read('sessionmap-core.js')
@@ -206,9 +163,6 @@ ok(read('feishu/pair.js').includes("brandHosts('lark').accountsBase"), 'pair swi
     /return \[str\(botId\), str\(channel\), str\(accountId\), str\(peerKey\)\]\.join\('\|'\)/.test(core),
     'the room key embeds bot + channel + account + peer',
   )
-  // #251 byte-compat: the pack called them agentId/botId, the host calls them
-  // botId/accountId — SAME four segments, SAME order, SAME separator, so a
-  // migrated agent's room keys (and therefore its session ids) do not change.
   {
     const { roomKeyFor } = await import(pathToFileURL(join(PACK, 'sessionmap-core.js')).href)
     ok(roomKeyFor('a1', 'telegram', 'a1', 'peer') === ['a1', 'telegram', 'a1', 'peer'].join('|'), 'room keys are byte-identical to the pack-era spelling')
@@ -225,11 +179,21 @@ ok(read('feishu/pair.js').includes("brandHosts('lark').accountsBase"), 'pair swi
 
   const { newSessionId, roomKeyFor } = await import(pathToFileURL(join(PACK, 'sessionmap-core.js')).href)
   const ids = new Set()
-  for (const channel of ['wechat', 'telegram', 'qq', 'feishu', 'signal']) {
+  for (const channel of CHANNEL_IDS) {
     ids.add(newSessionId(roomKeyFor('a1', channel, 'b1', 'peer')))
   }
-  ok(ids.size === 5, 'the same peer yields five different session ids (one per channel)')
+  ok(ids.size === CHANNEL_IDS.length, 'the same peer yields four different session ids (one per channel)')
   ok(/^plugin_sess_bot_[0-9a-f]{16}$/.test(newSessionId('a1|telegram|b1|peer')), 'session ids use the new single prefix')
+}
+
+// Keep one disposable temp fixture to prove temp-dir handling stays healthy.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-channel-catalog-'))
+  try {
+    ok(existsSync(dir), 'temp fixture directory exists')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 console.log(`channelBrands: ${passed} passed, ${failed} failed`)

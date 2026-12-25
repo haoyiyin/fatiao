@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// channelPacksCoexistence.selfcheck -- all five channel adapters in ONE process.
+// channelPacksCoexistence.selfcheck -- all four channel adapters in ONE process.
 //
-// The five standalone packs AND the `agents` pack are gone (#251): the adapters
+// The four standalone packs AND the `agents` pack are gone (#251): the adapters
 // live in `src/main/bots/channels/<id>/index.js` and the HOST gateway
 // (`bots/channels/manager.ts`) loads ALL of them into the main process, where a
 // channel account and a desktop bot are one entity. Each adapter's own selfcheck
 // proves its transport alone; this file is the cross-channel gate:
 //
-//   1. registry discovery finds exactly the five adapters, id === directory;
+//   1. registry discovery finds exactly the four adapters, id === directory;
 //   2. every adapter builds a runtime from the same deps object, and `status()`
 //      never throws (a fresh install has no data at all);
 //   3. unknown `service(method)` fails closed with the channel named;
@@ -37,7 +37,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
 const CHANNELS = join(REPO_ROOT, 'apps', 'desktop', 'src', 'main', 'bots', 'channels')
 
-export const EXPECTED = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
+export const EXPECTED = ['qq', 'signal', 'telegram', 'wechat']
 const SERVICE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
 
 let pass = 0
@@ -164,7 +164,7 @@ function createDeps(tag) {
 
 let discovered
 let modules
-await check('registry discovers exactly the five adapters (id === directory)', async () => {
+await check('registry discovers exactly the four adapters (id === directory)', async () => {
   modules = await discoverChannels(CHANNELS, { log: () => {} })
   discovered = [...modules.keys()].sort()
   assert.deepEqual(discovered, EXPECTED, `discovered ${discovered.join(', ')}`)
@@ -176,11 +176,11 @@ await check('registry discovers exactly the five adapters (id === directory)', a
   }
 })
 
-// ── one process, five runtimes ──────────────────────────────────────────────
+// ── one process, four runtimes ──────────────────────────────────────────────
 
 let runtimes
 let deps
-await check('one deps object builds all five runtimes; status() never throws', () => {
+await check('one deps object builds all four runtimes; status() never throws', () => {
   deps = createDeps('a')
   runtimes = new Map()
   timing.on = true

@@ -285,6 +285,48 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     }
   }
 
+  /** Real-time state-change push to the host (renderer refreshes on it). */
+  const notifyChange = (event) => {
+    try {
+      if (typeof h.onStateChanged === 'function' && event && typeof event === 'object') h.onStateChanged(event)
+    } catch {
+      /* diagnostics only — a listener failure must never break a channel */
+    }
+  }
+
+  /**
+   * Releases the binding of an account that just changed owner. Used when a
+   * channel duplicates/transfers credentials (e.g. the same QQ AppID or Telegram
+   * token moved onto another host bot): the old host bot loses bindings.json,
+   * the move is traced in the event ring, and the host is notified so the old
+   * bot's UI stops claiming the account immediately.
+   */
+  const releaseBindingForAccount = (channel, accountId, opts = {}) => {
+    const ch = str(channel)
+    const acct = str(accountId)
+    const binding = bindingForAccount(channels, ch, acct)
+    if (!binding) return { released: false }
+    const fromBotId = str(binding.botId)
+    try {
+      unbindBot(channels, fromBotId)
+    } catch (e) {
+      bad(`channel '${ch}' release binding for bot '${fromBotId}' failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    const toAccountId = str(opts?.toAccountId)
+    const toBinding = toAccountId ? bindingForAccount(channels, ch, toAccountId) : null
+    const toBotId = toBinding?.botId || toAccountId
+    appendEvent(channels, {
+      channel: ch,
+      reason: 'bot-taken',
+      detail: str(opts?.detail) || `账号「${acct}」已改由「${toBotId || '其他 Bot'}」使用`,
+      botId: acct,
+      from: fromBotId,
+      to: toBotId,
+    })
+    notifyChange({ channel: ch, kind: 'unbound', botId: fromBotId })
+    return { released: true, fromBotId, toBotId }
+  }
+
   // Per-session queue for channel runs. Errors in one run must not poison the
   // chain for the next message sharing that Bot's main session.
   const channelRunChains = new Map()
@@ -435,12 +477,8 @@ export function createChannelDeps({ dataRoot, channelsRoot, botStore, hooks, log
     /** Diagnostics ring the status page reads (never load-bearing). */
     onInbound: (event) => appendEvent(channels, event),
     /** Real-time state-change push to the host (renderer refreshes on it). */
-    notifyChange: (event) => {
-      try {
-        if (typeof h.onStateChanged === 'function' && event && typeof event === 'object') h.onStateChanged(event)
-      } catch {
-        /* diagnostics only — a listener failure must never break a channel */
-      }
-    },
+    notifyChange,
+    /** Unbind the previous host bot when an account moves to another bot. */
+    releaseBindingForAccount,
   }
 }

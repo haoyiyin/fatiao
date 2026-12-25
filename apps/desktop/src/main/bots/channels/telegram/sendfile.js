@@ -5,14 +5,15 @@
 //   1. the destination is resolved from the RUN's session (ctx.sessionId), never
 //      from "the most recent chat" — guessing would send a file produced for chat A
 //      to chat B;
-//   2. nothing under <dataRoot>/agent may ever leave the machine (auth.json,
-//      models.json, and every pack's config.json — including this pack's tokens).
+//   2. nothing under <dataRoot>/agent, <dataRoot>/bots/channels or
+//      <dataRoot>/bots/credentials may ever leave the machine (credentials,
+//      bindings and channel stores — including this pack's tokens).
 // Both fail closed.
 
-import { realpathSync, statSync } from 'node:fs'
-import { basename, isAbsolute, resolve, sep } from 'node:path'
+import { statSync } from 'node:fs'
+import { basename, isAbsolute } from 'node:path'
 
-import { sendMediaFile } from './outbound.js'
+import { isDeniedSendPath, sendMediaFile } from './outbound.js'
 import { UPLOAD_MAX_MB } from './protocol.js'
 
 const CHANNEL = 'telegram'
@@ -53,23 +54,9 @@ export function createSendFileTool(deps) {
       throw new Error(`文件超过 ${maxMB} MB 上限（${st.size} bytes）`)
     }
 
-    // Jail: never ship anything under <dataRoot>/agent (this pack's own bot tokens
-    // live in exactly that subtree).
-    try {
-      const real = realpathSync(filePath)
-      let deniedRoot = resolve(dataRoot(), 'agent')
-      try {
-        deniedRoot = realpathSync(deniedRoot)
-      } catch {
-        /* not created yet */
-      }
-      const prefix = deniedRoot.endsWith(sep) ? deniedRoot : deniedRoot + sep
-      if (real === deniedRoot || real.startsWith(prefix)) {
-        throw new Error('拒绝发送 dataRoot/agent 下的文件（可能包含密钥）')
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message.startsWith('拒绝发送')) throw e
-      /* realpath failed -> stat above already proved it is a readable file */
+    // Jail: never ship anything under agent / bots(channels, credentials).
+    if (isDeniedSendPath(filePath, dataRoot())) {
+      throw new Error('拒绝发送包含密钥或渠道凭据目录下的文件')
     }
 
     const result = await sendMediaFile({

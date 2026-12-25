@@ -6,7 +6,7 @@
 //       the plain-JS ports of the retired pack)
 //
 // WHY THIS FILE EXISTS
-//   The `agents` pack owned five channel adapters, its own bot registry, its own
+//   The `agents` pack owned channel adapters, its own bot registry, its own
 //   bindings + channel credentials and its own skill resolution. #251 deleted the
 //   pack and made a desktop bot and a channel account ONE entity. Four things can
 //   go silently wrong afterwards and none of them shows up in a typecheck:
@@ -33,8 +33,8 @@
 // adapter starts with an EMPTY account list, so no transport is opened.
 
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -44,7 +44,7 @@ const DESKTOP = resolve(HERE, '..', '..', '..', '..')
 const REPO = resolve(DESKTOP, '..', '..')
 const PACKS_DIR = join(DESKTOP, 'resources', 'plugins')
 
-const CHANNEL_IDS = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
+const CHANNEL_IDS = ['qq', 'signal', 'telegram', 'wechat']
 
 let pass = 0
 let fail = 0
@@ -89,6 +89,9 @@ const writeJson = (file, value) => {
   writeFileSync(file, JSON.stringify(value, null, 2), 'utf8')
 }
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+
+/** Keep scan-to-bind polls fast in the offline selfcheck. */
+if (!process.env.FATIAO_QQ_PAIR_POLL_MS) process.env.FATIAO_QQ_PAIR_POLL_MS = '10'
 
 /** The registry modules are plain JS (see manager.ts). */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -151,7 +154,7 @@ async function boot(root, extra = {}) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// A. the pack is gone, the adapters are host code, discovery is exactly five
+// A. the pack is gone, the adapters are host code, discovery is exactly four
 // ════════════════════════════════════════════════════════════════════════════
 
 await check('A1 the `agents` pack directory no longer exists on disk', () => {
@@ -173,7 +176,7 @@ await check('A3 the workshop catalog has no `agents` item (nothing to auto-subsc
   assert.equal('agents' in cat.plugins, false, 'catalog still ships plugins.agents')
 })
 
-await check('A4 all five adapters live under src/main/bots/channels/<id>/index.js', () => {
+await check('A4 all four adapters live under src/main/bots/channels/<id>/index.js', () => {
   for (const id of CHANNEL_IDS) {
     assert.ok(existsSync(join(HERE, id, 'index.js')), `${id}: missing index.js`)
     const mod = readText(join(HERE, id, 'index.js'))
@@ -182,9 +185,10 @@ await check('A4 all five adapters live under src/main/bots/channels/<id>/index.j
   }
   assert.ok(existsSync(join(HERE, 'CONTRACT.md')), 'CONTRACT.md must move with the adapters')
   assert.ok(existsSync(join(HERE, 'registry.js')), 'registry.js must move with the adapters')
+  assert.equal(existsSync(join(HERE, 'feishu')), false, 'the removed feishu adapter directory must not exist')
 })
 
-await check('A5 registry discovery finds exactly the five adapters, id === directory', async () => {
+await check('A5 registry discovery finds exactly the four adapters, id === directory', async () => {
   const modules = await registry.discoverChannels(HERE, { log: () => {} })
   assert.deepEqual([...modules.keys()].sort(), CHANNEL_IDS, `discovered ${[...modules.keys()].join(', ')}`)
   for (const [id, mod] of modules) {
@@ -206,10 +210,10 @@ await check('A6 the manager owns one runtime per discovered channel and the cata
   await manager.shutdownChannelManager()
 })
 
-await check('A6b no channels/ tree on disk (the packaged shape) still yields five runtimes', async () => {
+await check('A6b no channels/ tree on disk (the packaged shape) still yields four runtimes', async () => {
   // A packaged build is ONE rollup file: `channelsDir` resolves to '' and the
   // static imports are the only source of adapters. Zero runtimes here means the
-  // app ships five channels that never answer.
+  // app ships four channels that never answer.
   const root = mkDataRoot()
   await boot(root, { channelsDir: '' })
   assert.deepEqual(manager.channelRuntimeIds(), CHANNEL_IDS, `static fallback runtimes: ${manager.channelRuntimeIds().join(', ')}`)
@@ -235,7 +239,7 @@ await check('A7 exactly one qr.js + one filekey.js at the channels root; pairers
   walk(HERE, '')
   assert.deepEqual(found.sort(), ['filekey.js', 'qr.js'], `copies: ${found.join(', ')}`)
   // Ported from channelUiConsistency.selfcheck (its subject, the pack UI, is gone).
-  for (const channel of ['qq', 'feishu', 'signal', 'wechat']) {
+  for (const channel of ['qq', 'signal', 'wechat']) {
     const dir = join(HERE, channel)
     const consumers = readdirSync(dir)
       .filter((name) => name.endsWith('.js'))
@@ -310,7 +314,7 @@ await check('A9 the reply level has one authority: deps.progressLevelFor, no ada
 
 await check('A10 the QR encoder still produces a scannable matrix (replaces the deleted QrView check)', async () => {
   const { qrMatrix, qrMatrixText } = await import(pathToFileURL(join(HERE, 'qr.js')).href)
-  for (const text of ['https://open.feishu.cn/x', 'https://t.me/bot?start=abc', 'fatiao']) {
+  for (const text of ['https://t.me/bot?start=abc', 'fatiao', 'https://example.test/qr']) {
     const matrix = qrMatrix(text)
     assert.ok(Array.isArray(matrix) && matrix.length >= 21, `qrMatrix(${text}) too small: ${matrix.length}`)
     assert.equal(matrix.length % 4, 1, 'QR size must be 4n+1')
@@ -898,56 +902,6 @@ await check('C8 telegram refuses enabled without a token and accepts flat token 
   assert.equal(tgBots.getBot(telegramDir, 'b1').secret.token, token2, 'botsUpdate did not accept flat token')
 })
 
-await check('C9 feishu botsUpdate flips channel config.json on and keeps the existing label', async () => {
-  const fBots = await import(pathToFileURL(join(HERE, 'feishu', 'bots.js')).href)
-  const fIndex = await import(pathToFileURL(join(HERE, 'feishu', 'index.js')).href)
-  const fHttp = await import(pathToFileURL(join(HERE, 'feishu', 'http.js')).href)
-  const fLark = await import(pathToFileURL(join(HERE, 'feishu', 'lark.js')).href)
-  const dir = mkroot('fatiao-feishu-')
-  fBots.addBot(dir, { id: 'fb1', label: 'Original Label', appId: 'cli_old', appSecret: 'old-secret', enabled: true })
-  const renamed = fBots.updateBot(dir, 'fb1', { appId: 'cli_mid', appSecret: 'mid-secret' })
-  assert.equal(renamed.label, 'Original Label', 'updateBot overwrote the existing label')
-  assert.equal(renamed.label === 'cli_mid', false)
-  writeJson(join(dir, 'config.json'), { enabled: false })
-
-  fHttp.setTransportForTest(async () => {
-    throw new Error('offline selfcheck')
-  })
-  fLark.setSleepForTest(() => new Promise(() => {}))
-  const runtime = fIndex.createRuntime({
-    dataRoot: dir,
-    dataDir: () => dir,
-    log: () => {},
-    warn: () => {},
-    readConfig: () => ({ enabled: true }),
-    hostRequire: async () => {
-      throw new Error('no electron')
-    },
-    resolveAgentForBot: () => null,
-    sessionCount: () => 0,
-    clearSessionContexts: () => {},
-    onInbound: () => {},
-    progressLevelFor: () => 'verbose',
-    sessionContext: () => null,
-    ensureSession: async () => ({}),
-    runAgent: async () => ({ ok: true }),
-    cancelAgent: async () => ({ ok: true }),
-    sessionIdFor: (roomKey, channel) => `${channel}:${roomKey}`,
-    rotateRoom: () => 'rotated',
-  })
-  try {
-    await runtime.service('botsUpdate', { id: 'fb1', patch: { appId: 'cli_new', appSecret: 'new-secret' } })
-    assert.equal(readJson(join(dir, 'config.json')).enabled, true, 'botsUpdate did not enable the channel')
-    const stored = fBots.getBot(dir, 'fb1')
-    assert.equal(stored.label, 'Original Label', 'botsUpdate overwrote the existing label')
-    assert.equal(stored.secret.appId, 'cli_new')
-    assert.equal(stored.secret.appSecret, 'new-secret')
-  } finally {
-    fHttp.setTransportForTest(undefined)
-    await runtime.stop()
-  }
-})
-
 await check('C10 wechat pairCancel honors keepDraft and retires unbound drafts by default', async () => {
   const wxIndex = await import(pathToFileURL(join(HERE, 'wechat', 'index.js')).href)
   const wxAccounts = await import(pathToFileURL(join(HERE, 'wechat', 'accounts.js')).href)
@@ -1518,19 +1472,517 @@ await check('F2 wechat onPaired sets pairingResult status=confirmed and emits pa
   }
 })
 
-await check('F3 feishu hintFor returns empty (no outdated manual subscription prompt)', async () => {
-  const fIndex = await import(pathToFileURL(join(HERE, 'feishu', 'index.js')).href)
-  assert.equal(typeof fIndex.hintFor, 'function', 'hintFor must stay exported')
-  assert.equal(
-    fIndex.hintFor({ connected: true, connectedAt: 1, lastInboundAt: 0, now: 10 * 60 * 1000 }),
-    '',
-    'hintFor must not surface the outdated manual event-subscription hint',
-  )
-})
-
 await check('F4 qq PAIR_POLL_MS is 1000ms', async () => {
   const qPair = await import(pathToFileURL(join(HERE, 'qq', 'pair.js')).href)
   assert.equal(qPair.PAIR_POLL_MS, 1000)
+})
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// G. Feishu removal back-compat, connection pushes, credential takeover, jail,
+//    and Telegram media routing
+// ════════════════════════════════════════════════════════════════════════════
+
+const fakeJsonResponse = (obj, status = 200) => ({
+  status,
+  headers: { 'content-type': 'application/json' },
+  ok: status >= 200 && status < 300,
+  body: Buffer.from(JSON.stringify(obj), 'utf8'),
+})
+
+await check('G1 legacy unknown-channel binding is tolerated, pruned on boot, status/unbind stay clean', async () => {
+  const root = mkDataRoot()
+  const channelsRoot = join(root, 'bots', 'channels')
+  const bot = botStore.createBot(root, { name: 'Legacy Feishu' })
+  bindingsMod.bind(channelsRoot, { botId: bot.id, channel: 'feishu', accountId: 'feishu-acc' })
+  const staleDir = join(channelsRoot, 'feishu', 'accounts', 'feishu-acc')
+  mkdirSync(staleDir, { recursive: true })
+  writeFileSync(join(staleDir, 'config.json'), JSON.stringify({ token: 'STALE-FEISHU' }), 'utf8')
+
+  await boot(root)
+  assert.equal(
+    bindingsMod.readBindings(channelsRoot).some((row) => row.channel === 'feishu'),
+    false,
+    'boot reconciliation must prune a binding to a removed channel',
+  )
+
+  // A stale row written after boot reads exactly like an unbound bot.
+  bindingsMod.bind(channelsRoot, { botId: bot.id, channel: 'feishu', accountId: 'feishu-acc' })
+  const view = manager.channelStatusForBot(bot.id)
+  assert.equal(view.bound, false)
+  assert.equal(view.channel, '')
+  assert.equal(view.accountId, '')
+  assert.equal(view.enabled, false)
+  assert.equal(view.connected, false)
+  assert.deepEqual(view.accounts, [])
+  assert.deepEqual(view.label, { zh: '', en: '' })
+
+  const cleared = await manager.unbindBotChannel(bot.id)
+  assert.equal(cleared.botId, bot.id)
+  assert.equal(cleared.channel, 'feishu')
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'unbind must drop the stale binding')
+  assert.equal(existsSync(staleDir), false, 'unbind must purge the stale account credential dir')
+  await manager.shutdownChannelManager()
+})
+
+await check('G2 Telegram handshake success and failure both push connection notifyChange', async () => {
+  const tIndex = await import(pathToFileURL(join(HERE, 'telegram', 'index.js')).href)
+  const tBots = await import(pathToFileURL(join(HERE, 'telegram', 'bots.js')).href)
+  const tHttp = await import(pathToFileURL(join(HERE, 'telegram', 'http.js')).href)
+  const root = mkroot('fatiao-tg-notify-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  const dir = join(channelsRoot, 'telegram')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: true })
+  writeJson(join(dir, 'config.json'), { enabled: true, baseUrl: 'https://api.telegram.org' })
+  const okToken = '123456789:AAFakeTokenForSelfcheck1234567890'
+  const badToken = '987654321:BBFakeTokenForSelfcheck9876543210'
+  const okBot = tBots.addBot(dir, { label: 'OK', secret: { token: okToken }, enabled: true })
+  const badBot = tBots.addBot(dir, { label: 'Bad', secret: { token: badToken }, enabled: true })
+  const events = []
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }), onStateChanged: (ev) => events.push(ev) },
+    log: () => {},
+    warn: () => {},
+  })
+  tHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    if (url.includes(`/bot${badToken}/`)) {
+      return fakeJsonResponse({ ok: false, error_code: 401, description: 'Unauthorized' }, 401)
+    }
+    if (url.endsWith('/deleteWebhook')) return fakeJsonResponse({ ok: true, result: true })
+    if (url.endsWith('/getMe')) return fakeJsonResponse({ ok: true, result: { id: 777, is_bot: true, username: 'notify_bot' } })
+    if (url.endsWith('/getUpdates')) return fakeJsonResponse({ ok: true, result: [] })
+    return fakeJsonResponse({ ok: true, result: true })
+  })
+  const runtime = tIndex.createRuntime(deps)
+  try {
+    await runtime.start()
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      const okRow = runtime.status().bots.find((b) => b.id === okBot.id)
+      const badRow = runtime.status().bots.find((b) => b.id === badBot.id)
+      const gotOk = events.some((ev) => ev.channel === 'telegram' && ev.kind === 'connection' && ev.botId === okBot.id)
+      const gotBad = events.some((ev) => ev.channel === 'telegram' && ev.kind === 'connection' && ev.botId === badBot.id)
+      if (gotOk && okRow?.connected && gotBad && String(badRow?.lastError || '').includes('401')) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const okRow = runtime.status().bots.find((b) => b.id === okBot.id)
+    const badRow = runtime.status().bots.find((b) => b.id === badBot.id)
+    assert.equal(okRow?.connected, true, 'handshake success must mark the bot connected')
+    assert.ok(
+      events.some((ev) => ev.channel === 'telegram' && ev.kind === 'connection' && ev.botId === okBot.id),
+      'handshake success must emit connection notifyChange',
+    )
+    assert.ok(String(badRow?.lastError || '').includes('401'), 'handshake failure must record lastError')
+    assert.ok(
+      events.some((ev) => ev.channel === 'telegram' && ev.kind === 'connection' && ev.botId === badBot.id),
+      'handshake failure must emit connection notifyChange',
+    )
+  } finally {
+    await runtime.stop()
+    tHttp.setTransportForTest(undefined)
+  }
+})
+
+function qqOfflineHarness(root, events = []) {
+  const channelsRoot = join(root, 'bots', 'channels')
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }), onStateChanged: (ev) => events.push(ev) },
+    log: () => {},
+    warn: () => {},
+  })
+  return { channelsRoot, deps }
+}
+
+await check('G3a QQ botsUpdate rebinds duplicate appId: old bot stopped/removed, host unbound, bot-taken, token cache cleared', async () => {
+  const qIndex = await import(pathToFileURL(join(HERE, 'qq', 'index.js')).href)
+  const qBots = await import(pathToFileURL(join(HERE, 'qq', 'bots.js')).href)
+  const qHttp = await import(pathToFileURL(join(HERE, 'qq', 'http.js')).href)
+  const qOpenapi = await import(pathToFileURL(join(HERE, 'qq', 'openapi.js')).href)
+  const qqbot = await import(pathToFileURL(join(HERE, 'qq', 'qqbot.js')).href)
+  const root = mkroot('fatiao-qq-takeover-update-')
+  writeJson(join(root, 'bots', 'channels', 'config.json'), { enabled: false })
+  const { channelsRoot, deps } = qqOfflineHarness(root)
+  const dir = join(channelsRoot, 'qq')
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  qBots.addBot(dir, { id: 'q1', label: 'Old', appId: 'app-dup', appSecret: 'old-secret', enabled: true })
+  qBots.addBot(dir, { id: 'q2', label: 'New', appId: 'app-other', appSecret: 'new-secret', enabled: true })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'qq', accountId: 'q1' })
+  bindingsMod.bind(channelsRoot, { botId: 'host-new', channel: 'qq', accountId: 'q2' })
+  const tokenFetches = []
+  qHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : ''
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    if (url.includes('/app/getAppAccessToken')) {
+      tokenFetches.push({ appId: parsed?.appId, secret: parsed?.clientSecret })
+      return fakeJsonResponse({ access_token: `tok-${parsed?.appId}-${parsed?.clientSecret}`, expires_in: 7200 })
+    }
+    if (url.includes('/gateway')) return fakeJsonResponse({ url: 'wss://fake.example/gateway' })
+    return fakeJsonResponse({})
+  })
+  qqbot.setWsFactoryForTest(() => ({
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+    onerror: null,
+    send() {},
+    close() {},
+  }))
+  qOpenapi.clearTokenCache()
+  const runtime = qIndex.createRuntime(deps)
+  try {
+    await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-dup', appSecret: 'old-secret' })
+    const before = tokenFetches.filter((f) => f.appId === 'app-dup' && f.secret === 'old-secret').length
+    assert.equal(before, 1, 'fixture: old secret token must be cached once')
+
+    await runtime.service('botsUpdate', { id: 'q2', patch: { appId: 'app-dup', appSecret: 'new-secret' } })
+    const bots = qBots.readBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), ['q2'], 'duplicate QQ record must be removed')
+    assert.equal(bots[0].appId, 'app-dup')
+    assert.equal(bots[0].appSecret, 'new-secret')
+    assert.equal(bindingsMod.bindingForAccount(channelsRoot, 'qq', 'q1'), null, 'old host bot binding must be released')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'old host bot must be unbound')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-new')?.accountId, 'q2', 'new host bot keeps its binding')
+    const events = readJson(join(channelsRoot, 'events.json'))?.events || []
+    assert.ok(
+      events.some((e) => e.channel === 'qq' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'host-new'),
+      `bot-taken event missing: ${JSON.stringify(events)}`,
+    )
+    assert.equal(runtime.status().bots.find((b) => b.id === 'q1'), undefined, 'removed bot must disappear from status')
+    const row = runtime.status().bots.find((b) => b.id === 'q2')
+    assert.equal(row?.lastError || '', '', 'takeover must clear the new bot lastError')
+
+    await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-dup', appSecret: 'old-secret' })
+    const after = tokenFetches.filter((f) => f.appId === 'app-dup' && f.secret === 'old-secret').length
+    assert.ok(after > before, 'clearTokenCache(appId) must evict the old secret token entry')
+  } finally {
+    await runtime.stop()
+    qOpenapi.clearTokenCache()
+    qHttp.setTransportForTest(undefined)
+    qqbot.setWsFactoryForTest(null)
+  }
+})
+
+await check('G3b QQ botsAdd rebinds duplicate appId and releases the previous host bot', async () => {
+  const qIndex = await import(pathToFileURL(join(HERE, 'qq', 'index.js')).href)
+  const qBots = await import(pathToFileURL(join(HERE, 'qq', 'bots.js')).href)
+  const root = mkroot('fatiao-qq-takeover-add-')
+  writeJson(join(root, 'bots', 'channels', 'config.json'), { enabled: false })
+  const { channelsRoot, deps } = qqOfflineHarness(root)
+  const dir = join(channelsRoot, 'qq')
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  qBots.addBot(dir, { id: 'q1', label: 'Old', appId: 'app-add-1', appSecret: 'old', enabled: false })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'qq', accountId: 'q1' })
+  const runtime = qIndex.createRuntime(deps)
+  try {
+    await runtime.service('botsAdd', { id: 'q2', label: 'New', appId: 'app-add-1', appSecret: 'new', enabled: false })
+    const bots = qBots.readBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), ['q2'], 'botsAdd takeover must keep only the new record')
+    assert.equal(bots[0].appId, 'app-add-1')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'old host bot binding must be released')
+    const events = readJson(join(channelsRoot, 'events.json'))?.events || []
+    assert.ok(
+      events.some((e) => e.channel === 'qq' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'q2'),
+      `bot-taken event missing: ${JSON.stringify(events)}`,
+    )
+  } finally {
+    await runtime.stop()
+  }
+})
+
+await check('G3c QQ pairer.onBound adopts duplicate appId and releases the previous host bot', async () => {
+  const qIndex = await import(pathToFileURL(join(HERE, 'qq', 'index.js')).href)
+  const qBots = await import(pathToFileURL(join(HERE, 'qq', 'bots.js')).href)
+  const qHttp = await import(pathToFileURL(join(HERE, 'qq', 'http.js')).href)
+  const qqbot = await import(pathToFileURL(join(HERE, 'qq', 'qqbot.js')).href)
+  const root = mkroot('fatiao-qq-takeover-pair-')
+  writeJson(join(root, 'bots', 'channels', 'config.json'), { enabled: false })
+  const changeEvents = []
+  const { channelsRoot, deps } = qqOfflineHarness(root, changeEvents)
+  const dir = join(channelsRoot, 'qq')
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  qBots.addBot(dir, { id: 'q1', label: 'Old', appId: 'app-pair-1', appSecret: 'old', enabled: false })
+  qBots.addBot(dir, { id: 'q2', label: 'Shell', appId: '', appSecret: '', enabled: false })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'qq', accountId: 'q1' })
+  let pairKey = ''
+  qHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : ''
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    if (url.includes('/lite/create_bind_task')) {
+      pairKey = String(parsed?.key || '')
+      return fakeJsonResponse({ retcode: 0, data: { task_id: 'task-selfcheck' } })
+    }
+    if (url.includes('/lite/poll_bind_result')) {
+      const iv = Buffer.alloc(12, 7)
+      const cipher = createCipheriv('aes-256-gcm', Buffer.from(pairKey, 'base64'), iv)
+      const ct = Buffer.concat([cipher.update('pair-secret', 'utf8'), cipher.final()])
+      const blob = Buffer.concat([iv, ct, cipher.getAuthTag()]).toString('base64')
+      return fakeJsonResponse({
+        retcode: 0,
+        data: { status: 2, bot_appid: 'app-pair-1', bot_encrypt_secret: blob, user_openid: 'openid-1' },
+      })
+    }
+    if (url.includes('/app/getAppAccessToken')) {
+      return fakeJsonResponse({ access_token: `tok-${parsed?.appId}-${parsed?.clientSecret}`, expires_in: 7200 })
+    }
+    if (url.includes('/gateway')) return fakeJsonResponse({ url: 'wss://fake.example/gateway' })
+    return fakeJsonResponse({})
+  })
+  qqbot.setWsFactoryForTest(() => ({
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+    onerror: null,
+    send() {},
+    close() {},
+  }))
+  const runtime = qIndex.createRuntime(deps)
+  try {
+    await runtime.service('pairStart', { botId: 'q2' })
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      const target = qBots.findBot(qBots.readBots(dir), 'q2')
+      if (target && target.appId === 'app-pair-1' && !qBots.findBot(qBots.readBots(dir), 'q1')) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const bots = qBots.readBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), ['q2'], 'pairing must remove the duplicate previous bot')
+    assert.equal(bots[0].appId, 'app-pair-1')
+    assert.equal(bots[0].appSecret, 'pair-secret')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'previous host binding must be released')
+    const events = readJson(join(channelsRoot, 'events.json'))?.events || []
+    assert.ok(
+      events.some((e) => e.channel === 'qq' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'q2'),
+      `bot-taken event missing: ${JSON.stringify(events)}`,
+    )
+    assert.ok(
+      changeEvents.some((e) => e.channel === 'qq' && e.kind === 'paired' && e.botId === 'q2'),
+      `paired notifyChange missing: ${JSON.stringify(changeEvents)}`,
+    )
+  } finally {
+    runtime.service('pairCancel')
+    await runtime.stop()
+    qHttp.setTransportForTest(undefined)
+    qqbot.setWsFactoryForTest(null)
+  }
+})
+
+await check('G4 QQ token cache isolates secrets per appId and clearTokenCache evicts all appId entries', async () => {
+  const qOpenapi = await import(pathToFileURL(join(HERE, 'qq', 'openapi.js')).href)
+  const fetches = []
+  qOpenapi.setFetchForTest(async (req) => {
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : ''
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    if (String(req.url || '').includes('/app/getAppAccessToken')) {
+      fetches.push({ appId: parsed?.appId, secret: parsed?.clientSecret })
+      return fakeJsonResponse({ access_token: `tok-${parsed?.appId}-${parsed?.clientSecret}`, expires_in: 7200 })
+    }
+    return fakeJsonResponse({})
+  })
+  try {
+    qOpenapi.clearTokenCache()
+    const t1 = await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-A', appSecret: 'secret-1' })
+    const t2 = await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-A', appSecret: 'secret-2' })
+    assert.notEqual(t1, t2, 'different secrets for the same appId must not share a cached token')
+    assert.equal(fetches.length, 2, 'each secret must fetch its own token')
+    const t1Again = await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-A', appSecret: 'secret-1' })
+    assert.equal(t1Again, t1, 'same appId+secret must hit the cache')
+    assert.equal(fetches.length, 2, 'cached secret-1 must not refetch')
+
+    const b1 = await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-B', appSecret: 'secret-x' })
+    assert.equal(fetches.length, 3)
+    qOpenapi.clearTokenCache('app-A')
+    const countA = fetches.filter((f) => f.appId === 'app-A').length
+    await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-A', appSecret: 'secret-1' })
+    await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-A', appSecret: 'secret-2' })
+    assert.equal(
+      fetches.filter((f) => f.appId === 'app-A').length,
+      countA + 2,
+      'clearTokenCache(appId) must evict every secret variant for that appId',
+    )
+    assert.equal(
+      await qOpenapi.getAccessToken({ baseUrl: 'https://api.example.test', appId: 'app-B', appSecret: 'secret-x' }),
+      b1,
+      'clearing one appId must not evict another appId entry',
+    )
+    assert.equal(fetches.filter((f) => f.appId === 'app-B').length, 1, 'app-B token must still be cached')
+  } finally {
+    qOpenapi.clearTokenCache()
+    qOpenapi.setFetchForTest(undefined)
+  }
+})
+
+await check('G5 Telegram duplicate token takeover removes previous bot and unbinds its host bot', async () => {
+  const tIndex = await import(pathToFileURL(join(HERE, 'telegram', 'index.js')).href)
+  const tBots = await import(pathToFileURL(join(HERE, 'telegram', 'bots.js')).href)
+  const root = mkroot('fatiao-tg-takeover-')
+  const channelsRoot = join(root, 'bots', 'channels')
+  const dir = join(channelsRoot, 'telegram')
+  writeJson(join(channelsRoot, 'config.json'), { enabled: false })
+  writeJson(join(dir, 'config.json'), { enabled: false })
+  const token1 = '123456789:AAFakeTokenForSelfcheck1234567890'
+  const token2 = '987654321:BBFakeTokenForSelfcheck9876543210'
+  const first = tBots.addBot(dir, { label: 'First', secret: { token: token1 }, enabled: false })
+  const second = tBots.addBot(dir, { label: 'Second', secret: { token: token2 }, enabled: false })
+  bindingsMod.bind(channelsRoot, { botId: 'host-old', channel: 'telegram', accountId: first.id })
+  bindingsMod.bind(channelsRoot, { botId: 'host-new', channel: 'telegram', accountId: second.id })
+  const events = []
+  const deps = registry.createChannelDeps({
+    dataRoot: root,
+    channelsRoot,
+    botStore: { listBots: () => [], getBot: () => null },
+    hooks: { runAgent: async () => ({ ok: true }), onStateChanged: (ev) => events.push(ev) },
+    log: () => {},
+    warn: () => {},
+  })
+  const runtime = tIndex.createRuntime(deps)
+  try {
+    await runtime.service('botsUpdate', { botId: second.id, token: token1 })
+    let bots = tBots.listBots(dir)
+    assert.deepEqual(bots.map((b) => b.id), [second.id], 'duplicate Telegram token record must be removed')
+    assert.equal(bots[0].secret.token, token1)
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-old'), null, 'previous host bot must be unbound')
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-new')?.accountId, second.id)
+    let fileEvents = readJson(join(channelsRoot, 'events.json'))?.events || []
+    assert.ok(
+      fileEvents.some((e) => e.channel === 'telegram' && e.reason === 'bot-taken' && e.from === 'host-old' && e.to === 'host-new'),
+      `telegram bot-taken event missing: ${JSON.stringify(fileEvents)}`,
+    )
+
+    await runtime.service('botsAdd', { label: 'Third', secret: { token: token1 }, enabled: false })
+    bots = tBots.listBots(dir)
+    assert.equal(bots.length, 1, 'botsAdd duplicate takeover must leave one record')
+    assert.equal(bots[0].label, 'Third')
+    assert.equal(bots[0].secret.token, token1)
+    assert.equal(bindingsMod.bindingForBot(channelsRoot, 'host-new'), null, 'botsAdd takeover must release host-new')
+    fileEvents = readJson(join(channelsRoot, 'events.json'))?.events || []
+    assert.ok(
+      fileEvents.some((e) => e.channel === 'telegram' && e.reason === 'bot-taken' && e.from === 'host-new'),
+      `telegram botsAdd bot-taken event missing: ${JSON.stringify(fileEvents)}`,
+    )
+  } finally {
+    await runtime.stop()
+  }
+})
+
+await check('G6 isDeniedSendPath blocks agent/bots channels/credentials while allowing sessions in all 4 channels', async () => {
+  const root = mkroot('fatiao-send-jail-')
+  const agentFile = join(root, 'agent', 'secret.json')
+  const channelsFile = join(root, 'bots', 'channels', 'telegram', 'bots.json')
+  const credentialsFile = join(root, 'bots', 'credentials', 'credentials.enc')
+  const sessionFile = join(root, 'sessions', 'sid-1', 'file.txt')
+  const deliverable = join(root, 'artifact.txt')
+  for (const file of [agentFile, channelsFile, credentialsFile, sessionFile, deliverable]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'fixture', 'utf8')
+  }
+  const linkPath = join(root, 'sessions', 'sid-1', 'link-to-credentials.txt')
+  try {
+    symlinkSync(credentialsFile, linkPath)
+  } catch {
+    /* symlink creation can fail on some filesystems; the direct checks still run */
+  }
+  const modules = {
+    telegram: await import(pathToFileURL(join(HERE, 'telegram', 'outbound.js')).href),
+    qq: await import(pathToFileURL(join(HERE, 'qq', 'outbound.js')).href),
+    wechat: await import(pathToFileURL(join(HERE, 'wechat', 'outbound.js')).href),
+    signal: await import(pathToFileURL(join(HERE, 'signal', 'outbound.js')).href),
+  }
+  for (const [channel, mod] of Object.entries(modules)) {
+    assert.equal(mod.isDeniedSendPath(agentFile, root), true, `${channel}: agent dir must be denied`)
+    assert.equal(mod.isDeniedSendPath(channelsFile, root), true, `${channel}: bots/channels must be denied`)
+    assert.equal(mod.isDeniedSendPath(credentialsFile, root), true, `${channel}: bots/credentials must be denied`)
+    assert.equal(mod.isDeniedSendPath(sessionFile, root), false, `${channel}: sessions/<sid> files must be sendable`)
+    assert.equal(mod.isDeniedSendPath(deliverable, root), false, `${channel}: project deliverables must be sendable`)
+    if (existsSync(linkPath)) {
+      assert.equal(mod.isDeniedSendPath(linkPath, root), true, `${channel}: symlink into credentials must be denied`)
+    }
+  }
+})
+
+await check('G7 Telegram sendMediaFile routes native media and falls back to sendDocument on HTTP 400', async () => {
+  const tOutbound = await import(pathToFileURL(join(HERE, 'telegram', 'outbound.js')).href)
+  const tHttp = await import(pathToFileURL(join(HERE, 'telegram', 'http.js')).href)
+  const root = mkroot('fatiao-tg-media-')
+  const files = {}
+  for (const name of ['photo.png', 'video.mp4', 'song.mp3', 'voice.ogg', 'doc.pdf', 'note.txt', 'silk.silk']) {
+    const file = join(root, name)
+    writeFileSync(file, Buffer.from(`fixture:${name}`, 'utf8'))
+    files[name] = file
+  }
+  const calls = []
+  let failVideo400 = false
+  tHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const body = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body ?? '')
+    calls.push({ url, body })
+    if (failVideo400 && url.endsWith('/sendVideo')) {
+      return fakeJsonResponse({ ok: false, error_code: 400, description: 'Bad Request: unsupported video' }, 400)
+    }
+    return fakeJsonResponse({ ok: true, result: { message_id: calls.length } })
+  })
+  const send = (filePath) =>
+    tOutbound.sendMediaFile({
+      baseUrl: 'https://api.telegram.org',
+      token: '123456789:AAFakeTokenForSelfcheck1234567890',
+      chatId: '42',
+      filePath,
+      maxFileMB: 50,
+      sleep: async () => {},
+    })
+  try {
+    const expectations = [
+      ['photo.png', 'sendPhoto', 'photo', 'photo'],
+      ['video.mp4', 'sendVideo', 'video', 'video'],
+      ['song.mp3', 'sendAudio', 'audio', 'audio'],
+      ['voice.ogg', 'sendVoice', 'voice', 'voice'],
+      ['doc.pdf', 'sendDocument', 'document', 'document'],
+      ['note.txt', 'sendDocument', 'document', 'document'],
+      ['silk.silk', 'sendDocument', 'document', 'document'],
+    ]
+    for (const [name, method, field, kind] of expectations) {
+      calls.length = 0
+      const result = await send(files[name])
+      assert.equal(result.kind, kind, `${name}: unexpected kind ${result.kind}`)
+      assert.equal(calls.length, 1, `${name}: expected one upload`)
+      assert.ok(calls[0].url.endsWith(`/${method}`), `${name}: expected ${method}, got ${calls[0].url}`)
+      assert.ok(calls[0].body.includes(`name="${field}"`), `${name}: multipart field must be ${field}`)
+    }
+
+    failVideo400 = true
+    calls.length = 0
+    const fallback = await send(files['video.mp4'])
+    assert.equal(fallback.kind, 'document', 'HTTP 400 on sendVideo must fall back to document')
+    assert.equal(calls.length, 2, 'fallback must retry exactly once')
+    assert.ok(calls[0].url.endsWith('/sendVideo'), 'first attempt must be the native method')
+    assert.ok(calls[1].url.endsWith('/sendDocument'), 'second attempt must be sendDocument')
+    assert.ok(calls[1].body.includes('name="document"'), 'fallback multipart field must be document')
+  } finally {
+    tHttp.setTransportForTest(undefined)
+  }
 })
 
 await manager.shutdownChannelManager()

@@ -135,6 +135,48 @@ export function createRuntime(deps) {
     return store.botState(botId)
   }
 
+  /**
+   * One QQ AppID belongs to one bot record. When a second host bot saves or pairs
+   * the same AppID, stop and remove the previous record, clear its state/session
+   * contexts and release its host binding — otherwise both gateways compete for
+   * the same app and every call fails with 11244/401.
+   */
+  function takeoverDuplicateAppId(targetId, appId) {
+    const target = String(targetId || '')
+    const app = String(appId || '').trim()
+    if (!app) return []
+    const taken = []
+    for (const other of readBots(dataDir())) {
+      if (!other || other.id === target) continue
+      if (String(other.appId || '').trim() !== app) continue
+      taken.push(other.id)
+      stopBot(other.id)
+      try {
+        removeBot(dataDir(), other.id)
+      } catch (e) {
+        if (e?.code !== 'E_BOT_NOT_FOUND') {
+          warnOnce(`takeover-remove:${other.id}`, `could not remove duplicate QQ bot '${other.id}': ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      connStates.delete(other.id)
+      patchBotState(other.id, { lastError: '', lastErrorAt: 0, lastDenied: null })
+      try {
+        deps.clearSessionContexts?.({ channel, botId: other.id })
+      } catch (e) {
+        warnOnce(`takeover-sessions:${other.id}`, `clearSessionContexts failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      try {
+        deps.releaseBindingForAccount?.(channel, other.id, {
+          toAccountId: target,
+          detail: `QQ AppID 已改由「${target || '其他 Bot'}」使用，原账号「${other.id}」已解绑`,
+        })
+      } catch (e) {
+        warnOnce(`takeover-binding:${other.id}`, `releaseBindingForAccount failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    return taken
+  }
+
   // ── crash-safe dedupe (delivered.json) ──
 
   function loadDelivered() {
@@ -416,7 +458,10 @@ export function createRuntime(deps) {
         allowedUserIds,
       }
       const bot = shell ? updateBot(dataDir(), shell.id, creds) : addBot(dataDir(), creds)
+      takeoverDuplicateAppId(bot.id, bot.appId)
+      patchBotState(bot.id, { lastError: '', lastErrorAt: 0 })
       if (!readConfig().enabled) store.writeConfig({ enabled: true })
+      if (bot.appId) clearTokenCache(bot.appId)
       syncConnections()
       deps.notifyChange?.({ channel, kind: 'paired', botId: bot.id })
       return bot
@@ -525,6 +570,9 @@ export function createRuntime(deps) {
     botsList: () => ({ bots: maskBots(readBots(dataDir())), maxBots: 0 }),
     botsAdd: async (args) => {
       const bot = addBot(dataDir(), args && typeof args === 'object' ? args.bot || args : {})
+      takeoverDuplicateAppId(bot.id, bot.appId)
+      patchBotState(bot.id, { lastError: '', lastErrorAt: 0 })
+      if (bot.appId) clearTokenCache(bot.appId)
       syncConnections()
       return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
@@ -532,7 +580,10 @@ export function createRuntime(deps) {
       const a = args && typeof args === 'object' ? args : {}
       const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
       const bot = updateBot(dataDir(), botRef(a), patch)
+      takeoverDuplicateAppId(bot.id, bot.appId)
+      patchBotState(bot.id, { lastError: '', lastErrorAt: 0 })
       if (bot.enabled !== false && botReady(bot) && !readConfig().enabled) store.writeConfig({ enabled: true })
+      if (bot.appId) clearTokenCache(bot.appId)
       syncConnections()
       return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },

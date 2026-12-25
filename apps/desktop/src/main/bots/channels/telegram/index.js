@@ -37,7 +37,9 @@ import {
   botsForUi,
   getBot,
   listBots as listBotsOnDisk,
+  nextBotId,
   patchBotRuntime,
+  readBots,
   removeBot,
   setBotEnabled,
   updateBot,
@@ -61,6 +63,8 @@ const ERROR_LINGER_MS = 60_000
 /** After a 429 on send, pause the drain (Telegram flood control is minutes-scale). */
 const RATE_LIMIT_COOLDOWN_MS = 60_000
 const MAX_INFLIGHT_DISPATCH = 8
+/** deleteWebhook is best-effort: a slow call must never delay getMe/connected. */
+const WEBHOOK_TIMEOUT_MS = 8_000
 
 const sleep = (ms) => new Promise((resolveWhat) => setTimeout(resolveWhat, ms))
 
@@ -103,6 +107,17 @@ export function createRuntime(deps) {
   const writeOffset = (botId, lastUpdateId) => store.writeOffset(botId, lastUpdateId)
   const listBots = () => listBotsOnDisk(dataDir())
 
+  function notifyConnection(botId) {
+    deps.notifyChange?.({ channel, kind: 'connection', botId })
+  }
+
+  function setConnected(runner, next) {
+    if (!runner || runner.connected === next) return false
+    runner.connected = next
+    notifyConnection(runner.botId)
+    return true
+  }
+
   function recordError(botId, err) {
     // A long poll's client-side timeout is normal control flow, not a failure:
     // recording it would show "最近错误: This operation was aborted" on an idle bot.
@@ -112,6 +127,7 @@ export function createRuntime(deps) {
       runner.lastError = describeError(err)
       runner.lastErrorAt = Date.now()
     }
+    notifyConnection(botId)
   }
 
   /** Called after a healthy cycle: drop a stale error once it has lingered. */
@@ -121,6 +137,7 @@ export function createRuntime(deps) {
       runner.lastError = ''
       runner.lastErrorAt = 0
       void patchBotRuntime(dataDir(), botId, { lastError: '', lastErrorAt: 0 })
+      notifyConnection(botId)
     }
   }
 
@@ -138,10 +155,94 @@ export function createRuntime(deps) {
       deps.warn(`bot ${botId}: could not record the denied sender: ${e instanceof Error ? e.message : String(e)}`)
     }
     deps.onInbound?.({ channel, kind: 'dropped', reason: 'not-allowed', detail: `sender ${id} is not in the allowlist`, botId, at: Date.now() })
+    deps.notifyChange?.({ channel, kind: 'denied', botId })
     const key = `${botId}:${id}`
     if (deniedLogged.has(key)) return
     deniedLogged.add(key)
     deps.warn(`bot ${botId}: sender not in allowlist — ignored`)
+  }
+
+  /**
+   * One Telegram bot credential may only live on one record. Moving a token (or
+   * discovering the same botUserId) onto another host bot removes the previous
+   * record, stops its runner, clears its sessions and releases its binding, so
+   * two pollers never fight over the same token (HTTP 409).
+   */
+  async function takeoverDuplicateCredential(targetId, { token, botUserId } = {}) {
+    const target = str(targetId)
+    const tok = str(token).trim()
+    const uid = idStr(botUserId)
+    if (!tok && !uid) return []
+    const taken = []
+    for (const other of listBots()) {
+      if (!other || other.id === target) continue
+      const sameToken = tok !== '' && str(other.secret?.token).trim() === tok
+      const sameUser = uid !== '' && str(other.botUserId) === uid
+      if (!sameToken && !sameUser) continue
+      taken.push(other.id)
+      await stopBot(other.id)
+      try {
+        removeBot(dataDir(), other.id)
+      } catch (e) {
+        if (e?.code !== 'E_BOT_NOT_FOUND') {
+          warnOnce(`takeover-remove:${other.id}`, `could not remove duplicate Telegram bot '${other.id}': ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      try {
+        deps.clearSessionContexts?.({ channel, botId: other.id })
+      } catch (e) {
+        warnOnce(`takeover-sessions:${other.id}`, `clearSessionContexts failed: ${describeError(e)}`)
+      }
+      try {
+        deps.releaseBindingForAccount?.(channel, other.id, {
+          toAccountId: target,
+          detail: `Telegram ${sameToken ? '令牌' : 'Bot'} 已改由「${target || '其他 Bot'}」使用，原账号「${other.id}」已解绑`,
+        })
+      } catch (e) {
+        warnOnce(`takeover-binding:${other.id}`, `releaseBindingForAccount failed: ${describeError(e)}`)
+      }
+    }
+    return taken
+  }
+
+  function requestedToken(input) {
+    if (!input || typeof input !== 'object') return ''
+    const raw = input.token !== undefined ? input.token : input.secret && typeof input.secret === 'object' ? input.secret.token : undefined
+    if (typeof raw !== 'string') return ''
+    const value = raw.trim()
+    if (!value || /^[*•·]+$/.test(value)) return ''
+    return value
+  }
+
+  /** Combined signal + short timeout so best-effort calls stay bounded. */
+  function boundedSignal(signal, timeoutMs) {
+    const ctrl = new AbortController()
+    const onAbort = () => {
+      try {
+        ctrl.abort(signal?.reason)
+      } catch {
+        ctrl.abort()
+      }
+    }
+    const timer = setTimeout(() => {
+      try {
+        ctrl.abort()
+      } catch {
+        /* already aborted */
+      }
+    }, timeoutMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    if (signal) {
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+    return {
+      signal: ctrl.signal,
+      cleanup: () => {
+        clearTimeout(timer)
+        if (signal) signal.removeEventListener?.('abort', onAbort)
+      },
+    }
   }
 
   // ── per-conversation serialization ──
@@ -291,6 +392,7 @@ export function createRuntime(deps) {
   async function stopBot(botId) {
     const runner = runners.get(botId)
     if (!runner) return
+    const wasActive = Boolean(runner.running || runner.connected)
     runner.gen++
     runner.running = false
     runner.connected = false
@@ -302,6 +404,7 @@ export function createRuntime(deps) {
       }
       runner.abort = null
     }
+    if (wasActive) notifyConnection(botId)
     await sleep(0)
   }
 
@@ -343,18 +446,25 @@ export function createRuntime(deps) {
   async function handshake(runner, bot) {
     const cfg = readConfig()
     const signal = runner.abort?.signal
+    // A duplicate record with the same token must be gone before this runner can
+    // poll/deleteWebhook on it; getMe later resolves same-botUserId collisions.
+    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId })
+    const webhook = boundedSignal(signal, WEBHOOK_TIMEOUT_MS)
     try {
       // https://core.telegram.org/bots/api#deletewebhook — a leftover webhook makes
       // getUpdates answer 409 "can't use getUpdates method while webhook is active".
-      await deleteWebhook({ baseUrl: cfg.baseUrl, token: bot.secret.token, signal })
+      await deleteWebhook({ baseUrl: cfg.baseUrl, token: bot.secret.token, signal: webhook.signal })
     } catch (e) {
       // Not fatal: if a webhook really is set, getUpdates will say 409 loudly and
       // the user sees it in the status card.
       warnOnce(`webhook:${bot.id}`, `deleteWebhook failed: ${describeError(e)}`)
+    } finally {
+      webhook.cleanup()
     }
     const me = await getMe({ baseUrl: cfg.baseUrl, token: bot.secret.token, signal })
     const userId = idStr(me?.id)
     const username = str(me?.username)
+    await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: userId })
     if (bot.botUserId !== userId || bot.botUsername !== username) {
       patchBotRuntime(dataDir(), bot.id, { botUserId: userId, botUsername: username })
     }
@@ -363,6 +473,7 @@ export function createRuntime(deps) {
     runner.lastError = ''
     runner.lastErrorAt = 0
     patchBotRuntime(dataDir(), bot.id, { lastError: '', lastErrorAt: 0 })
+    notifyConnection(bot.id)
     return { userId, username }
   }
 
@@ -409,7 +520,7 @@ export function createRuntime(deps) {
         if (!alive(runner) || gen !== runner.gen) break
         if (isAbortLike(e)) continue
         runner.failures++
-        runner.connected = false
+        setConnected(runner, false)
         recordError(runner.botId, e)
         const rateLimited = e?.code === E_RATE_LIMITED
         const retryAfter = Number(e?.retryAfter) || 0
@@ -425,7 +536,7 @@ export function createRuntime(deps) {
       }
       if (!alive(runner) || gen !== runner.gen) break
 
-      runner.connected = true
+      if (!runner.connected) setConnected(runner, true)
       runner.failures = 0
       runner.lastPollOkAt = Date.now()
       clearStaleError(runner.botId)
@@ -604,16 +715,41 @@ export function createRuntime(deps) {
     },
     botsList: () => botsForUi(listBots()),
     botsAdd: async (args) => {
-      addBot(dataDir(), args && typeof args === 'object' ? args.bot || args : {})
+      const rawInput = args && typeof args === 'object' ? args.bot || args : {}
+      const input = rawInput && typeof rawInput === 'object' ? { ...rawInput } : {}
+      if (
+        input.token !== undefined &&
+        (!input.secret || typeof input.secret !== 'object' || input.secret.token === undefined)
+      ) {
+        const flat = requestedToken(input)
+        if (flat) input.secret = { token: flat }
+      }
+      const doc = readBots(dataDir())
+      const predictedId = nextBotId(doc.bots, doc.nextNum)
+      await takeoverDuplicateCredential(predictedId, {
+        token: requestedToken(input),
+        botUserId: str(input?.botUserId),
+      })
+      const added = addBot(dataDir(), input)
+      await takeoverDuplicateCredential(added.id, { token: added.secret.token, botUserId: added.botUserId })
       await syncRunners()
       return botsForUi(listBots())
     },
     botsUpdate: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
       const patch = a.patch && typeof a.patch === 'object' ? a.patch : a
-      const bot = updateBot(dataDir(), a.botId, patch)
+      const botId = str(a.botId) || str(a.id)
+      const current = getBot(dataDir(), botId)
+      const candidateToken = requestedToken(patch) || str(current?.secret?.token)
+      const candidateUserId =
+        patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'botUserId')
+          ? str(patch.botUserId)
+          : str(current?.botUserId)
+      await takeoverDuplicateCredential(botId, { token: candidateToken, botUserId: candidateUserId })
+      const bot = updateBot(dataDir(), botId, patch)
+      await takeoverDuplicateCredential(bot.id, { token: bot.secret.token, botUserId: bot.botUserId })
       if (bot.enabled === true && bot.secret.token && !readConfig().enabled) store.writeConfig({ enabled: true })
-      await restartBot(str(a.botId))
+      await restartBot(str(botId))
       return botsForUi(listBots())
     },
     botsRemove: async (args) => {

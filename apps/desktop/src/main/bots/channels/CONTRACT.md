@@ -25,8 +25,8 @@ agent seat to reach `hooks` and must never spawn a second poller.
 
 **Every shipped channel is multi-account** (v15) — which means **多账号 = 多 bot**:
 the channel keeps a real bot LIST (`data/channels/<ch>/bots.json`) whose rows ARE
-the bots (账号) — telegram bots, feishu/Lark apps, QQ bots, 微信 accounts (iLink)
-and Signal phone numbers — and **each agent owns at most one row per channel**.
+the bots (账号) — telegram bots, QQ bots, 微信 accounts (iLink) and Signal
+phone numbers — and **each agent owns at most one row per channel**.
 Several agents can therefore each hold their own bot on the same channel; there is
 **no account pool** to pick from or reuse. The UI is deliberately identical in
 shape to the single-bot channels: it renders only the caller's own bot row, offers
@@ -79,9 +79,8 @@ first-3/last-3 mask of that id; same shape the QQ panel already reads). Only the
 person, and must never overwrite it. A not-allowed drop is NOT an error: it must
 never land in `lastError` (the UI shows it as the denied hint line only). Clear it
 once the id joins the allowlist or the bot switches to `dmPolicy: 'open'` (qq's
-`botsAllowPeer` is the reference; feishu keeps it on the bot record and heals the
-owner into the allowlist on every read — the paired owner can never be locked
-out).
+`botsAllowPeer` is the reference: the paired owner is healed into the allowlist
+on every read so it can never be locked out).
 
 Every inbound drop (and every pairing expiry) lands in the diagnostics ring the
 pack core exposes as `status().events`:
@@ -97,7 +96,8 @@ pair-expired` (plus channel-specific extras such as `unparsable-event` /
 `'send-file'` receives the raw tool args (`{ path, caption? }`) and the host tool
 ctx (`{ sessionId, runId, seat, signal? }`); it MUST resolve the destination from
 `ctx.sessionId` (via the session context / its own bot store), never from "the
-most recent chat", and MUST refuse paths under `<dataRoot>/agent`.
+most recent chat", and MUST refuse paths under `<dataRoot>/agent`,
+`<dataRoot>/bots/channels` and `<dataRoot>/bots/credentials`.
 
 ## deps (owned by the pack core, one object per pack, not per channel)
 
@@ -243,20 +243,9 @@ keeps working:
 * `telegram`: `status`, `globalGet`, `globalSet`, `botsList`, `botsAdd`,
   `botsUpdate`, `botsRemove`, `botsSetEnabled`, `botsReconnect`, `botsVerify`,
   `openBotFather`, `sync`.
-* `feishu` (brands are per BOT — `feishu` | `lark`): `status`, `configGet`,
-  `configSet`, `botsList`, `botsAdd`, `botsUpdate`, `botsRemove`,
-  `botsSetEnabled`, `botsReconnect`, `botsAllowPeer`, `testConnection`, `diagnose`, `openConsole`,
-  `pairStart`, `pairPoll`, `pairCancel`, `sync`, `drainOutbox`.
-  `diagnose(id)` is the post-create self-check (credentials + long-connection
-  handshake + the raw platform error, persisted on `bot.setupCheck`); `status()`
-  rows also carry `hint` (e.g. "connected but no `im.message.receive_v1` event
-  received"), `agentId`, `queue`, `peerCount`, `setupCheck`.
-
-Channel-local state that is NOT the pack's (kept in `dataDir(channel)`): the
-per-chat record (`sessions/<sessionId>.json`: `chatType` + `lastSenderOpenId`,
-so a group reply can @ the asker), the long-connection runtime state, and
-`bots.json` (masked to the UI).
-
+* `qq`: `status`, `config`, `globalGet`, `globalSet`, `botsList`, `botsAdd`,
+  `botsUpdate`, `botsRemove`, `botsSetEnabled`, `botsReconnect`, `botsAllowPeer`,
+  `pairStart`, `pairPoll`, `pairCancel`, `openPlatform`, `sync`, `drainOutbox`.
 * `wechat` (rows are 微信 iLink bots): `status`, `globalGet`, `globalSet`,
   `botsList`, `botsAdd`, `botsRemove`, `botsSetEnabled`, `botsReconnect`,
   `botsAllowPeer`, `allowlistText`, `loginStart`, `openLoginUrl`, `sync`,

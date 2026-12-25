@@ -258,9 +258,24 @@ export function createRuntime(deps) {
     let pollGen = 0
     let pollRunning = false
     let pollAbort = null
+    let pollConnected = false
     const peerChains = new Map()
     const runChains = new Map()
     const runStartedAt = new Map()
+
+    function notifyConnection() {
+      deps.notifyChange?.({ channel, kind: 'connection', botId })
+    }
+
+    function setPollConnected(next, force = false) {
+      if (pollConnected !== next) {
+        pollConnected = next
+        notifyConnection()
+        return true
+      }
+      if (force) notifyConnection()
+      return false
+    }
 
     function chainPerPeer(key, fn) {
       const prev = peerChains.get(key) || Promise.resolve()
@@ -302,6 +317,8 @@ export function createRuntime(deps) {
       warnOnce(`error:${botId}:${text.slice(0, 60)}`, `[${botId}] ${text}`)
       store.writeAccountState(botId, { lastError: text, lastErrorAt: Date.now() })
       patchAccountRuntime(dataDir(), botId, { lastError: text, lastErrorAt: Date.now() })
+      pollConnected = false
+      notifyConnection()
     }
 
     /** Called after a healthy cycle: drop a stale error once it has lingered. */
@@ -310,6 +327,7 @@ export function createRuntime(deps) {
       if (st.lastError && Date.now() - st.lastErrorAt > ERROR_LINGER_MS) {
         store.writeAccountState(botId, { lastError: '', lastErrorAt: 0 })
         patchAccountRuntime(dataDir(), botId, { lastError: '', lastErrorAt: 0 })
+        notifyConnection()
       }
     }
 
@@ -441,8 +459,10 @@ export function createRuntime(deps) {
     }
 
     async function stop({ notify = true } = {}) {
+      const wasActive = pollRunning || pollConnected
       pollGen++
       pollRunning = false
+      pollConnected = false
       if (pollAbort) {
         try {
           pollAbort.abort()
@@ -451,6 +471,7 @@ export function createRuntime(deps) {
         }
         pollAbort = null
       }
+      if (wasActive) notifyConnection()
       if (notify) {
         const cfg = store.readAccountConfig(botId)
         if (cfg.botToken) {
@@ -495,6 +516,8 @@ export function createRuntime(deps) {
               lastError: '登录已过期（-14）：请重新扫码登录',
               lastErrorAt: Date.now(),
             })
+            pollConnected = false
+            notifyConnection()
             deps.warn(`account ${botId}: token expired (-14): polling paused for 1h until re-login`)
             break
           }
@@ -506,6 +529,7 @@ export function createRuntime(deps) {
           continue
         }
         if (!pollRunning || gen !== pollGen) break
+        setPollConnected(true)
 
         const msgs = Array.isArray(res.msgs) ? res.msgs : []
         // Hand every message to its own task and advance the cursor immediately:

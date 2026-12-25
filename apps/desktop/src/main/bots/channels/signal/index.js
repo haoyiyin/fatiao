@@ -786,10 +786,9 @@ export function createRuntime(deps) {
     if (!st.isFile()) throw new Error('path 不是文件')
     const maxMB = cfg.maxFileMB
     if (st.size > maxMB * 1024 * 1024) throw new Error(`文件超过 ${maxMB} MB 上限（${st.size} bytes）`)
-    // Jail: never ship anything under <dataRoot>/agent (auth.json, models.json,
-    // every pack's config.json).
+    // Jail: never ship anything under agent / bots(channels, credentials).
     if (isDeniedSendPath(filePath, deps.dataRoot)) {
-      throw new Error('拒绝发送 dataRoot/agent 下的文件（可能包含密钥）')
+      throw new Error('拒绝发送包含密钥或渠道凭据目录下的文件')
     }
 
     const result = await sendMediaFile({

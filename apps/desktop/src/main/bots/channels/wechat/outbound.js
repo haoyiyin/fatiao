@@ -39,22 +39,31 @@ const RATE_LIMIT_MAX_MS = 15_000
 
 /**
  * True when a local path must never leave the machine: anything under
- * `<dataRoot>/agent` (auth.json / models.json / plugins/<slug>/config.json and
- * every other pack's config). Deliberately narrow — project deliverables outside
- * dataRoot stay sendable. Symlinks are resolved before the check.
+ * `<dataRoot>/agent`, `<dataRoot>/bots/channels` or
+ * `<dataRoot>/bots/credentials` (credentials, bindings, channel stores). Project
+ * deliverables and `<dataRoot>/sessions/<sid>/...` stay sendable. Symlinks are
+ * resolved before the check.
  */
 export function isDeniedSendPath(filePath, dataRoot) {
   if (!filePath || !dataRoot) return false
   try {
     const real = realpathSync(String(filePath))
-    let root = resolve(String(dataRoot), 'agent')
-    try {
-      root = realpathSync(root)
-    } catch {
-      /* root may not exist yet */
+    const base = String(dataRoot)
+    const deniedRoots = [
+      resolve(base, 'agent'),
+      resolve(base, 'bots', 'channels'),
+      resolve(base, 'bots', 'credentials'),
+    ]
+    for (let root of deniedRoots) {
+      try {
+        root = realpathSync(root)
+      } catch {
+        /* root may not exist yet */
+      }
+      const prefix = root.endsWith(sep) ? root : root + sep
+      if (real === root || real.startsWith(prefix)) return true
     }
-    const prefix = root.endsWith(sep) ? root : root + sep
-    return real === root || real.startsWith(prefix)
+    return false
   } catch {
     return false
   }
