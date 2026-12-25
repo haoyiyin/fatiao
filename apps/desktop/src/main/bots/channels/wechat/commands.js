@@ -9,21 +9,25 @@
 // Everything is injected (config, session lookup, the sender) so the module has
 // no imports from index.js and stays unit-testable.
 
+import {
+  formatHelpText,
+  formatNewSessionReply,
+  formatProgressLabel,
+  formatStatusReply,
+  formatStopReply,
+  formatUnboundNewSessionReply,
+  formatUnboundStopReply,
+  readChannelUiLocale,
+} from '../channelCopy.js'
 import { readSession, writeSession } from './sessionmap.js'
 
 const TYPING_TICKET_TTL_MS = 8 * 60 * 1000
 
-export const HELP_TEXT = [
-  '可用命令：',
-  '/new — 开启新会话',
-  '/status — 查看渠道状态',
-  '/stop — 停止当前任务',
-  '/help — 本说明',
-].join('\n')
+export const HELP_TEXT = formatHelpText('zh')
 
 /** 过程消息 level as the agent page words it. */
-export function progressLabel(level) {
-  return level === 'chat' ? '只发进度' : level === 'verbose' ? '详细（每步）' : '只发最终回复'
+export function progressLabel(level, locale) {
+  return formatProgressLabel(level, locale)
 }
 
 /**
@@ -83,29 +87,32 @@ export function createCommands(deps) {
   async function handleCommand({ cfg, peer, text, agent = null, roomKey = null }) {
     const cmd = String(text).trim().toLowerCase().split(/\s+/)[0]
     if (!['/new', '/reset', '/status', '/stop', '/help'].includes(cmd)) return false
+    const locale = readChannelUiLocale()
     const sessionId = roomKey ? sessionIdFor(roomKey, channel) : ''
     let replyText = ''
     if (cmd === '/new' || cmd === '/reset') {
       if (!roomKey) {
-        replyText = '这个 Bot 还没绑定智能体，先在发条里完成绑定，再开新会话。'
+        replyText = formatUnboundNewSessionReply(locale)
       } else {
         rotateRoom(roomKey, channel)
-        replyText = '已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。'
+        replyText = formatNewSessionReply(locale)
       }
     } else if (cmd === '/status') {
-      const st = cfg.enabled ? '' : '（渠道当前已关闭）'
-      replyText = [
-        `Bot：微信（单聊）`,
-        `智能体：${agent ? agent.name || agent.id : '未绑定'}`,
-        `状态：${stateLabel()}${st}`,
-        `过程消息：${progressLabel(progressLevelFor(agent))}`,
-        cfg.accountId ? `账号：${cfg.accountId}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
+      replyText = formatStatusReply(
+        {
+          channel: 'wechat',
+          agentName: agent ? agent.name || agent.id : '',
+          state: stateLabel(),
+          statusField: 'status',
+          channelDisabled: !cfg.enabled,
+          progressLevel: progressLevelFor(agent),
+          accountId: cfg.accountId || '',
+        },
+        locale,
+      )
     } else if (cmd === '/stop') {
       if (!sessionId) {
-        replyText = '这个 Bot 还没绑定智能体，当前没有在跑的任务。'
+        replyText = formatUnboundStopReply(locale)
       } else {
         let stopped = false
         try {
@@ -114,10 +121,10 @@ export function createCommands(deps) {
         } catch (e) {
           warn(`/stop failed: ${e instanceof Error ? e.message : String(e)}`)
         }
-        replyText = stopped ? '已停止当前任务。' : '当前没有在跑的任务。'
+        replyText = formatStopReply(stopped, locale)
       }
     } else {
-      replyText = HELP_TEXT
+      replyText = formatHelpText(locale)
     }
     await reply(cfg, peer, sessionId, replyText)
     return true

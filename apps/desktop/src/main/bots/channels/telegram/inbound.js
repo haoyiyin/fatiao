@@ -35,6 +35,7 @@ import {
   getFile as defaultGetFile,
 } from './outbound.js'
 import { isMainChatId } from '../registry.js'
+import { formatChannelFailureNotice, formatSharedMainSessionNotice } from '../channelCopy.js'
 
 export const DELIVERED_MAX = 500
 
@@ -302,7 +303,7 @@ export function createInboundPipeline(deps) {
         token: bot.secret.token,
         chatId: room.chatId,
         messageThreadId: room.messageThreadId,
-        text: `处理失败，请稍后重试（${truncateReason(err)}）`,
+        text: formatChannelFailureNotice(truncateReason(err)),
         replyToMessageId: replyTo,
         chunkChars: bot.chunkChars,
         chunkDelayMs: bot.chunkDelayMs,
@@ -542,7 +543,7 @@ export function createInboundPipeline(deps) {
                 token: bot.secret.token,
                 chatId: room.chatId,
                 messageThreadId: room.messageThreadId,
-                text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+                text: formatSharedMainSessionNotice(),
                 replyToMessageId: Number(msg?.message_id) || 0,
                 chunkChars: bot.chunkChars,
                 chunkDelayMs: bot.chunkDelayMs,

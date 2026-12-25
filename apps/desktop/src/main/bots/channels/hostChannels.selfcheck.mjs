@@ -2629,6 +2629,418 @@ await check('H6 WeChat inbound media sniffs image extensions and preserves non-i
   assert.equal(fileLanding.result.attachments[0].name, 'original.jpg', 'non-image kind must keep its filename')
 })
 
+await check('I1 channelCopy localizes cancellation/failure/shared/help/commands across all nine locales', async () => {
+  const copy = await import(pathToFileURL(join(HERE, 'channelCopy.js')).href)
+  assert.deepEqual(copy.SUPPORTED_CHANNEL_LOCALES, ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'])
+  assert.equal(copy.normalizeChannelLocale('zh-Hant'), 'zh-hant')
+  assert.equal(copy.normalizeChannelLocale('zh_TW'), 'zh-hant')
+  assert.equal(copy.normalizeChannelLocale('zh-HK'), 'zh-hant')
+  assert.equal(copy.normalizeChannelLocale('zh-CN'), 'zh')
+  assert.equal(copy.normalizeChannelLocale('zh-Hans'), 'zh')
+  assert.equal(copy.normalizeChannelLocale('en-US'), 'en')
+  assert.equal(copy.normalizeChannelLocale('ja-JP'), 'ja')
+  assert.equal(copy.normalizeChannelLocale('ko_KR'), 'ko')
+  assert.equal(copy.normalizeChannelLocale('ru-RU'), 'ru')
+  assert.equal(copy.normalizeChannelLocale('vi-VN'), 'vi')
+  assert.equal(copy.normalizeChannelLocale('ar-SA'), 'ar')
+  assert.equal(copy.normalizeChannelLocale('es-MX'), 'es')
+  assert.equal(copy.normalizeChannelLocale(''), 'zh')
+  assert.equal(copy.normalizeChannelLocale('xx-YY'), 'zh')
+
+  const expectedCancelled = {
+    zh: '任务已取消。',
+    'zh-hant': '任務已取消。',
+    en: 'Task cancelled.',
+    ja: 'タスクをキャンセルしました。',
+    ko: '작업이 취소되었습니다.',
+    ru: 'Задача отменена.',
+    vi: 'Đã hủy tác vụ.',
+    ar: 'تم إلغاء المهمة.',
+    es: 'Tarea cancelada.',
+  }
+  const nonCjk = new Set(['en', 'ko', 'ru', 'vi', 'ar', 'es'])
+  const cjk = /[\u4e00-\u9fff]/
+
+  for (const loc of copy.SUPPORTED_CHANNEL_LOCALES) {
+    for (const reason of ['cancelled', 'Request was aborted.', 'operation aborted', 'E_CANCELLED', 'canceled', 'Aborted。']) {
+      assert.equal(copy.isCancelledReason(reason), true, `${loc}: ${reason} must be recognized as cancelled`)
+      assert.equal(
+        copy.formatChannelFailureNotice(reason, loc),
+        expectedCancelled[loc],
+        `${loc}: ${reason} must return clean cancellation copy`,
+      )
+    }
+    assert.equal(copy.isCancelledReason('upstream 502'), false)
+
+    const failure = copy.formatChannelFailureNotice('upstream 502', loc)
+    assert.ok(failure.includes('upstream 502'), `${loc}: failure notice must include the reason`)
+    assert.ok(!failure.includes('{reason}'), `${loc}: failure notice must interpolate the reason`)
+    assert.notEqual(failure, expectedCancelled[loc], `${loc}: failure notice must differ from cancellation copy`)
+
+    const plain = copy.formatChannelFailureNotice('', loc)
+    assert.ok(plain.trim().length > 0, `${loc}: empty-reason failure notice must be non-empty`)
+    assert.ok(!/[（(]\s*[)）]/.test(plain), `${loc}: empty reason must not leave empty parentheses`)
+    assert.ok(!plain.includes('{reason}'), `${loc}: empty reason must not leave a placeholder`)
+
+    const texts = {
+      shared: copy.formatSharedMainSessionNotice(loc),
+      help: copy.formatHelpText(loc),
+      newSession: copy.formatNewSessionReply(loc),
+      unboundNew: copy.formatUnboundNewSessionReply(loc),
+      stopTrue: copy.formatStopReply(true, loc),
+      stopFalse: copy.formatStopReply(false, loc),
+      unboundStop: copy.formatUnboundStopReply(loc),
+      qqStatus: copy.formatStatusReply(
+        {
+          botDisplay: 'Bot A',
+          agentName: 'Agent A',
+          state: 'online',
+          statusField: 'connection',
+          progressLevel: 'chat',
+          queueCount: 2,
+          noMessages: true,
+          lastError: 'boom',
+        },
+        loc,
+      ),
+      tgStatus: copy.formatStatusReply(
+        {
+          botDisplay: 'TG (@bot)',
+          agentName: '',
+          state: 'connected',
+          statusField: 'status',
+          progressLevel: 'verbose',
+          userId: 99,
+          username: 'u',
+        },
+        loc,
+      ),
+      wxStatus: copy.formatStatusReply(
+        {
+          channel: 'wechat',
+          state: 'disabled',
+          statusField: 'status',
+          progressLevel: 'off',
+          channelDisabled: true,
+          accountId: 'acc-1',
+        },
+        loc,
+      ),
+      progressChat: copy.formatProgressLabel('chat', loc),
+      progressVerbose: copy.formatProgressLabel('verbose', loc),
+      progressOff: copy.formatProgressLabel('off', loc),
+      stateOnline: copy.formatStateLabel('online', loc),
+      stateWechat: copy.formatStateLabel('waiting-qr', loc),
+      unknownState: copy.formatStateLabel('', loc),
+    }
+    for (const [key, value] of Object.entries(texts)) {
+      assert.ok(typeof value === 'string' && value.trim().length > 0, `${loc}/${key} must be non-empty`)
+      if (nonCjk.has(loc)) {
+        assert.equal(cjk.test(value), false, `${loc}/${key} must not contain CJK: ${value}`)
+      }
+    }
+    assert.equal(texts.help.split('\n').length, 5, `${loc}: /help must be five lines`)
+    for (const token of ['/new', '/status', '/stop', '/help']) {
+      assert.ok(texts.help.includes(token), `${loc}: /help must mention ${token}`)
+    }
+    assert.ok(texts.qqStatus.includes('Bot A'), `${loc}: QQ status must include the bot display`)
+    assert.ok(texts.tgStatus.includes('99'), `${loc}: Telegram status must include the user id`)
+    assert.ok(texts.tgStatus.includes('@u'), `${loc}: Telegram status must include the username`)
+    assert.ok(texts.wxStatus.includes('acc-1'), `${loc}: WeChat status must include the account id`)
+
+    if (loc === 'zh') {
+      assert.equal(
+        texts.help,
+        ['可用命令：', '/new — 开启新会话', '/status — 查看渠道状态', '/stop — 停止当前任务', '/help — 本说明'].join('\n'),
+      )
+      assert.ok(texts.unboundNew.includes('发条'), 'zh unbound /new must use 发条')
+    } else if (loc === 'zh-hant') {
+      assert.ok(texts.unboundNew.includes('發條'), 'zh-hant unbound /new must use 發條')
+    } else {
+      assert.ok(texts.unboundNew.includes('Fatiao'), `${loc}: unbound /new must use Fatiao`)
+    }
+    if (loc === 'ja') {
+      assert.ok(texts.unboundNew.includes('Fatiao'), 'ja unbound /new must use Fatiao')
+      assert.ok(!texts.unboundNew.includes('発条'), 'ja must never use 発条')
+    }
+  }
+})
+
+await check('I2 live ui-locale file switch updates replyFailure and commands.handleCommand in qq/telegram/wechat', async () => {
+  const copy = await import(pathToFileURL(join(HERE, 'channelCopy.js')).href)
+  const qqInbound = await import(pathToFileURL(join(HERE, 'qq', 'inbound.js')).href)
+  const tgInbound = await import(pathToFileURL(join(HERE, 'telegram', 'inbound.js')).href)
+  const wxInbound = await import(pathToFileURL(join(HERE, 'wechat', 'inbound.js')).href)
+  const qqCommands = await import(pathToFileURL(join(HERE, 'qq', 'commands.js')).href)
+  const tgCommands = await import(pathToFileURL(join(HERE, 'telegram', 'commands.js')).href)
+  const wxCommands = await import(pathToFileURL(join(HERE, 'wechat', 'commands.js')).href)
+  const qqHttp = await import(pathToFileURL(join(HERE, 'qq', 'http.js')).href)
+  const qqOpenapi = await import(pathToFileURL(join(HERE, 'qq', 'openapi.js')).href)
+
+  const root = mkroot('fatiao-chan-locale-')
+  const localeFile = join(root, 'ui-locale')
+  const oldDataRoot = process.env.FATIAO_DATA_ROOT
+  const oldUiLocale = process.env.FATIAO_UI_LOCALE
+  process.env.FATIAO_DATA_ROOT = root
+  delete process.env.FATIAO_UI_LOCALE
+
+  const qqSent = []
+  const tgSent = []
+  const wxSent = []
+
+  qqHttp.setTransportForTest(async (req) => {
+    const url = String(req.url || '')
+    const raw =
+      typeof req.body === 'string'
+        ? req.body
+        : Buffer.isBuffer(req.body)
+          ? req.body.toString('utf8')
+          : String(req.body ?? '')
+    let parsed = null
+    try {
+      parsed = raw ? JSON.parse(raw) : null
+    } catch {
+      parsed = null
+    }
+    if (url.includes('/app/getAppAccessToken')) return fakeJsonResponse({ access_token: 'tok-locale', expires_in: 7200 })
+    if (typeof parsed?.content === 'string') qqSent.push(parsed.content)
+    return fakeJsonResponse({ id: 'm-locale' })
+  })
+  qqOpenapi.clearTokenCache()
+
+  const qqIn = qqInbound.createInboundPipeline({
+    channel: 'qq',
+    readConfig: () => ({ enabled: true, baseUrl: 'https://api.example.test' }),
+    botCreds: () => ({ baseUrl: 'https://api.example.test', appId: 'app-locale', appSecret: 'sec-locale' }),
+    sendText: async (arg) => {
+      qqSent.push(arg.text)
+    },
+    warn: () => {},
+  })
+  const tgIn = tgInbound.createInboundPipeline({
+    channel: 'telegram',
+    readConfig: () => ({ enabled: true, baseUrl: 'https://api.telegram.org' }),
+    sendText: async (arg) => {
+      tgSent.push(arg.text)
+    },
+    warn: () => {},
+  })
+  const wxIn = wxInbound.createInboundPipeline({
+    channel: 'wechat',
+    botId: 'account',
+    dataDir: root,
+    readConfig: () => ({ enabled: true, baseUrl: 'https://ilink.example.test' }),
+    readAccount: () => ({ userId: 'owner' }),
+    sendText: async (arg) => {
+      wxSent.push(arg.text)
+    },
+    warn: () => {},
+  })
+
+  const qqCmd = qqCommands.createCommands({
+    channel: 'qq',
+    dataDir: () => root,
+    readConfig: () => ({ enabled: true, baseUrl: 'https://api.example.test' }),
+    sessionIdFor: (roomKey) => `sid:${roomKey}`,
+    rotateRoom: () => {},
+    botState: () => ({}),
+    connState: () => ({ status: 'online' }),
+    progressLevelFor: () => 'off',
+    cancelAgent: async () => ({ ok: true }),
+    botCreds: () => ({ baseUrl: 'https://api.example.test', appId: 'app-locale', appSecret: 'sec-locale' }),
+    readSession: () => null,
+    warn: () => {},
+  })
+  const tgCmd = tgCommands.createCommands({
+    channel: 'telegram',
+    readConfig: () => ({ enabled: true, baseUrl: 'https://api.telegram.org' }),
+    sessionIdFor: (roomKey) => `sid:${roomKey}`,
+    rotateRoom: () => {},
+    botState: () => 'connected',
+    progressLevelFor: () => 'off',
+    cancelAgent: async () => ({ ok: true }),
+    sendText: async (arg) => {
+      tgSent.push(arg.text)
+    },
+    sendChatAction: async () => {},
+    warn: () => {},
+  })
+  const wxCmd = wxCommands.createCommands({
+    channel: 'wechat',
+    dataDir: root,
+    sessionIdFor: (roomKey) => `sid:${roomKey}`,
+    rotateRoom: () => {},
+    stateLabel: () => 'connected',
+    progressLevelFor: () => 'off',
+    cancelAgent: async () => ({ ok: true }),
+    sendText: async (arg) => {
+      wxSent.push(arg.text)
+    },
+    sendTyping: async () => {},
+    fetchTypingTicket: async () => '',
+    warn: () => {},
+  })
+
+  try {
+    for (const loc of ['en', 'ja', 'zh']) {
+      writeFileSync(localeFile, loc, 'utf8')
+
+      // ── replyFailure: cancellation and failure notices read the live locale ──
+      const qqBot = { id: 'b1', label: 'Bot', enabled: true, chunkChars: 500, chunkDelayMs: 0 }
+      const qqEv = { scope: 'c2c', peer: 'u:1' }
+      qqSent.length = 0
+      await qqIn.replyFailure(qqBot, qqEv, new Error('Request was aborted.'))
+      assert.equal(qqSent.at(-1), copy.formatChannelFailureNotice('Request was aborted.', loc), `qq replyFailure cancelled ${loc}`)
+      qqSent.length = 0
+      await qqIn.replyFailure(qqBot, qqEv, new Error('upstream 502'))
+      assert.equal(qqSent.at(-1), copy.formatChannelFailureNotice('upstream 502', loc), `qq replyFailure failed ${loc}`)
+
+      const tgBot = { id: 'b1', secret: { token: 'tok' }, chunkChars: 500, chunkDelayMs: 0 }
+      const tgRoom = { chatId: '42', messageThreadId: 0 }
+      tgSent.length = 0
+      await tgIn.replyFailure(tgBot, tgRoom, new Error('Request was aborted.'), 0)
+      assert.equal(tgSent.at(-1), copy.formatChannelFailureNotice('Request was aborted.', loc), `telegram replyFailure cancelled ${loc}`)
+      tgSent.length = 0
+      await tgIn.replyFailure(tgBot, tgRoom, new Error('upstream 502'), 0)
+      assert.equal(tgSent.at(-1), copy.formatChannelFailureNotice('upstream 502', loc), `telegram replyFailure failed ${loc}`)
+
+      const wxCfg = { enabled: true, botToken: 'tok', baseUrl: 'https://ilink.example.test', chunkChars: 500, chunkDelayMs: 0 }
+      wxSent.length = 0
+      await wxIn.replyFailure(wxCfg, 'peer-1', new Error('Request was aborted.'))
+      assert.equal(wxSent.at(-1), copy.formatChannelFailureNotice('Request was aborted.', loc), `wechat replyFailure cancelled ${loc}`)
+      wxSent.length = 0
+      await wxIn.replyFailure(wxCfg, 'peer-1', new Error('upstream 502'))
+      assert.equal(wxSent.at(-1), copy.formatChannelFailureNotice('upstream 502', loc), `wechat replyFailure failed ${loc}`)
+
+      // ── commands.handleCommand: /help /new /status /stop follow the live locale ──
+      qqSent.length = 0
+      await qqCmd.handleCommand(qqBot, { ...qqEv, text: '/help', msgId: '', receivedAt: Date.now() }, { name: 'Agent' }, 'room')
+      assert.equal(qqSent.at(-1), copy.formatHelpText(loc), `qq /help ${loc}`)
+      qqSent.length = 0
+      await qqCmd.handleCommand(qqBot, { ...qqEv, text: '/new', msgId: '', receivedAt: Date.now() }, { name: 'Agent' }, 'room')
+      assert.equal(qqSent.at(-1), copy.formatNewSessionReply(loc), `qq /new ${loc}`)
+      qqSent.length = 0
+      await qqCmd.handleCommand(qqBot, { ...qqEv, text: '/status', msgId: '', receivedAt: Date.now() }, { name: 'Agent' }, 'room')
+      assert.equal(
+        qqSent.at(-1),
+        copy.formatStatusReply(
+          {
+            botDisplay: 'Bot',
+            agentName: 'Agent',
+            state: 'online',
+            statusField: 'connection',
+            progressLevel: 'off',
+            queueCount: 0,
+            noMessages: true,
+            lastError: '',
+          },
+          loc,
+        ),
+        `qq /status ${loc}`,
+      )
+      qqSent.length = 0
+      await qqCmd.handleCommand(qqBot, { ...qqEv, text: '/stop', msgId: '', receivedAt: Date.now() }, { name: 'Agent' }, 'room')
+      assert.equal(qqSent.at(-1), copy.formatStopReply(true, loc), `qq /stop ${loc}`)
+
+      tgSent.length = 0
+      await tgCmd.handleCommand(
+        { id: 'b1', label: 'Bot', botUsername: 'tgbot', secret: { token: 'tok' }, chunkChars: 500, chunkDelayMs: 0 },
+        tgRoom,
+        { command: '/help' },
+        { message_id: 7, from: { id: 99, username: 'u' } },
+        { name: 'Agent' },
+        'room',
+      )
+      assert.equal(tgSent.at(-1), copy.formatHelpText(loc), `telegram /help ${loc}`)
+      tgSent.length = 0
+      await tgCmd.handleCommand(
+        { id: 'b1', label: 'Bot', botUsername: 'tgbot', secret: { token: 'tok' }, chunkChars: 500, chunkDelayMs: 0 },
+        tgRoom,
+        { command: '/new' },
+        { message_id: 7, from: { id: 99, username: 'u' } },
+        { name: 'Agent' },
+        'room',
+      )
+      assert.equal(tgSent.at(-1), copy.formatNewSessionReply(loc), `telegram /new ${loc}`)
+      tgSent.length = 0
+      await tgCmd.handleCommand(
+        { id: 'b1', label: 'Bot', botUsername: 'tgbot', secret: { token: 'tok' }, chunkChars: 500, chunkDelayMs: 0 },
+        tgRoom,
+        { command: '/status' },
+        { message_id: 7, from: { id: 99, username: 'u' } },
+        { name: 'Agent' },
+        'room',
+      )
+      assert.equal(
+        tgSent.at(-1),
+        copy.formatStatusReply(
+          {
+            botDisplay: 'Bot (@tgbot)',
+            agentName: 'Agent',
+            state: 'connected',
+            statusField: 'status',
+            progressLevel: 'off',
+            userId: '99',
+            username: 'u',
+            lastError: '',
+          },
+          loc,
+        ),
+        `telegram /status ${loc}`,
+      )
+      tgSent.length = 0
+      await tgCmd.handleCommand(
+        { id: 'b1', label: 'Bot', botUsername: 'tgbot', secret: { token: 'tok' }, chunkChars: 500, chunkDelayMs: 0 },
+        tgRoom,
+        { command: '/stop' },
+        { message_id: 7, from: { id: 99, username: 'u' } },
+        { name: 'Agent' },
+        'room',
+      )
+      assert.equal(tgSent.at(-1), copy.formatStopReply(true, loc), `telegram /stop ${loc}`)
+
+      const wxCmdCfg = { enabled: true, botToken: 'tok', baseUrl: 'https://ilink.example.test', chunkChars: 500, chunkDelayMs: 0, accountId: 'acc-1' }
+      wxSent.length = 0
+      await wxCmd.handleCommand({ cfg: wxCmdCfg, peer: 'peer-1', text: '/help', agent: { name: 'Agent' }, roomKey: 'room' })
+      assert.equal(wxSent.at(-1), copy.formatHelpText(loc), `wechat /help ${loc}`)
+      wxSent.length = 0
+      await wxCmd.handleCommand({ cfg: wxCmdCfg, peer: 'peer-1', text: '/new', agent: { name: 'Agent' }, roomKey: 'room' })
+      assert.equal(wxSent.at(-1), copy.formatNewSessionReply(loc), `wechat /new ${loc}`)
+      wxSent.length = 0
+      await wxCmd.handleCommand({ cfg: wxCmdCfg, peer: 'peer-1', text: '/new', agent: { name: 'Agent' }, roomKey: null })
+      assert.equal(wxSent.at(-1), copy.formatUnboundNewSessionReply(loc), `wechat unbound /new ${loc}`)
+      wxSent.length = 0
+      await wxCmd.handleCommand({ cfg: wxCmdCfg, peer: 'peer-1', text: '/status', agent: { name: 'Agent' }, roomKey: 'room' })
+      assert.equal(
+        wxSent.at(-1),
+        copy.formatStatusReply(
+          {
+            channel: 'wechat',
+            agentName: 'Agent',
+            state: 'connected',
+            statusField: 'status',
+            channelDisabled: false,
+            progressLevel: 'off',
+            accountId: 'acc-1',
+          },
+          loc,
+        ),
+        `wechat /status ${loc}`,
+      )
+      wxSent.length = 0
+      await wxCmd.handleCommand({ cfg: wxCmdCfg, peer: 'peer-1', text: '/stop', agent: { name: 'Agent' }, roomKey: 'room' })
+      assert.equal(wxSent.at(-1), copy.formatStopReply(true, loc), `wechat /stop ${loc}`)
+    }
+  } finally {
+    if (oldDataRoot === undefined) delete process.env.FATIAO_DATA_ROOT
+    else process.env.FATIAO_DATA_ROOT = oldDataRoot
+    if (oldUiLocale === undefined) delete process.env.FATIAO_UI_LOCALE
+    else process.env.FATIAO_UI_LOCALE = oldUiLocale
+    qqOpenapi.clearTokenCache()
+    qqHttp.setTransportForTest(undefined)
+  }
+})
+
 await manager.shutdownChannelManager()
 cleanup()
 

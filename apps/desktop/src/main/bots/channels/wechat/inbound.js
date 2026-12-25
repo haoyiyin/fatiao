@@ -19,6 +19,7 @@ import { CDN_BASE_URL, DedupeWindow, ITEM_FILE, ITEM_IMAGE, ITEM_TEXT, ITEM_VIDE
 import { downloadAndDecryptMedia } from './ilink.js'
 import { readSession, writeSession } from './sessionmap.js'
 import { isMainChatId } from '../registry.js'
+import { formatChannelFailureNotice, formatSharedMainSessionNotice } from '../channelCopy.js'
 
 export const DELIVERED_MAX = 500
 
@@ -402,7 +403,7 @@ export function createInboundPipeline(deps) {
         baseUrl: cfg.baseUrl,
         token: cfg.botToken,
         peer,
-        text: `处理失败，请稍后重试（${truncateReason(err)}）`,
+        text: formatChannelFailureNotice(truncateReason(err)),
         chunkChars: cfg.chunkChars,
         chunkDelayMs: cfg.chunkDelayMs,
         botAgent: cfg.botAgent || undefined,
@@ -526,7 +527,7 @@ export function createInboundPipeline(deps) {
               token: cfg.botToken,
               peer,
               contextToken: String(session?.lastContextToken || '') || undefined,
-              text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+              text: formatSharedMainSessionNotice(),
               chunkChars: cfg.chunkChars,
               chunkDelayMs: cfg.chunkDelayMs,
               botAgent: cfg.botAgent || undefined,

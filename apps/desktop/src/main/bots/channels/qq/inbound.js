@@ -24,6 +24,7 @@ import { extname, join } from 'node:path'
 
 import { clockTitle, dedupeKey, normalizeEvent } from './protocol.js'
 import { isMainChatId } from '../registry.js'
+import { formatChannelFailureNotice, formatSharedMainSessionNotice } from '../channelCopy.js'
 
 /** Content-type → extension for inbound attachments without a filename. */
 const EXT_BY_CONTENT_TYPE = {
@@ -153,7 +154,7 @@ export function createInboundPipeline(deps) {
         creds: deps.botCreds(bot, cfg.baseUrl),
         scope: ev.scope,
         peer: String(ev.peer || '').replace(/^[ug]:/, ''),
-        text: `处理失败，请稍后重试（${truncateReason(err)}）`,
+        text: formatChannelFailureNotice(truncateReason(err)),
         chunkChars: bot.chunkChars,
         chunkDelayMs: bot.chunkDelayMs,
         log: () => {},
@@ -282,7 +283,7 @@ export function createInboundPipeline(deps) {
             ...(creds ? { creds } : {}),
             scope: ev.scope,
             peer: String(ev.peer || '').replace(/^[ug]:/, ''),
-            text: '当前渠道与桌面端共用主会话，不会新建独立会话。',
+            text: formatSharedMainSessionNotice(),
             chunkChars: bot.chunkChars,
             chunkDelayMs: bot.chunkDelayMs,
             log: () => {},
