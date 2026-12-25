@@ -190,6 +190,46 @@ export type FatiaoSharingTransferItem = {
   createdAt: string
 }
 
+export type DesktopSharingConfig = {
+  enabled: boolean
+  pausedProviders: Record<string, boolean>
+  excludedModels: Record<string, string[]>
+  providerLimits?: Record<string, ProviderSharingLimits>
+}
+
+export type DesktopReportedModel = {
+  id: string
+  displayName?: string
+  enabled: boolean
+  coolingDown?: boolean
+}
+
+export type DesktopReportedProvider = {
+  providerId: string
+  displayName: string
+  maskedAccount?: string
+  signedIn: boolean
+  state: SharingProviderDisplayState | 'signed_out'
+  paused: boolean
+  autoPauseReason?: string
+  autoResumeAt?: string
+  models: DesktopReportedModel[]
+  maxConcurrency: number
+  maxRpm: number
+}
+
+export type DesktopReportedInventory = {
+  reportedAt: string
+  appliedConfigVersion: number
+  localEnabled: boolean
+  providers: DesktopReportedProvider[]
+}
+
+export type RemoteDesiredConfigPayload = {
+  configVersion: number
+  desiredConfig: DesktopSharingConfig
+}
+
 export type FatiaoSharingStatusSnapshot = {
   fatiaoSignedIn: boolean
   desktopSharingEnabled: boolean

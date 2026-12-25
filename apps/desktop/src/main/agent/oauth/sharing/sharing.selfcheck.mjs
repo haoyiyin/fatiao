@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
-import { SharingManager, DesktopSyncError, usdDecimalToUnits, unitsToUsd8, fatiaoWsUrlFromOrigin, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
+import { SharingManager, DesktopSyncError, usdDecimalToUnits, unitsToUsd8, fatiaoWsUrlFromOrigin, maskAccountLabel, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
 
@@ -605,9 +605,13 @@ try {
   eq(mgr.getMappings().length, 4)
   // sync payload: exact keys, object models, dedup + maxConcurrency
   const syncBody = syncBodies[syncBodies.length - 1]
-  deep(Object.keys(syncBody).sort(), ['deviceId', 'enabled', 'models', 'rotateCredential'])
+  deep(Object.keys(syncBody).sort(), ['appliedConfigVersion', 'deviceId', 'enabled', 'inventory', 'localConfig', 'localConfigVersion', 'models', 'rotateCredential'])
   eq(syncBody.enabled, true)
   eq(syncBody.rotateCredential, false)
+  eq(syncBody.appliedConfigVersion, settings.configVersion)
+  eq(syncBody.localConfigVersion, settings.configVersion)
+  eq(syncBody.localConfig.enabled, true)
+  ok(syncBody.inventory && Array.isArray(syncBody.inventory.providers), 'sync includes sanitized inventory')
   eq(syncBody.models.length, 3)
   const sonnetModel = syncBody.models.find((m) => m.modelId === 'claude-sonnet-4.6')
   ok(sonnetModel, 'claude-sonnet model included')
@@ -4597,6 +4601,581 @@ function autoMsgsOpen(msgs) {
     ok(synced.models.some((m) => m.modelId === 'model-b'), 'quota-wired partial provider remaining model synced')
     ok(!synced.models.some((m) => m.modelId === 'model-a'), 'quota-wired partial provider excluded model not synced')
   })
+}
+
+
+// ── remote sharing config sync + sanitized local inventory (issue #162) ──
+{
+  const RC_NOW = Date.parse('2026-08-01T00:00:00.000Z')
+  const rcJson = (obj, status = 200) => new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+  const RC_CATALOG = [
+    { id: 'ds-model', displayName: 'DeepSeek Model' },
+    { id: 'gpt-a', displayName: 'GPT A' },
+    { id: 'gpt-b', displayName: 'GPT B' },
+    { id: 'ag-model', displayName: 'AG Model' },
+    { id: 'kimi-model', displayName: 'Kimi Model' },
+    { id: 'minimax-model', displayName: 'MiniMax Model' },
+    { id: 'grok-model', displayName: 'Grok Model' },
+    { id: 'omp-model', displayName: 'OMP Model' },
+  ]
+  const RC_PROVIDERS = [
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, accountLabel: 'alice@example.com', defaultApi: 'anthropic-messages' },
+    { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, accountLabel: 'sk-SECRET_ABC', defaultApi: 'openai-responses' },
+    { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, accountLabel: 'gho_SECRETGH', defaultApi: 'openai-completions' },
+  ]
+  const RC_MODELS = {
+    'deepseek-oauth': [{ id: 'ds-model', api: 'anthropic-messages' }],
+    'chatgpt-api': [{ id: 'gpt-a', api: 'openai-responses' }, { id: 'gpt-b', api: 'openai-responses' }],
+    'google-antigravity-acp': [{ id: 'ag-model', api: 'openai-completions' }],
+  }
+
+  function makeRemoteFixture(cfg = {}) {
+    const creds = new Map([
+      ['fatiaoai-sharing-node', { type: 'oauth', access: 'fatiao_node_RC_SECRET', extra: { nodePublicId: 'fpn_desktop_rc-device' } }],
+    ])
+    let settings = {
+      configVersion: cfg.configVersion ?? 0,
+      enabled: cfg.enabled ?? true,
+      deviceId: 'rc-device',
+      pausedProviders: { ...(cfg.pausedProviders ?? {}) },
+      excludedModels: { ...(cfg.excludedModels ?? {}) },
+      providerAutoPause: { ...(cfg.providerAutoPause ?? {}) },
+      maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+      providerLimits: { ...(cfg.providerLimits ?? {}) },
+      ...(cfg.chatgptDowngrade ? { chatgptDowngrade: { ...cfg.chatgptDowngrade } } : {}),
+    }
+    const providers = cfg.providers ?? RC_PROVIDERS
+    const adapterModels = cfg.adapterModels ?? RC_MODELS
+    const catalog = cfg.catalog ?? RC_CATALOG
+    const syncBodies = []
+    const emitted = []
+    let now = cfg.now ?? RC_NOW
+    let syncResponse = cfg.syncResponse ?? ((body) => ({
+      nodePublicId: `fpn_desktop_${body.deviceId}`,
+      secret: 'fatiao_node_RC_SECRET',
+      nodeId: 'rc-node',
+    }))
+    let statusResponse = cfg.statusResponse ?? { sharableModels: catalog, payouts: [], transfers: [], giftCards: [] }
+    let statusCalls = 0
+    class RCWs {
+      static instances = []
+      constructor() {
+        this.readyState = 1
+        RCWs.instances.push(this)
+      }
+      addEventListener() {}
+      send() {}
+      close() { this.readyState = 3 }
+    }
+    const setSettings = (partial) => {
+      const current = settings
+      const next = { ...current, ...partial }
+      next.pausedProviders = Object.prototype.hasOwnProperty.call(partial, 'pausedProviders')
+        ? { ...(current.pausedProviders ?? {}), ...(partial.pausedProviders ?? {}) }
+        : { ...(current.pausedProviders ?? {}) }
+      next.providerAutoPause = Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')
+        ? { ...(partial.providerAutoPause ?? {}) }
+        : { ...(current.providerAutoPause ?? {}) }
+      next.excludedModels = partial.excludedModels !== undefined
+        ? { ...(partial.excludedModels ?? {}) }
+        : { ...(current.excludedModels ?? {}) }
+      settings = next
+      return settings
+    }
+    const mgr = new SharingManager({
+      dataRoot: tmpdir(),
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin: 'https://fatiaoai.example',
+      WebSocketCtor: RCWs,
+      getAccessToken: async () => ({ accessToken: 'rc-access', origin: 'https://fatiaoai.example' }),
+      listProviders: async () => providers,
+      listAdapterModels: async (id) => adapterModels[id] ?? [],
+      getCredential: async () => ({ access: 'oauth-provider-secret' }),
+      callAdapter: async () => rcJson({}),
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          statusCalls += 1
+          const payload = typeof statusResponse === 'function' ? statusResponse() : statusResponse
+          return rcJson(payload)
+        }
+        if (u.includes('/v2/provider/desktop/sync')) {
+          const body = JSON.parse(init?.body ?? '{}')
+          syncBodies.push(body)
+          const payload = await (typeof syncResponse === 'function' ? syncResponse(body) : syncResponse)
+          return rcJson(payload)
+        }
+        if (u.includes('/api/bsc/payouts')) return rcJson({ payouts: [] })
+        if (u.includes('/v2/provider/gift-cards')) return rcJson({ giftCards: [] })
+        return rcJson({})
+      },
+      getSettings: () => settings,
+      setSettings,
+      emitEvent: (payload) => emitted.push(payload),
+      nowFn: () => now,
+      backoffMs: [100000, 100000],
+      ...(cfg.getQuotaSnapshot ? { getQuotaSnapshot: cfg.getQuotaSnapshot } : {}),
+      ...(cfg.refreshProviderQuota ? { refreshProviderQuota: cfg.refreshProviderQuota } : {}),
+    })
+    return {
+      mgr,
+      syncBodies,
+      emitted,
+      creds,
+      getSettings: () => settings,
+      setNow: (v) => { now = v },
+      setSyncResponse: (v) => { syncResponse = v },
+      setStatusResponse: (v) => { statusResponse = v },
+      get statusCalls() { return statusCalls },
+      RCWs,
+    }
+  }
+  async function withRemoteFixture(cfg, fn) {
+    const fx = makeRemoteFixture(cfg)
+    try {
+      return await fn(fx)
+    } finally {
+      await fx.mgr.dispose().catch(() => {})
+    }
+  }
+
+  // (a) Online platform.config toggles: master off/on, provider pause/unpause,
+  // per-model exclude/include, version bumps, capability re-sync, UI status emit.
+  await withRemoteFixture({ configVersion: 5, enabled: true }, async ({ mgr, syncBodies, emitted, getSettings }) => {
+    await mgr.fetchServerStatus(true)
+    const emitBase = emitted.length
+    const syncBase = syncBodies.length
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      config_version: 6,
+      desired_config: { enabled: false, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    }))
+    eq(getSettings().configVersion, 6, 'platform.config advances configVersion')
+    eq(getSettings().enabled, false, 'platform.config master off persists')
+    ok(syncBodies.length > syncBase, 'platform.config master off resyncs capabilities')
+    const offSync = syncBodies.at(-1)
+    eq(offSync.enabled, false)
+    eq(offSync.appliedConfigVersion, 6)
+    eq(offSync.localConfig.enabled, false)
+    eq(offSync.inventory.appliedConfigVersion, 6)
+    eq(offSync.inventory.localEnabled, false)
+    deep(offSync.models, [], 'master off advertises no models')
+    ok(emitted.length > emitBase, 'platform.config emits UI status update')
+    eq(emitted.at(-1).type, 'fatiaoai_sharing_changed')
+    eq(emitted.at(-1).status.enabled, false)
+
+    const syncBefore7 = syncBodies.length
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      configVersion: 7,
+      desiredConfig: {
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': true },
+        excludedModels: { 'chatgpt-api': ['gpt-a'] },
+        providerLimits: { 'deepseek-oauth': { maxConcurrency: 9999, maxRpm: 99999 } },
+      },
+    }))
+    eq(getSettings().configVersion, 7)
+    eq(getSettings().enabled, true)
+    eq(getSettings().pausedProviders['deepseek-oauth'], true, 'remote provider pause applied')
+    deep(getSettings().excludedModels['chatgpt-api'], ['gpt-a'], 'remote per-model exclusion applied')
+    eq(getSettings().providerLimits['deepseek-oauth'].maxConcurrency, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, 'remote concurrency clamped')
+    eq(getSettings().providerLimits['deepseek-oauth'].maxRpm, DEEPSEEK_MAX_PROVIDER_RPM, 'remote rpm clamped')
+    ok(syncBodies.length > syncBefore7, 'platform.config provider/model changes resync')
+    const sync7 = syncBodies.at(-1)
+    eq(sync7.enabled, true)
+    eq(sync7.appliedConfigVersion, 7)
+    ok(!sync7.models.some((m) => m.modelId === 'ds-model'), 'paused provider models omitted from sync')
+    ok(!sync7.models.some((m) => m.modelId === 'gpt-a'), 'excluded model omitted from capability sync')
+    ok(sync7.models.some((m) => m.modelId === 'gpt-b'), 'non-excluded sibling model remains shared')
+    ok(sync7.models.some((m) => m.modelId === 'ag-model'), 'unaffected provider model remains shared')
+    eq(emitted.at(-1).status.providers.find((p) => p.providerId === 'deepseek-oauth')?.state, 'paused')
+
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      config_version: 8,
+      desired_config: { enabled: true, pausedProviders: { 'deepseek-oauth': false }, excludedModels: {}, providerLimits: {} },
+    }))
+    eq(getSettings().configVersion, 8)
+    eq(getSettings().pausedProviders['deepseek-oauth'], false, 'remote provider unpause replaces prior pause')
+    eq(getSettings().excludedModels['chatgpt-api'], undefined, 'remote exclude clear re-includes model')
+    const sync8 = syncBodies.at(-1)
+    ok(sync8.models.some((m) => m.modelId === 'ds-model'), 'unpaused provider model synced again')
+    ok(sync8.models.some((m) => m.modelId === 'gpt-a'), 're-included model synced again')
+
+    const beforeLocal = getSettings().configVersion
+    await mgr.setProviderLimits('google-antigravity-acp', { maxConcurrency: 6, maxRpm: 31 })
+    eq(getSettings().configVersion, beforeLocal + 1, 'local limit edit increments configVersion')
+    eq(syncBodies.at(-1).appliedConfigVersion, beforeLocal + 1)
+    eq(syncBodies.at(-1).localConfigVersion, beforeLocal + 1)
+    eq(syncBodies.at(-1).localConfig.providerLimits['google-antigravity-acp'].maxConcurrency, 6)
+  })
+
+  // (b) Offline reconnect convergence via platform.welcome, sync response, and status refresh.
+  await withRemoteFixture({ configVersion: 2, enabled: false }, async ({ mgr, syncBodies, getSettings }) => {
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.welcome',
+      heartbeat_interval_ms: 60000,
+      config_version: 3,
+      desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    }))
+    eq(getSettings().configVersion, 3, 'platform.welcome applies newer desired config')
+    eq(getSettings().enabled, true)
+    ok(syncBodies.some((b) => b.enabled === true && b.appliedConfigVersion === 3), 'welcome reconciliation resyncs with applied version')
+  })
+  await withRemoteFixture({ configVersion: 3, enabled: true }, async ({ mgr, syncBodies, setSyncResponse, getSettings }) => {
+    setSyncResponse({
+      nodePublicId: 'fpn_desktop_rc-device',
+      secret: 'fatiao_node_RC_SECRET',
+      nodeId: 'rc-node',
+      configVersion: 4,
+      desiredConfig: { enabled: false, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    })
+    const before = syncBodies.length
+    await mgr.sync()
+    eq(getSettings().configVersion, 4, 'sync response applies newer desired config')
+    eq(getSettings().enabled, false)
+    const offSync = syncBodies.slice(before).find((b) => b.enabled === false)
+    ok(offSync, 'sync-triggered disable reports enabled=false')
+    eq(offSync.appliedConfigVersion, 4)
+    eq(offSync.inventory.localEnabled, false)
+    ok(syncBodies.length <= before + 3, 'sync response reconciliation does not recurse')
+  })
+  await withRemoteFixture({ configVersion: 4, enabled: false }, async ({ mgr, syncBodies, setStatusResponse, getSettings }) => {
+    setStatusResponse({
+      sharableModels: RC_CATALOG,
+      node: {
+        configVersion: 5,
+        desiredConfig: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      },
+      payouts: [],
+      transfers: [],
+      giftCards: [],
+    })
+    await mgr.fetchServerStatus(true)
+    eq(getSettings().configVersion, 5, 'GET status node.desiredConfig applies newer config')
+    eq(getSettings().enabled, true)
+    ok(syncBodies.some((b) => b.enabled === true && b.appliedConfigVersion === 5))
+  })
+
+  // (c) Stale remote versions are ignored; local edits are never overwritten; concurrent updates serialize.
+  await withRemoteFixture({ configVersion: 10, enabled: true, pausedProviders: { 'deepseek-oauth': true } }, async ({ mgr, syncBodies, emitted, getSettings }) => {
+    await mgr.fetchServerStatus(true)
+    const syncCount = syncBodies.length
+    const emitCount = emitted.length
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      config_version: 10,
+      desired_config: { enabled: false, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    }))
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      config_version: 9,
+      desired_config: { enabled: false, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    }))
+    eq(getSettings().configVersion, 10)
+    eq(getSettings().enabled, true, 'stale platform.config ignored')
+    eq(getSettings().pausedProviders['deepseek-oauth'], true)
+    eq(syncBodies.length, syncCount, 'stale config triggers no sync')
+    eq(emitted.length, emitCount, 'stale config emits no status')
+
+    await mgr.setEnabled(false)
+    eq(getSettings().configVersion, 11, 'local toggle bumps configVersion')
+    const afterLocalSync = syncBodies.length
+    await mgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.config',
+      config_version: 10,
+      desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+    }))
+    eq(getSettings().enabled, false, 'stale remote cannot overwrite newer local edit')
+    eq(getSettings().configVersion, 11)
+    eq(syncBodies.length, afterLocalSync)
+
+    await Promise.all([
+      mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 12,
+        desired_config: { enabled: false, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      })),
+      mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 13,
+        desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      })),
+    ])
+    eq(getSettings().configVersion, 13, 'concurrent remote config updates converge to newest')
+    eq(getSettings().enabled, true)
+  })
+
+  // (c2) Rapid sequential platform.config frames while an earlier version is
+  // still awaiting its sync must queue, not drop the newer version.
+  {
+    let releaseV4Sync
+    const v4SyncGate = new Promise((resolve) => { releaseV4Sync = resolve })
+    let v4SyncStarted
+    const v4SyncStartedP = new Promise((resolve) => { v4SyncStarted = resolve })
+    const syncAppliedVersions = []
+    let inFlightSyncs = 0
+    let maxInFlightSyncs = 0
+    await withRemoteFixture({
+      configVersion: 3,
+      enabled: true,
+      syncResponse: async (body) => {
+        inFlightSyncs += 1
+        maxInFlightSyncs = Math.max(maxInFlightSyncs, inFlightSyncs)
+        syncAppliedVersions.push(body.appliedConfigVersion)
+        try {
+          if (body.appliedConfigVersion === 4) {
+            v4SyncStarted()
+            await v4SyncGate
+          }
+          return {
+            nodePublicId: `fpn_desktop_${body.deviceId}`,
+            secret: 'fatiao_node_RC_SECRET',
+            nodeId: 'rc-node',
+          }
+        } finally {
+          inFlightSyncs -= 1
+        }
+      },
+    }, async ({ mgr, syncBodies, getSettings }) => {
+      const v4Apply = mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 4,
+        desired_config: {
+          enabled: true,
+          pausedProviders: { 'deepseek-oauth': true },
+          excludedModels: {},
+          providerLimits: {},
+        },
+      }))
+      await v4SyncStartedP
+      eq(getSettings().configVersion, 4, 'v4 applied before its sync completes')
+      eq(getSettings().pausedProviders['deepseek-oauth'], true, 'v4 pause persisted')
+
+      // v5 arrives over the WebSocket while v4 is still awaiting sync.
+      const v5Apply = mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 5,
+        desired_config: {
+          enabled: true,
+          pausedProviders: { 'deepseek-oauth': false },
+          excludedModels: { 'chatgpt-api': ['gpt-a'] },
+          providerLimits: {},
+        },
+      }))
+      // Give any accidental concurrent application a chance to misbehave.
+      await Promise.race([
+        v5Apply.then(() => 'resolved'),
+        new Promise((resolve) => setTimeout(() => resolve('blocked'), 20)),
+      ]).then((state) => eq(state, 'blocked', 'v5 waits for v4 apply to finish'))
+
+      releaseV4Sync()
+      await Promise.all([v4Apply, v5Apply])
+
+      eq(maxInFlightSyncs, 1, 'syncs serialize cleanly')
+      deep(syncAppliedVersions, [4, 5], 'both v4 and v5 sync in order')
+      eq(getSettings().configVersion, 5, 'rapid v4 -> v5 converges to v5')
+      eq(getSettings().pausedProviders['deepseek-oauth'], false, 'v5 unpause wins')
+      deep(getSettings().excludedModels['chatgpt-api'], ['gpt-a'], 'v5 exclusion wins')
+      const sync4 = syncBodies.find((b) => b.appliedConfigVersion === 4)
+      ok(sync4, 'v4 sync sent with appliedConfigVersion 4')
+      ok(!sync4.models.some((m) => m.modelId === 'ds-model'), 'v4 paused provider omitted from sync')
+      const sync5 = syncBodies.at(-1)
+      eq(sync5.appliedConfigVersion, 5, 'final sync reports appliedConfigVersion 5')
+      ok(sync5.models.some((m) => m.modelId === 'ds-model'), 'v5 unpaused provider resynced')
+      ok(!sync5.models.some((m) => m.modelId === 'gpt-a'), 'v5 excluded model omitted from final sync')
+    })
+  }
+
+  // (d) Local safety vetoes win over remote enable: hard auto-pause, signed-out, downgraded, quota standby.
+  {
+    const D_NOW = Date.parse('2026-09-01T00:00:00.000Z')
+    const futureIso = new Date(D_NOW + 60 * 60 * 1000).toISOString()
+    const dProviders = [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, accountLabel: 'alice@example.com', defaultApi: 'anthropic-messages' },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, accountLabel: 'bob@example.com', defaultApi: 'openai-responses' },
+      { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: false, accountLabel: 'gone@example.com', defaultApi: 'openai-completions' },
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, accountLabel: 'k@example.com', defaultApi: 'openai-completions' },
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, accountLabel: 'm@example.com', defaultApi: 'anthropic-messages' },
+      { providerId: 'grok-oauth', displayName: 'Grok', signedIn: true, accountLabel: 'g@example.com', defaultApi: 'openai-responses' },
+      { providerId: 'omp-pass', displayName: 'OMP', signedIn: false, defaultApi: 'openai-completions' },
+    ]
+    const dModels = {
+      'deepseek-oauth': [{ id: 'ds-model', api: 'anthropic-messages' }],
+      'chatgpt-api': [{ id: 'gpt-a', api: 'openai-responses' }],
+      'kimi-oauth': [{ id: 'kimi-model', api: 'openai-completions' }],
+      'minimax-oauth': [{ id: 'minimax-model', api: 'anthropic-messages' }],
+      'grok-oauth': [{ id: 'grok-model', api: 'openai-responses' }],
+    }
+    await withRemoteFixture({
+      configVersion: 1,
+      enabled: true,
+      now: D_NOW,
+      providers: dProviders,
+      adapterModels: dModels,
+      pausedProviders: { 'deepseek-oauth': false },
+      providerAutoPause: {
+        'deepseek-oauth': { reason: 'account_banned', pausedAt: new Date(D_NOW - 60_000).toISOString(), autoResumeEligible: false },
+      },
+      chatgptDowngrade: { downgraded: true, source: 'probe', detectedAt: new Date(D_NOW - 60_000).toISOString() },
+      getQuotaSnapshot: (providerId) => {
+        if (providerId === 'kimi-oauth') {
+          return {
+            providerId,
+            status: 'ok',
+            source: 'active',
+            windows: [{ id: 'w', name: 'Weekly', used: 99, limit: 100, resetsAt: futureIso }],
+          }
+        }
+        if (providerId === 'minimax-oauth') {
+          return { providerId, status: 'expired', source: 'active', windows: [] }
+        }
+        if (providerId === 'grok-oauth') {
+          return {
+            providerId,
+            status: 'ok',
+            source: 'active',
+            windows: [{ id: 'w', name: 'Daily', used: 10, limit: 100 }],
+          }
+        }
+        return undefined
+      },
+    }, async ({ mgr, syncBodies, getSettings }) => {
+      await mgr.fetchServerStatus(true)
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 2,
+        desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      }))
+      eq(getSettings().configVersion, 2)
+      eq(getSettings().enabled, true)
+
+      eq(getSettings().pausedProviders['deepseek-oauth'], true, 'existing hard auto-pause forces local paused')
+      eq(getSettings().providerAutoPause['deepseek-oauth']?.reason, 'account_banned', 'hard auto-pause reason preserved')
+      eq(getSettings().pausedProviders['minimax-oauth'], true, 'quota plan_expired hard-vetoes remote enable')
+      eq(getSettings().providerAutoPause['minimax-oauth']?.reason, 'plan_expired')
+      eq(getSettings().pausedProviders['kimi-oauth'], false, 'quota_exhausted stays ON in standby')
+      eq(getSettings().providerAutoPause['kimi-oauth']?.reason, 'quota_exhausted')
+      eq(getSettings().providerAutoPause['kimi-oauth']?.autoResumeAt, futureIso, 'quota standby records autoResumeAt')
+      eq(getSettings().pausedProviders['chatgpt-api'] !== true, true, 'downgraded ChatGPT is not advertised')
+      eq(getSettings().chatgptDowngrade?.downgraded, true, 'downgraded state preserved')
+
+      const sync = syncBodies.at(-1)
+      eq(sync.enabled, true)
+      ok(!sync.models.some((m) => m.modelId === 'ds-model'), 'hard-paused provider never advertised')
+      ok(!sync.models.some((m) => m.modelId === 'gpt-a'), 'downgraded provider never advertised')
+      ok(!sync.models.some((m) => m.modelId === 'kimi-model'), 'quota-cooldown provider never advertised')
+      ok(!sync.models.some((m) => m.modelId === 'minimax-model'), 'expired-plan provider never advertised')
+      ok(sync.models.some((m) => m.modelId === 'grok-model'), 'locally healthy provider still advertised')
+
+      const inventory = sync.inventory
+      const byId = new Map(inventory.providers.map((p) => [p.providerId, p]))
+      const deep = byId.get('deepseek-oauth')
+      eq(deep?.state, 'paused')
+      eq(deep?.paused, true)
+      eq(deep?.autoPauseReason, 'account_banned')
+      const gpt = byId.get('chatgpt-api')
+      eq(gpt?.state, 'downgraded')
+      eq(gpt?.signedIn, true)
+      const anti = byId.get('google-antigravity-acp')
+      eq(anti?.state, 'signed_out')
+      eq(anti?.signedIn, false)
+      const kimi = byId.get('kimi-oauth')
+      eq(kimi?.state, 'cooling_down')
+      eq(kimi?.paused, false)
+      eq(kimi?.autoPauseReason, 'quota_exhausted')
+      eq(kimi?.autoResumeAt, futureIso, 'inventory reports real autoResumeAt for cooldown')
+      const mini = byId.get('minimax-oauth')
+      eq(mini?.state, 'paused')
+      eq(mini?.autoPauseReason, 'plan_expired')
+      const grok = byId.get('grok-oauth')
+      eq(grok?.state, 'on')
+      eq(grok?.paused, false)
+      eq(byId.get('omp-pass')?.state, 'signed_out')
+    })
+  }
+
+  // (e) Zero secret leakage: emails masked, token-like labels omitted, raw secrets never sent.
+  {
+    eq(maskAccountLabel('alice@example.com'), 'a***@e***.com')
+    eq(maskAccountLabel('a@b.com'), '*@b***.com')
+    eq(maskAccountLabel('sk-live_SECRET'), undefined)
+    eq(maskAccountLabel('fatiao_node_SECRET'), undefined)
+    eq(maskAccountLabel('eyJhbGciOiJIUzI1NiJ9.payload.sig'), undefined)
+    eq(maskAccountLabel('Bearer secret-token'), undefined)
+    eq(maskAccountLabel('gho_SECRET'), undefined)
+    eq(maskAccountLabel('abcdefghijklmnopqrstuvwxyz'), undefined)
+    eq(maskAccountLabel('sessionid=secretcookie'), undefined)
+    eq(maskAccountLabel('  \u0001Alice\u0002  '), 'Alice')
+    eq(maskAccountLabel(`Alice ${'Smith '.repeat(20)}`).length, 48, 'account labels capped at 48 chars')
+
+    const eProviders = [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, accountLabel: 'alice@example.com', defaultApi: 'anthropic-messages' },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, accountLabel: 'eyJhbGciOiJIUzI1NiJ9.SECRET.sig', defaultApi: 'openai-responses' },
+      { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, accountLabel: 'gho_SECRET123', defaultApi: 'openai-completions' },
+      { providerId: 'grok-oauth', displayName: 'Grok', signedIn: true, accountLabel: 'sk-SECRET123', defaultApi: 'openai-responses' },
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, accountLabel: 'fatiao_node_SECRET123', defaultApi: 'openai-completions' },
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, accountLabel: 'Bearer SECRET123', defaultApi: 'anthropic-messages' },
+      { providerId: 'omp-pass', displayName: 'OMP', signedIn: true, accountLabel: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ123456', defaultApi: 'openai-completions' },
+    ]
+    const eModels = {
+      'deepseek-oauth': [{ id: 'ds-model', api: 'anthropic-messages' }],
+      'chatgpt-api': [{ id: 'gpt-a', api: 'openai-responses' }],
+      'google-antigravity-acp': [{ id: 'ag-model', api: 'openai-completions' }],
+      'grok-oauth': [{ id: 'grok-model', api: 'openai-responses' }],
+      'kimi-oauth': [{ id: 'kimi-model', api: 'openai-completions' }],
+      'minimax-oauth': [{ id: 'minimax-model', api: 'anthropic-messages' }],
+      'omp-pass': [{ id: 'omp-model', api: 'openai-completions' }],
+    }
+    await withRemoteFixture({
+      configVersion: 0,
+      enabled: true,
+      providers: eProviders,
+      adapterModels: eModels,
+      syncResponse: (body) => ({
+        nodePublicId: `fpn_desktop_${body.deviceId}`,
+        secret: 'fatiao_node_SYNC_ONLY_SECRET',
+        nodeId: 'rc-node',
+      }),
+    }, async ({ mgr, syncBodies, creds }) => {
+      await mgr.fetchServerStatus(true)
+      await mgr.sync({ enabled: true })
+      const body = syncBodies.at(-1)
+      const serialized = JSON.stringify(syncBodies)
+      for (const secret of [
+        'alice@example.com',
+        'eyJhbGciOiJIUzI1NiJ9.SECRET.sig',
+        'gho_SECRET123',
+        'sk-SECRET123',
+        'fatiao_node_',
+        'Bearer SECRET123',
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+        'oauth-provider-secret',
+        'fatiao_node_SYNC_ONLY_SECRET',
+      ]) {
+        ok(!serialized.includes(secret), `sync body never leaks ${secret}`)
+      }
+      ok(creds.has('fatiaoai-sharing-node'), 'node secret remains only in credential store')
+      ok(serialized.includes('a***@e***.com'), 'masked account label is reported')
+      const byId = new Map(body.inventory.providers.map((p) => [p.providerId, p]))
+      eq(byId.get('deepseek-oauth')?.maskedAccount, 'a***@e***.com')
+      for (const id of ['chatgpt-api', 'google-antigravity-acp', 'grok-oauth', 'kimi-oauth', 'minimax-oauth', 'omp-pass']) {
+        eq(byId.get(id)?.maskedAccount, undefined, `${id} token-like account label omitted`)
+      }
+      eq(body.appliedConfigVersion, 0)
+      eq(body.localConfigVersion, 0)
+      eq(body.inventory.appliedConfigVersion, 0)
+      ok(!serialized.includes('"access"') && !serialized.includes('"refresh"') && !serialized.includes('"cookie"'), 'no credential fields serialized')
+    })
+  }
 }
 
 console.log(`sharing.selfcheck: ${n} assertions passed`)

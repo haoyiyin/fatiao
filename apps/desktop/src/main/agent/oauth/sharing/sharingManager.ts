@@ -13,7 +13,7 @@
  * discovery/adapter forwarding/quota refresh) are injectable for tests.
  */
 import { randomUUID } from 'node:crypto'
-import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
+import { getSharingSettings, sanitizeSharingExcludedModels, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../providers/shared'
 import type { OAuthModelDef, QuotaSnapshot, QuotaWindow } from '../types'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
@@ -42,6 +42,10 @@ import {
   type ChatgptDowngradeStatus,
   type ChatgptObservation,
   type ChatgptProbeResult,
+  type DesktopReportedInventory,
+  type DesktopReportedModel,
+  type DesktopReportedProvider,
+  type DesktopSharingConfig,
   type FatiaoSharingAvailableModelItem,
   type FatiaoSharingEarningsSummary,
   type FatiaoSharingGiftCardItem,
@@ -62,6 +66,7 @@ export type SharingProviderSource = {
   providerId: string
   displayName: string
   signedIn: boolean
+  accountLabel?: string
   defaultApi?: string
 }
 
@@ -310,6 +315,109 @@ function optNum(v: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
+/**
+ * Sanitize a provider account label before it ever leaves the desktop.
+ * Raw emails are masked (`alice@example.com` -> `a***@e***.com`), while
+ * token-like secrets and cookie-shaped values are omitted entirely.
+ */
+export function maskAccountLabel(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  let s = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!s) return undefined
+  if (/^(?:sk-|fatiao_node_|eyJ|Bearer\s|gh[opsu]_)/i.test(s)) return undefined
+  if (/(?:sk-[A-Za-z0-9_-]+|fatiao_node_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9._-]+|Bearer\s+[A-Za-z0-9._-]+|gh[opsu]_[A-Za-z0-9_-]+)/i.test(s)) return undefined
+  if (/(?:^|;\s*)(?:cookie|cookies|session|sessionid|sid|token|access_token|refresh_token|authorization|secret)\s*[:=]/i.test(s)) return undefined
+  if (!s.includes('@') && /^[^\s@]{24,}$/.test(s)) return undefined
+  if (s.includes('@')) {
+    const at = s.indexOf('@')
+    const local = s.slice(0, at)
+    const domain = s.slice(at + 1)
+    if (!local || !domain) return undefined
+    const maskedLocal = local.length <= 1 ? '*' : `${local[0]}***`
+    const labels = domain.split('.')
+    const first = labels[0] ?? ''
+    const maskedFirst = first.length > 0 ? `${first[0]}***` : '*'
+    const maskedDomain = labels.length > 1 ? [maskedFirst, ...labels.slice(1)].join('.') : maskedFirst
+    s = `${maskedLocal}@${maskedDomain}`
+  }
+  const capped = s.slice(0, 48)
+  return capped.length > 0 ? capped : undefined
+}
+
+function normalizePausedProviders(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, boolean> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key === 'string' && key.length > 0 && key.length <= 128 && typeof value === 'boolean') out[key] = value
+  }
+  return out
+}
+
+function normalizeProviderLimitsForConfig(raw: unknown): Record<string, ProviderSharingLimits> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, ProviderSharingLimits> = {}
+  for (const [providerId, rawEntry] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof providerId !== 'string' || providerId.length === 0 || providerId.length > 128) continue
+    const entry = rec(rawEntry)
+    const bounds = providerLimitBounds(providerId)
+    const defaults = defaultProviderSharingLimits(providerId)
+    const clampInt = (value: unknown, min: number, max: number): number | undefined => {
+      const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+      if (!Number.isFinite(n)) return undefined
+      return Math.min(max, Math.max(min, Math.trunc(n)))
+    }
+    const maxConcurrency = clampInt(entry.maxConcurrency, bounds.minConcurrency, bounds.maxConcurrency)
+    const maxRpm = clampInt(entry.maxRpm, bounds.minRpm, bounds.maxRpm)
+    if (maxConcurrency === undefined && maxRpm === undefined) continue
+    out[providerId] = {
+      maxConcurrency: maxConcurrency ?? defaults.maxConcurrency,
+      maxRpm: maxRpm ?? defaults.maxRpm,
+    }
+  }
+  return out
+}
+
+function buildLocalSharingConfig(settings: SharingSettings): DesktopSharingConfig {
+  const excludedModels: Record<string, string[]> = {}
+  for (const [providerId, list] of Object.entries(settings.excludedModels ?? {})) {
+    if (!Array.isArray(list) || list.length === 0) continue
+    excludedModels[providerId] = [...list]
+  }
+  return {
+    enabled: settings.enabled === true,
+    pausedProviders: { ...(settings.pausedProviders ?? {}) },
+    excludedModels,
+    providerLimits: normalizeProviderLimitsForConfig(settings.providerLimits),
+  }
+}
+
+function extractRemoteConfigCandidate(payload: unknown): { version: number; desired: DesktopSharingConfig } | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const root = rec(payload)
+  const data = rec(root.data)
+  const node = rec(root.node)
+  const dataNode = rec(data.node)
+  const containers = [root, data, node, dataNode]
+  let desiredRaw: Record<string, unknown> | undefined
+  for (const container of containers) {
+    const raw = container.desiredConfig !== undefined ? container.desiredConfig : container.desired_config
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      desiredRaw = raw as Record<string, unknown>
+      break
+    }
+  }
+  if (!desiredRaw) return null
+  let version: number | undefined
+  for (const container of containers) {
+    const raw = container.configVersion !== undefined ? container.configVersion : container.config_version
+    if (raw === undefined) continue
+    version = optNum(raw)
+    if (version !== undefined) break
+  }
+  if (version === undefined) return null
+  return { version, desired: desiredRaw as unknown as DesktopSharingConfig }
+}
+
 function parseGiftCardStatus(v: unknown): FatiaoSharingGiftCardStatus {
   const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
   if (s === 'redeemed' || s === 'voided') return s
@@ -514,6 +622,8 @@ export class SharingManager {
   private autoResumeSchedulerActive = false
   private rejectionFlows = new Map<string, Promise<void>>()
   private resumingProviders = new Set<string>()
+  private remoteApplyChain: Promise<void> = Promise.resolve()
+  private remoteApplyDepth = 0
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -524,6 +634,10 @@ export class SharingManager {
   }
   private setSettings(partial: Partial<SharingSettings>): SharingSettings {
     return this.deps.setSettings ? this.deps.setSettings(partial) : setSharingSettings(partial)
+  }
+  private nextConfigVersion(settings: SharingSettings = this.getSettings()): number {
+    const v = settings.configVersion
+    return (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0) + 1
   }
   private fetchFn(): typeof fetch {
     return this.deps.fetchFn ?? globalThis.fetch
@@ -973,6 +1087,13 @@ export class SharingManager {
         } catch {}
       }
       await this.rebuildMappings().catch(() => {})
+      if (this.remoteApplyDepth < 1) {
+        const candidate = extractRemoteConfigCandidate(payload)
+        const localVersion = this.getSettings().configVersion ?? 0
+        if (candidate && candidate.version > localVersion) {
+          await this.applyRemoteDesiredConfig(candidate.version, candidate.desired, { source: 'status' })
+        }
+      }
       return this.cached
     } catch (err) {
       this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
@@ -1059,7 +1180,7 @@ export class SharingManager {
     )
   }
 
-  async sync(opts?: { rotateCredential?: boolean; enabled?: boolean; _conflictRetried?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
+  async sync(opts?: { rotateCredential?: boolean; enabled?: boolean; _conflictRetried?: boolean; _skipReconcile?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
     const settings = this.getSettings()
     if (!settings.deviceId) {
       try { this.setSettings({ deviceId: randomUUID() }) } catch {}
@@ -1067,11 +1188,20 @@ export class SharingManager {
     const current = this.getSettings()
     const enabled = opts?.enabled ?? current.enabled
     const models = enabled ? this.buildSyncModels(current) : []
+    const configVersion = typeof current.configVersion === 'number' && Number.isFinite(current.configVersion) && current.configVersion >= 0
+      ? Math.floor(current.configVersion)
+      : 0
+    const localConfig = buildLocalSharingConfig(current)
+    const inventory = await this.buildReportedInventory(current, current.enabled === true)
     const body = {
       deviceId: current.deviceId,
       enabled,
       rotateCredential: opts?.rotateCredential === true,
       models,
+      appliedConfigVersion: configVersion,
+      localConfigVersion: configVersion,
+      localConfig,
+      inventory,
     }
     const res = await this.apiFetch('/v2/provider/desktop/sync', { method: 'POST', body: JSON.stringify(body) })
     const payload = await res.json().catch(() => null)
@@ -1145,6 +1275,13 @@ export class SharingManager {
       const node = this.extractNodeCred(payload)
       const nodePublicId = node.nodePublicId ?? this.canonicalNodePublicId()
       if (node.secret) await this.storeNodeSecret(node.secret, node.nodeId, nodePublicId)
+      if (opts?._skipReconcile !== true && this.remoteApplyDepth < 1) {
+        const candidate = extractRemoteConfigCandidate(payload)
+        const localVersion = this.getSettings().configVersion ?? 0
+        if (candidate && candidate.version > localVersion) {
+          await this.applyRemoteDesiredConfig(candidate.version, candidate.desired, { source: 'sync' })
+        }
+      }
       return { secret: node.secret, nodePublicId }
     }
     return {}
@@ -1347,6 +1484,17 @@ export class SharingManager {
       this.sendHeartbeat(!this.draining)
       this.heartbeatTimer = setInterval(() => this.sendHeartbeat(!this.draining), interval)
       this.heartbeatTimer.unref?.()
+      const remote = extractRemoteConfigCandidate(msg)
+      if (remote && remote.version > (this.getSettings().configVersion ?? 0)) {
+        await this.applyRemoteDesiredConfig(remote.version, remote.desired, { source: 'welcome' })
+      }
+      return
+    }
+    if (type === 'platform.config') {
+      const remote = extractRemoteConfigCandidate(msg)
+      if (remote) {
+        await this.applyRemoteDesiredConfig(remote.version, remote.desired, { source: 'ws' })
+      }
       return
     }
     if (type === 'platform.cancel') {
@@ -2349,6 +2497,263 @@ export class SharingManager {
     return snapshot
   }
 
+  /**
+   * Build the secret-free inventory reported to FatiaoAI. Only provider
+   * metadata and masked account labels leave the desktop.
+   */
+  async buildReportedInventory(
+    settings: SharingSettings = this.getSettings(),
+    localEnabled: boolean = settings.enabled === true,
+  ): Promise<DesktopReportedInventory> {
+    const pausedMap = settings.pausedProviders ?? {}
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
+    const byId = new Map(eligible.map((p) => [p.providerId, p]))
+    const now = this.now()
+    const downgradeStatus = settings.chatgptDowngrade
+    const chatgptDowngraded = downgradeStatus?.downgraded === true
+    const autoPauseMap = this.getProviderAutoPauseMap(settings)
+    const reportedProviders: DesktopReportedProvider[] = ELIGIBLE_PROVIDER_IDS.map((providerId) => {
+      const src = byId.get(providerId)
+      const signedIn = src?.signedIn === true
+      const paused = pausedMap[providerId] === true
+      const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
+      if (quotaSnap) this.evaluateQuotaBackoff(providerId, quotaSnap)
+      const modelById = new Map<string, DesktopReportedModel>()
+      for (const m of this.mappings) {
+        if (m.adapterId !== providerId || modelById.has(m.catalogModelId)) continue
+        const displayName = this.displayNameForCatalogModel(m.catalogModelId)
+        modelById.set(m.catalogModelId, {
+          id: m.catalogModelId,
+          ...(displayName ? { displayName } : {}),
+          enabled: !this.isModelExcluded(settings, providerId, m.catalogModelId),
+          ...(this.isMappingInQuotaCooldown(m, now) ? { coolingDown: true } : {}),
+        })
+      }
+      const models = [...modelById.values()].sort((a, b) => a.id.localeCompare(b.id))
+      const limits = this.limitsFromSettings(settings, providerId)
+      const persistedAutoPause = autoPauseMap[providerId]
+      let state: DesktopReportedProvider['state']
+      if (!signedIn) state = 'signed_out'
+      else if (!localEnabled || paused) state = 'paused'
+      else if (providerId === 'chatgpt-api' && chatgptDowngraded) state = 'downgraded'
+      else if (this.isProviderFullyCoolingDown(providerId, now, settings)) state = 'cooling_down'
+      else state = 'on'
+      let autoPauseReason: string | undefined
+      let autoResumeAt: string | undefined
+      if (state === 'cooling_down' || state === 'paused') {
+        autoPauseReason =
+          (typeof persistedAutoPause?.reason === 'string' ? persistedAutoPause.reason : undefined) ??
+          this.autoPauseReasons.get(providerId)
+        const rawAutoResumeAt = persistedAutoPause?.autoResumeAt
+        if (typeof rawAutoResumeAt === 'string') {
+          const ms = Date.parse(rawAutoResumeAt)
+          if (Number.isFinite(ms) && ms > now) autoResumeAt = rawAutoResumeAt
+        }
+      }
+      const maskedAccount = maskAccountLabel(src?.accountLabel)
+      return {
+        providerId,
+        displayName: src?.displayName ?? providerId,
+        ...(maskedAccount ? { maskedAccount } : {}),
+        signedIn,
+        state,
+        paused,
+        ...(autoPauseReason ? { autoPauseReason } : {}),
+        ...(autoResumeAt ? { autoResumeAt } : {}),
+        models,
+        maxConcurrency: limits.maxConcurrency,
+        maxRpm: limits.maxRpm,
+      }
+    })
+    const version = typeof settings.configVersion === 'number' && Number.isFinite(settings.configVersion) && settings.configVersion >= 0
+      ? Math.floor(settings.configVersion)
+      : 0
+    return {
+      reportedAt: new Date(now).toISOString(),
+      appliedConfigVersion: version,
+      localEnabled,
+      providers: reportedProviders,
+    }
+  }
+
+  /**
+   * Apply a full desired sharing configuration pushed from the web console.
+   * Updates are serialized; stale versions and nested reconciliations are
+   * ignored. Local safety vetoes (signed-out / downgraded / hard-paused /
+   * quota-cooldown providers) always win over remote enable requests.
+   */
+  async applyRemoteDesiredConfig(
+    remoteVersion: number,
+    desired: DesktopSharingConfig,
+    opts?: { source?: string },
+  ): Promise<void> {
+    if (!Number.isFinite(remoteVersion)) return
+    if (this.remoteApplyDepth >= 1 && (opts?.source === 'sync' || opts?.source === 'status')) return
+    const task = async () => {
+      const version = Math.max(0, Math.floor(remoteVersion))
+      const current = this.getSettings()
+      const localVersion =
+        typeof current.configVersion === 'number' && Number.isFinite(current.configVersion) && current.configVersion >= 0
+          ? Math.floor(current.configVersion)
+          : 0
+      if (version <= localVersion) return
+      this.remoteApplyDepth += 1
+      try {
+        await this.applyRemoteDesiredConfigNow(version, desired)
+      } finally {
+        this.remoteApplyDepth -= 1
+      }
+    }
+    const run = this.remoteApplyChain.then(task, task)
+    this.remoteApplyChain = run.then(() => undefined, () => undefined)
+    await run
+  }
+
+  private async applyRemoteDesiredConfigNow(version: number, desired: DesktopSharingConfig): Promise<void> {
+    const current = this.getSettings()
+    const now = this.now()
+    const nowIso = new Date(now).toISOString()
+    const desiredRaw = rec(desired)
+    const desiredEnabled = desiredRaw.enabled === true
+    const desiredPaused = normalizePausedProviders(desiredRaw.pausedProviders)
+    const desiredExcluded = sanitizeSharingExcludedModels(desiredRaw.excludedModels)
+    const hasProviderLimits =
+      Object.prototype.hasOwnProperty.call(desiredRaw, 'providerLimits') &&
+      desiredRaw.providerLimits !== undefined &&
+      desiredRaw.providerLimits !== null
+    const desiredLimits = hasProviderLimits ? normalizeProviderLimitsForConfig(desiredRaw.providerLimits) : undefined
+
+    // Explicit false entries for previously-present providers make the
+    // replacement reliable even with merge-style settings adapters.
+    const pausedProviders: Record<string, boolean> = {}
+    for (const key of Object.keys(current.pausedProviders ?? {})) {
+      pausedProviders[key] = desiredPaused[key] === true
+    }
+    for (const [key, value] of Object.entries(desiredPaused)) {
+      pausedProviders[key] = value === true
+    }
+
+    const providerAutoPause = this.getProviderAutoPauseMap(current)
+    let autoPauseChanged = false
+    if (desiredEnabled) {
+      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      const byId = new Map(providers.map((p) => [p.providerId, p]))
+      const quotaWired =
+        typeof this.deps.refreshProviderQuota === 'function' || typeof this.deps.getQuotaSnapshot === 'function'
+      const extraHardReasons = new Set(['auth_expired', 'account_restricted', 'service_unavailable'])
+      for (const providerId of ELIGIBLE_PROVIDER_IDS) {
+        if (desiredPaused[providerId] === true) continue
+        const src = byId.get(providerId)
+        if (src?.signedIn !== true) continue
+        if (providerId === 'chatgpt-api' && current.chatgptDowngrade?.downgraded === true) continue
+        const existingEntry = providerAutoPause[providerId]
+        const existingReason =
+          typeof existingEntry?.reason === 'string' ? existingEntry.reason : this.autoPauseReasons.get(providerId)
+        if (
+          existingReason &&
+          (isHardSharingPauseReason(existingReason as SharingAutoPauseReason) || extraHardReasons.has(existingReason))
+        ) {
+          pausedProviders[providerId] = true
+          if (!existingEntry || existingEntry.reason !== existingReason) {
+            providerAutoPause[providerId] = {
+              reason: existingReason as SharingAutoPauseReason,
+              pausedAt: existingEntry?.pausedAt ?? nowIso,
+              autoResumeEligible: false,
+            }
+            autoPauseChanged = true
+          }
+          this.autoPauseReasons.set(providerId, existingReason)
+          this.providerCooldowns.delete(providerId)
+          this.providerPoolCooldowns.delete(providerId)
+          continue
+        }
+        if (quotaWired) {
+          const avail = await this.checkProviderQuotaForEnable(providerId)
+          if (!avail.available) {
+            if (avail.reason === 'quota_exhausted') {
+              pausedProviders[providerId] = false
+              const existing = providerAutoPause[providerId]
+              const validAutoResumeAt =
+                this.normalizeAutoResumeAt(avail.autoResumeAt, now) ??
+                this.normalizeAutoResumeAt(existing?.autoResumeAt, now)
+              providerAutoPause[providerId] = {
+                reason: 'quota_exhausted',
+                pausedAt: existing?.pausedAt ?? nowIso,
+                autoResumeEligible: true,
+                ...(validAutoResumeAt
+                  ? { autoResumeAt: validAutoResumeAt }
+                  : { nextCheckAt: new Date(now + this.noResetQuotaRetryMs()).toISOString() }),
+              }
+              autoPauseChanged = true
+              this.autoPauseReasons.set(providerId, 'quota_exhausted')
+              this.providerCooldowns.delete(providerId)
+              this.providerPoolCooldowns.delete(providerId)
+            } else {
+              pausedProviders[providerId] = true
+              providerAutoPause[providerId] = {
+                reason: avail.reason as SharingAutoPauseReason,
+                pausedAt: nowIso,
+                autoResumeEligible: false,
+              }
+              autoPauseChanged = true
+              this.autoPauseReasons.set(providerId, avail.reason)
+              this.providerCooldowns.delete(providerId)
+              this.providerPoolCooldowns.delete(providerId)
+            }
+          } else {
+            if (Object.prototype.hasOwnProperty.call(providerAutoPause, providerId)) {
+              delete providerAutoPause[providerId]
+              autoPauseChanged = true
+            }
+            this.autoPauseReasons.delete(providerId)
+            this.providerCooldowns.delete(providerId)
+            this.providerPoolCooldowns.delete(providerId)
+          }
+        } else {
+          if (Object.prototype.hasOwnProperty.call(providerAutoPause, providerId)) {
+            delete providerAutoPause[providerId]
+            autoPauseChanged = true
+          }
+          this.autoPauseReasons.delete(providerId)
+          this.providerCooldowns.delete(providerId)
+          this.providerPoolCooldowns.delete(providerId)
+        }
+      }
+    }
+
+    const patch: Partial<SharingSettings> = {
+      enabled: desiredEnabled,
+      pausedProviders,
+      excludedModels: desiredExcluded,
+      configVersion: version,
+      ...(desiredLimits !== undefined ? { providerLimits: desiredLimits } : {}),
+      ...(autoPauseChanged ? { providerAutoPause } : {}),
+    }
+    this.setSettings(patch)
+
+    if (!desiredEnabled) {
+      if (this.autoResumeTimer) {
+        clearTimeout(this.autoResumeTimer)
+        this.autoResumeTimer = null
+      }
+      await this.stopAndDrain(8000).catch(() => {})
+    } else {
+      this.draining = false
+      this.backendDisabled = false
+      await this.rebuildMappings().catch(() => {})
+      try {
+        await this.sync({ enabled: true, _skipReconcile: true })
+      } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      }
+      if (!this.wsOpened && !this.ws) await this.connect().catch(() => {})
+      if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
+    }
+    const status = await this.getStatus().catch(() => undefined)
+    if (status) this.emit(status)
+  }
+
   async setProviderLimits(providerId: string, limits: ProviderSharingLimits): Promise<FatiaoSharingStatusSnapshot> {
     if (!isEligibleProviderId(providerId)) {
       throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
@@ -2377,7 +2782,7 @@ export class SharingManager {
       ...(current.providerLimits ?? {}),
       [providerId]: { maxConcurrency, maxRpm },
     }
-    this.setSettings({ providerLimits })
+    this.setSettings({ providerLimits, configVersion: this.nextConfigVersion(current) })
     if (current.enabled === true) {
       try { await this.sync() } catch (err) {
         this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
@@ -2424,16 +2829,17 @@ export class SharingManager {
       providerMappings.length > 0 &&
       providerMappings.every((m) => this.isModelExcluded(nextSettings, providerId, m.catalogModelId))
     const pausedProviders: Record<string, boolean> = { ...(current.pausedProviders ?? {}) }
+    const nextConfigVersion = this.nextConfigVersion(current)
     if (autoPaused) {
       pausedProviders[providerId] = true
       this.clearProviderAutoPause(providerId)
       this.autoPauseReasons.delete(providerId)
       this.providerCooldowns.delete(providerId)
       this.providerPoolCooldowns.delete(providerId)
-      this.setSettings({ excludedModels: nextExcludedModels, pausedProviders })
+      this.setSettings({ excludedModels: nextExcludedModels, pausedProviders, configVersion: nextConfigVersion })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     } else {
-      this.setSettings({ excludedModels: nextExcludedModels })
+      this.setSettings({ excludedModels: nextExcludedModels, configVersion: nextConfigVersion })
     }
     if (current.enabled === true || autoPaused) {
       try {
@@ -2445,6 +2851,32 @@ export class SharingManager {
     const status = await this.getStatus()
     this.emit(status)
     return status
+  }
+
+  /** Alias used by newer web-console sync callers. */
+  async setExcludedModels(providerId: string, excludedModels: string[]): Promise<FatiaoSharingStatusSnapshot> {
+    return this.setProviderExcludedModels(providerId, excludedModels)
+  }
+
+  /** Toggle one model in a provider's exclusion blacklist. */
+  async setModelEnabled(
+    providerIdOrOpts: string | { providerId: string; modelId: string; enabled: boolean },
+    modelId?: string,
+    enabled?: boolean,
+  ): Promise<FatiaoSharingStatusSnapshot> {
+    const providerId = typeof providerIdOrOpts === 'string' ? providerIdOrOpts : providerIdOrOpts.providerId
+    const targetModelId = typeof providerIdOrOpts === 'string' ? modelId : providerIdOrOpts.modelId
+    const targetEnabled = typeof providerIdOrOpts === 'string' ? enabled : providerIdOrOpts.enabled
+    if (!targetModelId || !targetModelId.trim()) throw new Error('modelId is required')
+    if (providerId === 'fatiaoai-oauth' || !isEligibleProviderId(providerId)) {
+      throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
+    }
+    const current = this.getSettings()
+    const existing = current.excludedModels?.[providerId] ?? []
+    const targetKey = canonicalModelKey(targetModelId)
+    const kept = existing.filter((m) => canonicalModelKey(m) !== targetKey)
+    const next = targetEnabled === false ? [...kept, targetModelId.trim()] : kept
+    return this.setProviderExcludedModels(providerId, next)
   }
 
   /** Re-enabling a provider whose every mapped model was excluded restores all models. */
@@ -2663,7 +3095,8 @@ export class SharingManager {
 
   async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
     if (!enabled) {
-      this.setSettings({ enabled: false })
+      const current = this.getSettings()
+      this.setSettings({ enabled: false, configVersion: this.nextConfigVersion(current) })
       if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
       await this.stopAndDrain(8000).catch(() => {})
       // stopAndDrain syncs enabled:false; if fatiao signed out sync throws — status still reflects local off.
@@ -2672,6 +3105,7 @@ export class SharingManager {
       return s
     }
     const next = this.getSettings()
+    const nextConfigVersion = this.nextConfigVersion(next)
     const now = this.now()
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
@@ -2747,7 +3181,7 @@ export class SharingManager {
           }
         }
         if (candidates.length > 0 && accepted === 0) {
-          this.setSettings({ enabled: false, pausedProviders: pausedMap, providerAutoPause })
+          this.setSettings({ enabled: false, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
           const status = await this.getStatus()
           this.emit(status)
           throw new Error('E_SHARING_NO_ELIGIBLE_QUOTA: no signed-in provider has available quota for sharing')
@@ -2769,11 +3203,11 @@ export class SharingManager {
       }
     }
     if (quotaWired) {
-      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause })
+      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
     } else if (allPausedBranch) {
-      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause })
+      this.setSettings({ enabled: true, pausedProviders: pausedMap, providerAutoPause, configVersion: nextConfigVersion })
     } else {
-      this.setSettings({ enabled: true })
+      this.setSettings({ enabled: true, configVersion: nextConfigVersion })
     }
     this.draining = false; this.disposed = false; this.suspended = false; this.backendDisabled = false
     await this.fetchServerStatus(true).catch(() => {})
@@ -2804,7 +3238,7 @@ export class SharingManager {
       const latest = this.getSettings()
       const pausedProviders: Record<string, boolean> = { ...(latest.pausedProviders ?? {}), [providerId]: true }
       const enabled = latest.enabled === true
-      this.setSettings({ enabled, pausedProviders })
+      this.setSettings({ enabled, pausedProviders, configVersion: this.nextConfigVersion(latest) })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
@@ -2834,7 +3268,7 @@ export class SharingManager {
         }
       }
       this.clearExcludedIfAllMatchedExcluded(providerId)
-      this.setSettings({ enabled, pausedProviders, providerAutoPause })
+      this.setSettings({ enabled, pausedProviders, providerAutoPause, configVersion: this.nextConfigVersion(latest) })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
@@ -2878,7 +3312,7 @@ export class SharingManager {
         }
       }
       this.clearExcludedIfAllMatchedExcluded(providerId)
-      this.setSettings({ enabled, pausedProviders, providerAutoPause })
+      this.setSettings({ enabled, pausedProviders, providerAutoPause, configVersion: this.nextConfigVersion(latest) })
       if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
@@ -2902,7 +3336,7 @@ export class SharingManager {
       this.autoPauseReasons.set(providerId, check.reason)
       this.providerCooldowns.delete(providerId)
       this.providerPoolCooldowns.delete(providerId)
-      this.setSettings({ pausedProviders, providerAutoPause })
+      this.setSettings({ pausedProviders, providerAutoPause, configVersion: this.nextConfigVersion(latest) })
       if (latest.enabled === true) {
         try { await this.sync({ enabled: true }) } catch {}
       }
@@ -2931,7 +3365,7 @@ export class SharingManager {
       }
     }
     this.clearExcludedIfAllMatchedExcluded(providerId)
-    this.setSettings({ enabled, pausedProviders, providerAutoPause })
+    this.setSettings({ enabled, pausedProviders, providerAutoPause, configVersion: this.nextConfigVersion(latest) })
     if (this.autoResumeSchedulerActive && !this.disposed && !this.suspended) this.scheduleNextAutoResume()
     // Re-sync immediately (models list reflects routing via paused map on server
     // side too); local routing reads settings live, so new dispatches stop now.

@@ -250,7 +250,13 @@ function sanitizeSharingIsoTimestamp(raw: unknown): string | undefined {
 
 function sanitizeSharingProviderAutoPause(raw: unknown): Record<string, ProviderAutoPauseRecord> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const allowedReasons = new Set<string>(SHARING_AUTO_PAUSE_REASONS)
+  const allowedReasons = new Set<string>([
+    ...SHARING_AUTO_PAUSE_REASONS,
+    // Additional local safety-veto reasons reported by the quota service.
+    'auth_expired',
+    'account_restricted',
+    'service_unavailable',
+  ])
   const out: Record<string, ProviderAutoPauseRecord> = {}
   for (const [providerId, rawEntry] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof providerId !== 'string' || providerId.length === 0 || providerId.length > 128) continue
@@ -308,6 +314,10 @@ function sanitizeSharingChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus |
  * never fail `MainSettingsSchema.parse()` and reset the rest of the profile.
  */
 const SharingSettingsInnerSchema = z.object({
+  configVersion: z.unknown().optional().transform((v): number => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+    return Number.isFinite(n) && Number.isInteger(n) && n >= 0 ? n : 0
+  }),
   enabled: z.unknown().transform((v): boolean => (typeof v === 'boolean' ? v : false)),
   pausedProviders: z.unknown().transform((v): Record<string, boolean> => {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
@@ -334,7 +344,7 @@ export const SharingSettingsSchema = z.preprocess(
   SharingSettingsInnerSchema,
 )
 export type SharingSettings = z.infer<typeof SharingSettingsSchema>
-export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {}, excludedModels: {} }
+export const DEFAULT_SHARING_SETTINGS: SharingSettings = { configVersion: 0, enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {}, excludedModels: {} }
 
 // ── Approval policy settings ──
 
@@ -833,6 +843,9 @@ export function setSharingSettings(partial: Partial<SharingSettings>): SharingSe
   delete (safe as Record<string, unknown>).secret
   delete (safe as Record<string, unknown>).enrollmentSecret
   delete (safe as Record<string, unknown>).token
+  delete (safe as Record<string, unknown>).accessToken
+  delete (safe as Record<string, unknown>).refreshToken
+  delete (safe as Record<string, unknown>).cookie
   setMainSettings({ sharing: safe as SharingSettings })
   return getSharingSettings()
 }

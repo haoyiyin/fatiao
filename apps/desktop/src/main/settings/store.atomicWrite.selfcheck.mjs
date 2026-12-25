@@ -70,6 +70,24 @@ try {
     const replacedRaw = JSON.parse(readFileSync(join(shareDir, 'settings.json'), 'utf8'))
     assert.ok(!Object.prototype.hasOwnProperty.call(replacedRaw.sharing.excludedModels, 'deepseek-oauth'), 'replacement removes cleared provider key')
 
+    // configVersion defaults to 0, persists monotonic integers, and never carries secrets.
+    assert.equal(getSharingSettings().configVersion, 0)
+    setSharingSettings({
+      configVersion: 3,
+      secret: 'SECRET_S',
+      enrollmentSecret: 'SECRET_E',
+      token: 'SECRET_T',
+      accessToken: 'SECRET_AT',
+      refreshToken: 'SECRET_RT',
+      cookie: 'SECRET_CK',
+    })
+    assert.equal(getSharingSettings().configVersion, 3)
+    const versionedRaw = readFileSync(join(shareDir, 'settings.json'), 'utf8')
+    for (const leaked of ['SECRET_S', 'SECRET_E', 'SECRET_T', 'SECRET_AT', 'SECRET_RT', 'SECRET_CK']) {
+      assert.ok(!versionedRaw.includes(leaked), `secret ${leaked} never persisted`)
+    }
+    assert.equal(JSON.parse(versionedRaw).sharing.configVersion, 3)
+
     // Invalid entries are filtered: wrong types, control chars, >200 chars, duplicates, 200 cap.
     const many = Array.from({ length: 250 }, (_, i) => `m-${String(i).padStart(3, '0')}`)
     const sanitized = SharingSettingsSchema.parse({
@@ -114,6 +132,7 @@ try {
     assert.equal(main.agentSandbox, false, 'malformed excludedModels does not reset unrelated settings')
     assert.equal(main.customModels.length, 1)
     assert.deepStrictEqual(getSharingSettings().excludedModels, {})
+    assert.equal(getSharingSettings().configVersion, 0, 'missing configVersion defaults to 0')
 
     writeFileSync(join(shareDir, 'settings.json'), JSON.stringify({
       version: 2,
