@@ -1153,7 +1153,7 @@
   "oauth.fatiao.sectionTitle": "FatiaoAI",
   "oauth.fatiao.sectionSubtitle": "Cuenta y saldo de FatiaoAI",
   "oauth.fatiao.signInButton": "Iniciar sesión en FatiaoAI",
-  "oauth.fatiao.steamDirectButton": "Iniciar sesión directamente con Steam",
+  "oauth.fatiao.steamDirectButton": "Iniciar sesión con Steam",
   "oauth.fatiao.bindEmailSubmit": "Vincula tu correo y reclama $5",
   "oauth.sharing.limitsSummary": "{concurrency} conc · {rpm}/min",
   "oauth.sharing.limitsTriggerAria": "Configurar los límites de concurrencia y tasa de compartición de {name}",
