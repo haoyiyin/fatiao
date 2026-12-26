@@ -56,6 +56,24 @@ import {
   pruneMadeAcpSessions,
   recordMadeAcpSession
 } from './acpHistoryGc.js';
+import {
+  DEFAULT_ACP_REPLAY_MAX_BYTES,
+  DEFAULT_ACP_SINGLE_PROMPT_MAX_BYTES,
+  buildStructuredAcpReplay,
+  clipTextMiddleBytes,
+  promptBlocksTextBytes,
+  splitPromptBlocksForSeeding,
+  supportsAcpSeedReplay
+} from './acpReplayBudget.js';
+import {
+  baseKeyOfAcpSlot,
+  isInAcpSlotFamily,
+  makeSiblingAcpSlotKey,
+  resolveAcpFamilySlot,
+  selectParkedResumeCandidate,
+  type AcpFamilySlotSnapshot,
+  type AcpParkedResumeSnapshot
+} from './acpSessionRouting.js';
 
 export type AcpPoolOptions = {
   dataRoot: string;
@@ -89,6 +107,12 @@ export type AcpPoolOptions = {
   resumeTtlMs?: number;
   /** Maximum number of parked resume records kept in memory. */
   maxParkedSessions?: number;
+  /** ACP single-prompt byte budget for seed chunking / non-seed replay. */
+  singlePromptMaxBytes?: number;
+  /** Total structured replay byte budget for seed-capable servers. */
+  replayMaxBytes?: number;
+  /** Interval between `session/cancel` notifications while seeding chunks. */
+  seedCancelIntervalMs?: number;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -134,6 +158,7 @@ type ActiveTurn = {
 type ParkedSession = {
   acpSessionId: string;
   cwd: string;
+  baseKey: string;
   origin: 'local' | 'sharing';
   sentMessageDigests: string[];
   currentSystemDigest: string;
@@ -279,6 +304,17 @@ export interface PoolEntry {
   lastUsed: number;
   busy: boolean;
   sentMessageDigests: string[];
+  /** Logical session family key before any `#fork:<id>` suffix. */
+  baseKey: string;
+  /** Agent version reported by initialize, used for seeding capability checks. */
+  agentVersion?: string;
+  /** Number of turns queued or running on this entry's tail. */
+  queuedTurns: number;
+  inFlightDigests?: string[];
+  inFlightSystemDigest?: string;
+  inFlightToolsDigest?: string;
+  inFlightModel?: string;
+  inFlightEffort?: string;
   /** ACP protocol session id returned by `session/new` (agy >= 1.6.1). */
   acpSessionId?: string;
   /** Origin of the request that created this entry. */
@@ -787,6 +823,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     rateLimitPollIntervalMs = 500,
     resumeTtlMs = 6 * 60 * 60 * 1000,
     maxParkedSessions = 128,
+    singlePromptMaxBytes = DEFAULT_ACP_SINGLE_PROMPT_MAX_BYTES,
+    replayMaxBytes = DEFAULT_ACP_REPLAY_MAX_BYTES,
+    seedCancelIntervalMs = 25,
     onUpdate
   } = opts;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
@@ -807,6 +846,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
    *  brand-new key, which otherwise could double-spawn processes/bridges
    *  (the entry only enters `sessions` after the async spawn completes). */
   const creating = new Map<string, Promise<PoolEntry>>();
+  /** In-flight creating-slot metadata for family routing before `sessions` has the entry. */
+  const creatingMeta = new Map<
+    string,
+    {
+      baseKey: string;
+      origin: 'local' | 'sharing';
+      digests: string[];
+      systemDigest: string;
+      toolsDigest: string;
+      model: string;
+      effort?: string;
+      startedAt: number;
+    }
+  >();
   /** Creations that have passed the serialized capacity gate (capacityTurn)
    *  and are not yet present in `sessions`, tagged with their origin. */
   const admittedCreating = new Map<string, 'local' | 'sharing'>();
@@ -1140,6 +1193,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         parkedSessions.set(key, {
           acpSessionId: entry.acpSessionId,
           cwd: entry.cwd,
+          baseKey: entry.baseKey,
           origin: entry.origin,
           sentMessageDigests: [...entry.sentMessageDigests],
           currentSystemDigest: entry.currentSystemDigest ?? '',
@@ -1157,12 +1211,21 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   };
 
   const disposeSession = async (sessionId: string): Promise<void> => {
-    const entry = sessions.get(sessionId);
-    if (entry) await disposeEntry(sessionId, entry);
-    const parked = parkedSessions.get(sessionId);
-    if (parked) {
-      parkedSessions.delete(sessionId);
-      await rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
+    const familyKeys: string[] = [];
+    for (const k of sessions.keys()) {
+      if (isInAcpSlotFamily(k, sessionId)) familyKeys.push(k);
+    }
+    for (const k of familyKeys) {
+      const entry = sessions.get(k);
+      if (entry) await disposeEntry(k, entry);
+    }
+    for (const k of [...parkedSessions.keys()]) {
+      if (!isInAcpSlotFamily(k, sessionId)) continue;
+      const parked = parkedSessions.get(k);
+      parkedSessions.delete(k);
+      if (parked) {
+        await rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
+      }
     }
   };
 
@@ -1290,6 +1353,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       lastUsed: Date.now(),
       busy: false,
       sentMessageDigests: [],
+      baseKey: baseKeyOfAcpSlot(key),
+      queuedTurns: 0,
       origin,
       ephemeral,
       initialized: false,
@@ -1375,6 +1440,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       digests: string[];
       systemDigest: string;
       toolsDigest: string;
+    },
+    inFlightMeta?: {
+      baseKey: string;
+      origin: 'local' | 'sharing';
+      digests: string[];
+      systemDigest: string;
+      toolsDigest: string;
+      model: string;
+      effort?: string;
     }
   ): Promise<PoolEntry> => {
     const existing = sessions.get(key);
@@ -1391,29 +1465,56 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
     let resumeFrom: ParkedSession | undefined;
     let reuseCwd: string | undefined;
-    const parked = parkedSessions.get(key);
-    if (parked) {
-      parkedSessions.delete(key);
-      let valid =
-        resumeTtlMs > 0 &&
-        Date.now() - parked.parkedAt <= resumeTtlMs &&
-        parked.origin === origin &&
-        Boolean(resumeProbe) &&
-        isPrefix(parked.sentMessageDigests, resumeProbe!.digests) &&
-        parked.currentSystemDigest === resumeProbe!.systemDigest &&
-        parked.currentToolsDigest === resumeProbe!.toolsDigest;
-      if (valid) {
+    let resumeParkedKey: string | undefined;
+    const parkedList: AcpParkedResumeSnapshot[] = [];
+    for (const [parkedKey, parked] of parkedSessions) {
+      parkedList.push({
+        key: parkedKey,
+        baseKey: parked.baseKey,
+        origin: parked.origin,
+        sentMessageDigests: parked.sentMessageDigests,
+        currentSystemDigest: parked.currentSystemDigest,
+        currentToolsDigest: parked.currentToolsDigest,
+        parkedAt: parked.parkedAt
+      });
+    }
+    const matchedKey = resumeProbe
+      ? selectParkedResumeCandidate(
+          parkedList,
+          {
+            baseKey: baseKeyOfAcpSlot(key),
+            origin,
+            digests: resumeProbe.digests,
+            systemDigest: resumeProbe.systemDigest,
+            toolsDigest: resumeProbe.toolsDigest
+          },
+          Date.now(),
+          resumeTtlMs
+        )
+      : null;
+    if (matchedKey) {
+      const matched = parkedSessions.get(matchedKey);
+      if (matched) {
+        parkedSessions.delete(matchedKey);
+        let valid = false;
         try {
-          valid = statSync(parked.cwd).isDirectory();
+          valid = statSync(matched.cwd).isDirectory();
         } catch {
           valid = false;
         }
+        if (valid) {
+          resumeFrom = matched;
+          reuseCwd = matched.cwd;
+          resumeParkedKey = matchedKey;
+        } else {
+          await rm(matched.cwd, { recursive: true, force: true }).catch(() => {});
+        }
       }
-      if (valid) {
-        resumeFrom = parked;
-        reuseCwd = parked.cwd;
-      } else {
-        void rm(parked.cwd, { recursive: true, force: true }).catch(() => {});
+    } else {
+      const stale = parkedSessions.get(key);
+      if (stale) {
+        parkedSessions.delete(key);
+        await rm(stale.cwd, { recursive: true, force: true }).catch(() => {});
       }
     }
 
@@ -1426,6 +1527,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     });
     // Reserve before awaiting the capacity turn so later cold starts count it.
     creating.set(key, pending);
+    if (inFlightMeta) {
+      creatingMeta.set(key, { ...inFlightMeta, startedAt: Date.now() });
+    }
     void (async () => {
       const release = await turn;
       try {
@@ -1453,7 +1557,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           // Admission failed before the parked session was consumed: put it
           // back so the parked session and its workspace directory survive a
           // transient capacity shortage instead of being lost or leaked.
-          parkedSessions.set(key, resumeFrom);
+          parkedSessions.set(resumeParkedKey ?? key, resumeFrom);
           resumeFrom = undefined;
           reuseCwd = undefined;
         }
@@ -1479,7 +1583,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     try {
       return await pending;
     } finally {
-      if (creating.get(key) === pending) creating.delete(key);
+      if (creating.get(key) === pending) {
+        creating.delete(key);
+        creatingMeta.delete(key);
+      }
     }
   };
 
@@ -1526,6 +1633,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           { signal: opts2.signal, timeoutMs: 15_000 }
         );
         entry.initialized = true;
+        entry.agentVersion =
+          typeof init?.agentInfo?.version === 'string' && init.agentInfo.version.trim().length > 0
+            ? init.agentInfo.version.trim()
+            : undefined;
         entry.supportsSystemPromptAppend =
           init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
         entry.supportsImages =
@@ -1538,6 +1649,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       } catch (err) {
         if (isRpcMethodNotFound(err)) {
           entry.initialized = true;
+          entry.agentVersion = undefined;
           entry.supportsSystemPromptAppend = false;
           entry.supportsImages = false;
           entry.supportsSessionResume = false;
@@ -2190,6 +2302,74 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     return jsonError(status, code, message);
   };
 
+  const buildFamilySlots = (
+    baseKey: string,
+    origin: 'local' | 'sharing'
+  ): AcpFamilySlotSnapshot[] => {
+    const slots: AcpFamilySlotSnapshot[] = [];
+    const seenKeys = new Set<string>();
+    for (const [slotKey, entry] of sessions) {
+      if (entry.origin !== origin) continue;
+      if (entry.baseKey !== baseKey) continue;
+      if (entry.client.isClosed) continue;
+      if (entry.disposePromise) continue;
+      seenKeys.add(slotKey);
+      const isBusy = entry.busy || entry.queuedTurns > 0;
+      const effectiveDigests =
+        isBusy && entry.inFlightDigests ? entry.inFlightDigests : entry.sentMessageDigests;
+      const hasConfig =
+        Boolean(entry.acpSessionId) ||
+        Boolean(isBusy && entry.inFlightSystemDigest !== undefined);
+      const systemDigest =
+        isBusy && entry.inFlightSystemDigest !== undefined
+          ? entry.inFlightSystemDigest
+          : entry.currentSystemDigest;
+      const toolsDigest =
+        isBusy && entry.inFlightToolsDigest !== undefined
+          ? entry.inFlightToolsDigest
+          : entry.currentToolsDigest;
+      const model =
+        isBusy && entry.inFlightModel !== undefined ? entry.inFlightModel : entry.currentModel;
+      const effort =
+        isBusy && entry.inFlightEffort !== undefined ? entry.inFlightEffort : entry.currentEffort;
+      const hasSuspendedTurn = entry.activeTurn !== null && !entry.activeTurn.promptSettled;
+      slots.push({
+        key: slotKey,
+        baseKey,
+        origin,
+        busy: isBusy,
+        hasSuspendedTurn,
+        effectiveDigests,
+        hasConfig,
+        systemDigest,
+        toolsDigest,
+        model,
+        effort,
+        lastUsed: entry.lastUsed
+      });
+    }
+    for (const [metaKey, meta] of creatingMeta) {
+      if (seenKeys.has(metaKey)) continue;
+      if (meta.origin !== origin || meta.baseKey !== baseKey) continue;
+      slots.push({
+        key: metaKey,
+        baseKey,
+        origin,
+        busy: true,
+        creating: true,
+        hasSuspendedTurn: false,
+        effectiveDigests: meta.digests,
+        hasConfig: true,
+        systemDigest: meta.systemDigest,
+        toolsDigest: meta.toolsDigest,
+        model: meta.model,
+        effort: meta.effort,
+        lastUsed: meta.startedAt
+      });
+    }
+    return slots;
+  };
+
   const handleChatCompletions: AcpSessionPool['handleChatCompletions'] = async (ctx, req) => {
     const rawBody = new TextDecoder().decode(req.body);
     let body: any;
@@ -2208,6 +2388,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const origin: 'local' | 'sharing' = isSharing ? 'sharing' : 'local';
     const requestedEffort = extractRequestedReasoningEffort(body);
     const extracted = extractFatiaoSessionKey(req.headers, body);
+    const baseKey = extracted.key;
     let key = extracted.key;
     let ephemeral = extracted.ephemeral;
     const trailingForLookup = extractTrailingToolResults(messages);
@@ -2242,12 +2423,48 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (routedEntry) {
       entry = routedEntry;
     } else {
+      const decision = resolveAcpFamilySlot(buildFamilySlots(baseKey, origin), {
+        baseKey,
+        origin,
+        ephemeral,
+        digests,
+        systemDigest,
+        toolsDigest,
+        model,
+        effort: requestedEffort,
+        trailingToolCallIds: trailingForLookup?.ids
+      });
+      if (decision.action === 'use_slot') {
+        key = decision.key;
+      } else {
+        let forkKey = makeSiblingAcpSlotKey(baseKey);
+        while (sessions.has(forkKey) || creating.has(forkKey)) {
+          forkKey = makeSiblingAcpSlotKey(baseKey);
+        }
+        key = forkKey;
+        ephemeral = false;
+      }
+      const inFlightMeta = {
+        baseKey,
+        origin,
+        digests,
+        systemDigest,
+        toolsDigest,
+        model,
+        effort: requestedEffort
+      };
       try {
-        entry = await getOrCreateSession(key, origin, ephemeral, {
-          digests,
-          systemDigest,
-          toolsDigest
-        });
+        entry = await getOrCreateSession(
+          key,
+          origin,
+          ephemeral,
+          {
+            digests,
+            systemDigest,
+            toolsDigest
+          },
+          inFlightMeta
+        );
       } catch (err) {
         if ((err as PoolExhaustedError)?.code === 'E_ACP_POOL_EXHAUSTED') {
           return jsonError(
@@ -2269,6 +2486,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       releaseTurn = resolve;
     });
     entry.tail = previousTail.then(() => myTail);
+    entry.queuedTurns += 1;
+    entry.inFlightDigests = digests;
+    entry.inFlightSystemDigest = systemDigest;
+    entry.inFlightToolsDigest = toolsDigest;
+    entry.inFlightModel = model;
+    entry.inFlightEffort = requestedEffort;
 
     const run = async (): Promise<Response> => {
       entry.busy = true;
@@ -2291,6 +2514,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         ctx.signal.removeEventListener('abort', onCtxAbort);
         entry.busy = false;
         entry.lastUsed = Date.now();
+        entry.queuedTurns = Math.max(0, entry.queuedTurns - 1);
+        if (entry.queuedTurns === 0) {
+          entry.inFlightDigests = undefined;
+          entry.inFlightSystemDigest = undefined;
+          entry.inFlightToolsDigest = undefined;
+          entry.inFlightModel = undefined;
+          entry.inFlightEffort = undefined;
+        }
         releaseTurn?.();
         if (entry.ephemeral && !cleanupOpts?.keepSuspended) {
           await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
@@ -2355,6 +2586,98 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           attachSegment(turn, seg);
           launchTurnPrompt(entry, key, turn, promptBlocks, tools);
           return seg;
+        };
+
+        const seedPromptChunks = async (
+          target: PoolEntry,
+          seeds: readonly AcpPromptBlock[][],
+          signal: AbortSignal
+        ): Promise<void> => {
+          if (seeds.length === 0) return;
+          const previousHandler = target.turnHandler;
+          target.turnHandler = null;
+          try {
+            for (const seedBlocks of seeds) {
+              if (signal.aborted) {
+                throw signal.reason instanceof Error
+                  ? signal.reason
+                  : new Error('ACP seed aborted');
+              }
+              if (target.client.isClosed) {
+                throw new Error('ACP client closed during seeding');
+              }
+              let cancelSent = false;
+              const timer = setInterval(() => {
+                cancelSent = true;
+                try {
+                  target.client.notify(
+                    'session/cancel',
+                    target.acpSessionId ? { sessionId: target.acpSessionId } : {}
+                  );
+                } catch {
+                  // Process died while cancelling; the request error surfaces below.
+                }
+              }, seedCancelIntervalMs);
+              timer.unref?.();
+              try {
+                await target.client.request(
+                  'session/prompt',
+                  {
+                    ...(target.acpSessionId ? { sessionId: target.acpSessionId } : {}),
+                    prompt: seedBlocks
+                  },
+                  { signal, timeoutMs: 30_000 }
+                );
+              } catch (err) {
+                if (signal.aborted) throw err;
+                const errMsg = err instanceof Error ? err.message : String(err);
+                if (cancelSent && /cancel/i.test(errMsg)) {
+                  // Cleanly cancelled seed chunk; continue to the next one.
+                } else {
+                  throw err;
+                }
+              } finally {
+                clearInterval(timer);
+              }
+            }
+          } finally {
+            target.turnHandler = previousHandler;
+          }
+        };
+
+        const sendPromptWithChunking = async (
+          blocks: AcpPromptBlock[]
+        ): Promise<TurnSegment> => {
+          const totalBytes = promptBlocksTextBytes(blocks);
+          if (totalBytes <= singlePromptMaxBytes) {
+            return startFreshSegment(blocks);
+          }
+          if (supportsAcpSeedReplay(entry.agentVersion)) {
+            const split = splitPromptBlocksForSeeding(blocks, singlePromptMaxBytes);
+            if (split.seeds.length > 0) {
+              await seedPromptChunks(entry, split.seeds, ctx.signal);
+            }
+            return startFreshSegment(split.finalPrompt);
+          }
+          const limit = Math.max(0, Math.floor(singlePromptMaxBytes));
+          const out: AcpPromptBlock[] = [];
+          for (const block of blocks) {
+            if (block.type !== 'text') {
+              out.push({ type: 'image', mimeType: block.mimeType, data: block.data });
+              continue;
+            }
+            const blockBytes = promptBlocksTextBytes([block]);
+            if (blockBytes === 0) {
+              out.push({ type: 'text', text: '' });
+              continue;
+            }
+            const share = Math.floor((limit * blockBytes) / totalBytes);
+            out.push({
+              type: 'text',
+              text: blockBytes <= share ? block.text : clipTextMiddleBytes(block.text, share)
+            });
+          }
+          return startFreshSegment(out);
         };
 
         const emptyOutcomeResult = (): DriverResult => ({
@@ -2458,7 +2781,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             if (deltaPrompt.empty) {
               return emptyOutcomeResult();
             }
-            firstSegment = startFreshSegment(deltaPrompt.blocks);
+            firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
           } else {
             entry.bridge.setTools(tools ?? []);
             entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
@@ -2476,7 +2799,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (deltaPrompt.empty) {
                 return emptyOutcomeResult();
               }
-              firstSegment = startFreshSegment(deltaPrompt.blocks);
+              firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
             } else {
               const shouldAppendSystemPrompt =
                 useSystemPromptAppend && entry.supportsSystemPromptAppend;
@@ -2492,23 +2815,26 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 prefixParts.push(TOOL_USAGE_INSTRUCTION);
               }
               if (hasToolHistory) prefixParts.push(TOOL_HISTORY_REPLAY_INSTRUCTION);
-              if (!shouldAppendSystemPrompt && systemText.length > 0) {
-                prefixParts.push(
-                  `<external_system_instructions>\n${systemText}\n</external_system_instructions>`
-                );
-              }
-              let promptBlocks = buildAcpPromptBlocks(
+              const canSeed = supportsAcpSeedReplay(entry.agentVersion);
+              const effectiveReplayMaxBytes = canSeed
+                ? Math.max(singlePromptMaxBytes, replayMaxBytes)
+                : singlePromptMaxBytes;
+              const replay = buildStructuredAcpReplay(
                 systemText.length > 0 ? restMessages : messages,
                 {
+                  systemText,
+                  includeSystemText: !shouldAppendSystemPrompt && systemText.length > 0,
+                  prefixParts,
                   supportsImages: entry.supportsImages,
-                  prefixText: prefixParts.join('\n\n'),
-                  transformText: defuseText
+                  transformText: defuseText,
+                  maxTotalBytes: effectiveReplayMaxBytes
                 }
               );
-              if (promptBlocks.length === 0) {
-                promptBlocks = [{ type: 'text', text: '' }];
-              }
-              firstSegment = startFreshSegment(promptBlocks);
+              const promptBlocks =
+                replay.blocks.length > 0
+                  ? replay.blocks
+                  : [{ type: 'text' as const, text: '' }];
+              firstSegment = await sendPromptWithChunking(promptBlocks);
             }
           }
         }

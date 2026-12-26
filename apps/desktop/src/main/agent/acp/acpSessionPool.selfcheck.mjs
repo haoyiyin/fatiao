@@ -139,6 +139,7 @@ let currentSessionId = '';
 let configOptions = null;
 let pendingThinkingOnly = false;
 let doubleEmpty = false;
+let seededPrompts = [];
 const pendingPermissions = new Map();
 
 process.stdin.setEncoding('utf8');
@@ -218,7 +219,9 @@ async function handleRpc(msg) {
       const wantsImage = process.env.AGY_IMAGE_PROMPT === '1';
       const wantsResume =
         process.env.AGY_SESSION_RESUME === '1' || process.env.AGY_SESSION_RESUME_FAIL === '1';
-      if (wantsAppend || wantsImage || wantsResume) {
+      const agentVersion =
+        typeof process.env.AGY_AGENT_VERSION === 'string' ? process.env.AGY_AGENT_VERSION.trim() : '';
+      if (wantsAppend || wantsImage || wantsResume || agentVersion) {
         const agentCapabilities = {};
         if (wantsAppend) {
           agentCapabilities._meta = { antigravity: { systemPrompt: { append: true } } };
@@ -229,7 +232,11 @@ async function handleRpc(msg) {
         if (wantsResume) {
           agentCapabilities.sessionCapabilities = { resume: true };
         }
-        respond(id, { protocolVersion: 1, agentCapabilities });
+        respond(id, {
+          protocolVersion: 1,
+          agentCapabilities,
+          ...(agentVersion ? { agentInfo: { name: 'fake-agy', version: agentVersion } } : {})
+        });
       } else {
         rpcError(id, -32601, 'Method not found: initialize');
       }
@@ -250,6 +257,7 @@ async function handleRpc(msg) {
       currentSessionId = resumeSid;
       cancelled = false;
       promptSeq = 0;
+      seededPrompts = [];
       if (process.env.AGY_CONFIG_OPTIONS === '1') {
         configOptions = [
           {
@@ -275,12 +283,14 @@ async function handleRpc(msg) {
       configOptions = null;
       pendingThinkingOnly = false;
       doubleEmpty = false;
+      seededPrompts = [];
       respond(id, {});
       return;
     case 'session/new': {
       mcpServers = Array.isArray(params && params.mcpServers) ? params.mcpServers : [];
       sessionSeq += 1;
       currentSessionId = 'acp-sess-' + sessionSeq;
+      seededPrompts = [];
       log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId + ' params=' + JSON.stringify(params));
       // Real agy >= 1.6.1 discovers client MCP tools by querying tools/list
       // during session/new, before the session/new response is sent.
@@ -371,6 +381,56 @@ async function handleRpc(msg) {
 }
 
 async function respondTurn(id, promptText, seq) {
+  if (promptText.includes('SEED_CAPTURE_MARK')) {
+    seededPrompts.push(promptText);
+    if (promptText.includes('[This message continues in the next one.]')) {
+      update('agent_message_chunk', 'SHOULD_BE_SILENCED_SEED_CHUNK');
+      const deadline = Date.now() + 500;
+      while (!cancelled && Date.now() < deadline) await sleep(15);
+      log('SEED_CHUNK_CANCELLED seq=' + seq + ' bytes=' + Buffer.byteLength(promptText, 'utf8'));
+      cancelled = false;
+      respond(id, { stopReason: 'cancelled' });
+      return;
+    }
+    const joined = seededPrompts.join('\n');
+    const found = [...new Set(joined.match(/SEED_TOK_[A-Z0-9_]+/g) || [])];
+    update('agent_message_chunk', 'SEEN_TOKENS:' + found.join(','));
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('FORK_SLOW_MARK')) {
+    const deadline = Date.now() + 300;
+    while (!cancelled && Date.now() < deadline) await sleep(25);
+    if (cancelled) {
+      cancelled = false;
+      update('agent_message_chunk', 'CANCELLED_FORK');
+      respond(id, { stopReason: 'cancelled' });
+      return;
+    }
+    update('agent_message_chunk', 'FORK_SLOW_OK pid=' + process.pid + ' seq=' + seq);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('FORK_SUSPEND_TOOL_MARK')) {
+    const mcp = mcpServerInfo();
+    if (!mcp) {
+      log('FORK_SUSPEND_NO_SERVER');
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    const res = await httpPostJson(mcp.url, mcp.bearer, {
+      jsonrpc: '2.0', id: 2801, method: 'tools/call',
+      params: { name: 'get_alpha', arguments: { n: 1 } }
+    });
+    const toolOut = toolTextFromResponse(res);
+    log('FORK_TOOL_RESULT ' + JSON.stringify(toolOut));
+    update('agent_message_chunk', 'FORK_RESUMED_OK:' + toolOut.text);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
   const tokenMatch = promptText.match(/TOKEN:([AB])/);
   const tag = tokenMatch ? tokenMatch[1] : 'X';
   const pidTag = 'pid' + process.pid;
@@ -3184,6 +3244,529 @@ async function testExpandedLogMonitorAndBanner() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 32. Multi-prompt seed chunking (cold replay + oversized warm delta)
+// ---------------------------------------------------------------------------
+async function testSeedChunkingReplayAndWarmDelta() {
+  section('32. Multi-prompt seed chunking (cold replay + oversized warm delta)');
+  process.env.AGY_AGENT_VERSION = '1.6.1';
+  const env = await makeEnv('seed-chunking', 1, {
+    singlePromptMaxBytes: 1600,
+    replayMaxBytes: 16000,
+    seedCancelIntervalMs: 15
+  });
+  try {
+    const seedFiller = (token, repeats = 24) =>
+      `SEED_TOK_${token} ` +
+      Array.from(
+        { length: repeats },
+        (_, i) => `SEED_CAPTURE_MARK padding ${i} lorem ipsum dolor sit amet consectetur`
+      ).join(' ');
+    const uEarly = { role: 'user', content: seedFiller('EARLY') };
+    const aMid = { role: 'assistant', content: seedFiller('MID') };
+    const uLate = { role: 'user', content: seedFiller('LATE') };
+    const coldMessages = [uEarly, aMid, uLate];
+    const cold = await streamText(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: coldMessages,
+      extra: { prompt_cache_key: 'ft_seed_cold' }
+    });
+    const coldText = sseText(cold.chunks);
+    let log = await readLog(env.logPath);
+    const promptTexts = log
+      .split('\n')
+      .filter((l) => l.startsWith('PROMPT '))
+      .map(parsePromptTextLine);
+    check(
+      '32 seed chunking cancelled at least two seed chunks',
+      (log.match(/SEED_CHUNK_CANCELLED/g) ?? []).length >= 2,
+      log.slice(0, 4000)
+    );
+    check(
+      '32 every cold replay prompt is within singlePromptMaxBytes',
+      promptTexts.length > 2 && promptTexts.every((t) => Buffer.byteLength(t, 'utf8') <= 1600),
+      promptTexts.map((t) => Buffer.byteLength(t, 'utf8')).join(',')
+    );
+    check(
+      '32 final response sees early/mid/late tokens',
+      coldText.includes('SEED_TOK_EARLY') &&
+        coldText.includes('SEED_TOK_MID') &&
+        coldText.includes('SEED_TOK_LATE'),
+      coldText.slice(0, 800)
+    );
+    check(
+      '32 seed chunk updates are silenced',
+      !coldText.includes('SHOULD_BE_SILENCED_SEED_CHUNK'),
+      coldText.slice(0, 800)
+    );
+    const cancelsBeforeWarm = (log.match(/SEED_CHUNK_CANCELLED/g) ?? []).length;
+    const warmText =
+      'SEED_CAPTURE_MARK ' +
+      Array.from(
+        { length: 38 },
+        (_, i) => `SEED_CAPTURE_MARK warm padding ${i} sed do eiusmod tempor incididunt`
+      ).join(' ') +
+      ' SEED_TOK_WARM_START SEED_TOK_WARM_END';
+    const warmMessages = [
+      ...coldMessages,
+      { role: 'assistant', content: coldText },
+      { role: 'user', content: warmText }
+    ];
+    const warm = await streamText(env.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: warmMessages,
+      extra: { prompt_cache_key: 'ft_seed_cold' }
+    });
+    const warmOut = sseText(warm.chunks);
+    log = await readLog(env.logPath);
+    const warmPromptTexts = log
+      .split('\n')
+      .filter((l) => l.startsWith('PROMPT '))
+      .map(parsePromptTextLine);
+    check(
+      '32 warm delta reuses existing session without extra SESSION_NEW',
+      (log.match(/SESSION_NEW/g) ?? []).length === 1,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+    check(
+      '32 warm delta chunked seeding ran',
+      (log.match(/SEED_CHUNK_CANCELLED/g) ?? []).length > cancelsBeforeWarm,
+      log.slice(0, 5000)
+    );
+    check(
+      '32 every warm prompt is within singlePromptMaxBytes',
+      warmPromptTexts.every((t) => Buffer.byteLength(t, 'utf8') <= 1600),
+      warmPromptTexts.map((t) => Buffer.byteLength(t, 'utf8')).join(',')
+    );
+    check(
+      '32 warm response sees both warm tokens',
+      warmOut.includes('SEED_TOK_WARM_START') && warmOut.includes('SEED_TOK_WARM_END'),
+      warmOut.slice(0, 800)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_AGENT_VERSION;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 33. Non-seed-capable server tail-preserving replay budget trimming
+// ---------------------------------------------------------------------------
+async function testNonSeedTailBudgetTrimming() {
+  section('33. Non-seed-capable server tail-preserving replay budget trimming');
+  process.env.AGY_AGENT_VERSION = '1.5.16';
+  const env = await makeEnv('non-seed-budget', 1, { singlePromptMaxBytes: 1800 });
+  try {
+    const giantToolPayload =
+      'GIANT_TOOL_HEAD ' +
+      'A'.repeat(3000) +
+      ' GIANT_TOOL_MIDDLE_UNIQUE ' +
+      'B'.repeat(3000) +
+      ' GIANT_TOOL_TAIL';
+    const messages = [
+      { role: 'user', content: 'EARLY_USER_QUESTION for tool run' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_big', type: 'function', function: { name: 'get_alpha', arguments: '{"n":1}' } }
+        ]
+      },
+      { role: 'tool', tool_call_id: 'call_big', name: 'get_alpha', content: giantToolPayload },
+      { role: 'assistant', content: 'RECENT_ASSISTANT_COMPLETION_42' },
+      { role: 'user', content: 'FINAL_USER_SIGNAL_99' }
+    ];
+    const res = await streamText(env.pool, {
+      sessionId: 'non-seed-budget',
+      messages
+    });
+    check('33 request status 200', res.res.status === 200, String(res.res.status));
+    const log = await readLog(env.logPath);
+    const prompts = log
+      .split('\n')
+      .filter((l) => l.startsWith('PROMPT '))
+      .map(parsePromptTextLine);
+    const prompt = prompts[prompts.length - 1] ?? '';
+    check(
+      '33 no seed cancellation on non-seed server',
+      !log.includes('SESSION_CANCEL') && !log.includes('SEED_CHUNK_CANCELLED'),
+      log.slice(0, 4000)
+    );
+    check(
+      '33 prompt byte length within singlePromptMaxBytes',
+      prompts.length === 1 && Buffer.byteLength(prompt, 'utf8') <= 1800,
+      prompts.map((t) => Buffer.byteLength(t, 'utf8')).join(',')
+    );
+    check(
+      '33 latest user message preserved inside current_turn',
+      /<current_turn>[\s\S]*FINAL_USER_SIGNAL_99[\s\S]*<\/current_turn>/.test(prompt),
+      prompt.slice(-600)
+    );
+    check(
+      '33 recent assistant completion preserved',
+      prompt.includes('RECENT_ASSISTANT_COMPLETION_42'),
+      prompt.slice(-800)
+    );
+    check(
+      '33 giant early tool payload clipped or omitted',
+      !prompt.includes('GIANT_TOOL_MIDDLE_UNIQUE'),
+      prompt.slice(0, 1800)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_AGENT_VERSION;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 34. Concurrent busy fork isolation + per-branch warm reuse + family disposal
+// ---------------------------------------------------------------------------
+async function testConcurrentBusyForkIsolation() {
+  section('34. Concurrent busy fork isolation + per-branch warm reuse + family disposal');
+  const env = await makeEnv('fork-isolation', 6, { maxSharingProcesses: 4 });
+  try {
+    const headers = { 'x-fatiao-sharing': '1' };
+    const cacheKey = 'ft_fork';
+    const u1 = { role: 'user', content: 'FORK_BASE_USER' };
+    const a1 = { role: 'assistant', content: 'FORK_BASE_ASSISTANT' };
+    const baseMessages = [u1, a1];
+    const warm = await streamText(env.pool, {
+      headers,
+      messages: baseMessages,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    check('34 warm base turn status 200', warm.res.status === 200, String(warm.res.status));
+    const baseKey = [...env.pool.sessions.keys()].find((k) => k.startsWith('sharing:cache:'));
+    const initialPid = baseKey ? env.pool.sessions.get(baseKey)?.client.pid : undefined;
+    check('34 warm sharing slot created', Boolean(baseKey) && typeof initialPid === 'number', `${baseKey} ${initialPid}`);
+
+    const branchAMessages = [
+      ...baseMessages,
+      { role: 'user', content: 'FORK_SLOW_MARK main branch slow turn' }
+    ];
+    const branchAPromise = callPool(env.pool, {
+      headers,
+      messages: branchAMessages,
+      extra: { prompt_cache_key: cacheKey }
+    }).then(async (res) => ({ res, body: await res.text() }));
+    const branchAStarted = await waitFor(() => {
+      const entry = baseKey ? env.pool.sessions.get(baseKey) : undefined;
+      return Boolean(entry && (entry.busy || entry.queuedTurns > 0));
+    }, 3000, 10);
+    check('34 branch A registered in-flight on primary', branchAStarted);
+
+    const branchBMessages = [
+      ...baseMessages,
+      { role: 'user', content: 'companion branch user message' }
+    ];
+    const branchBPromise = callPool(env.pool, {
+      headers,
+      messages: branchBMessages,
+      extra: { prompt_cache_key: cacheKey }
+    }).then(async (res) => ({ res, body: await res.text() }));
+    const [aOut, bOut] = await Promise.all([branchAPromise, branchBPromise]);
+    const aText = sseText(parseSse(aOut.body));
+    const bText = sseText(parseSse(bOut.body));
+    check(
+      '34 branch A status 200 with FORK_SLOW_OK',
+      aOut.res.status === 200 && aText.includes('FORK_SLOW_OK'),
+      `${aOut.res.status} ${aText.slice(0, 500)}`
+    );
+    check(
+      '34 branch B status 200 on sibling slot',
+      bOut.res.status === 200 && bText.length > 0,
+      `${bOut.res.status} ${bText.slice(0, 500)}`
+    );
+
+    let log = await readLog(env.logPath);
+    const familyKeys = [...env.pool.sessions.keys()].filter(
+      (k) => k === baseKey || k.startsWith(`${baseKey}#fork:`)
+    );
+    const forkKey = familyKeys.find((k) => k !== baseKey);
+    const forkPid = forkKey ? env.pool.sessions.get(forkKey)?.client.pid : undefined;
+    const primaryPid = baseKey ? env.pool.sessions.get(baseKey)?.client.pid : undefined;
+    check(
+      '34 two distinct slots primary + #fork sibling',
+      familyKeys.length === 2 && Boolean(forkKey) && forkKey.includes('#fork:'),
+      familyKeys.join(',')
+    );
+    check(
+      '34 primary and fork slots run distinct PIDs',
+      typeof primaryPid === 'number' &&
+        typeof forkPid === 'number' &&
+        primaryPid !== forkPid &&
+        primaryPid === initialPid,
+      JSON.stringify({ primaryPid, forkPid, initialPid })
+    );
+    check(
+      '34 zero SESSION_CANCEL during concurrent fork',
+      !log.includes('SESSION_CANCEL'),
+      log.slice(0, 5000)
+    );
+    check(
+      '34 SESSION_NEW === 2 after primary + fork',
+      (log.match(/SESSION_NEW/g) ?? []).length === 2,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+
+    const followA = [
+      ...branchAMessages,
+      { role: 'assistant', content: aText },
+      { role: 'user', content: 'branch A follow-up delta' }
+    ];
+    const followB = [
+      ...branchBMessages,
+      { role: 'assistant', content: bText },
+      { role: 'user', content: 'branch B follow-up delta' }
+    ];
+    const followPromises = [
+      callPool(env.pool, { headers, messages: followA, extra: { prompt_cache_key: cacheKey } }).then(
+        async (res) => ({ res, body: await res.text() })
+      ),
+      callPool(env.pool, { headers, messages: followB, extra: { prompt_cache_key: cacheKey } }).then(
+        async (res) => ({ res, body: await res.text() })
+      )
+    ];
+    const [faOut, fbOut] = await Promise.all(followPromises);
+    check(
+      '34 branch A follow-up returns 200',
+      faOut.res.status === 200 && sseText(parseSse(faOut.body)).length > 0,
+      `${faOut.res.status}`
+    );
+    check(
+      '34 branch B follow-up returns 200',
+      fbOut.res.status === 200 && sseText(parseSse(fbOut.body)).length > 0,
+      `${fbOut.res.status}`
+    );
+    const primaryAfter = baseKey ? env.pool.sessions.get(baseKey)?.client.pid : undefined;
+    const forkAfter = forkKey ? env.pool.sessions.get(forkKey)?.client.pid : undefined;
+    check(
+      '34 follow-ups reuse each branch PID',
+      primaryAfter === primaryPid && forkAfter === forkPid,
+      JSON.stringify({ primaryAfter, forkAfter, primaryPid, forkPid })
+    );
+    log = await readLog(env.logPath);
+    check(
+      '34 no extra SESSION_NEW on warm branch follow-ups',
+      (log.match(/SESSION_NEW/g) ?? []).length === 2,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+    check(
+      '34 still zero SESSION_CANCEL after follow-ups',
+      !log.includes('SESSION_CANCEL'),
+      log.slice(0, 5000)
+    );
+
+    await env.pool.disposeSession(baseKey);
+    const disposed = await waitFor(
+      () => env.pool.stats().activeSessions === 0 && env.pool.sessions.size === 0,
+      3000,
+      20
+    );
+    check(
+      '34 disposeSession removes primary and #fork entries',
+      disposed,
+      JSON.stringify({ stats: env.pool.stats(), keys: [...env.pool.sessions.keys()] })
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 35. Suspended tool-call branch fork isolation
+// ---------------------------------------------------------------------------
+async function testSuspendedToolBranchForkIsolation() {
+  section('35. Suspended tool-call branch fork isolation + intact resume');
+  const env = await makeEnv('suspend-fork', 6, { maxSharingProcesses: 4 });
+  try {
+    const headers = { 'x-fatiao-sharing': '1' };
+    const cacheKey = 'ft_suspend_fork';
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'get_alpha',
+        description: 'Returns 17',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    }];
+    const u1 = { role: 'user', content: 'SUSPEND_FORK_BASE_USER' };
+    const a1 = { role: 'assistant', content: 'SUSPEND_FORK_BASE_ASSISTANT' };
+    const baseMessages = [u1, a1];
+    const warm = await callPool(env.pool, {
+      headers,
+      messages: baseMessages,
+      tools,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const warmBody = await warm.text();
+    check('35 warm base turn status 200', warm.status === 200, warmBody.slice(0, 400));
+    const baseKey = [...env.pool.sessions.keys()].find((k) => k.startsWith('sharing:cache:'));
+    check('35 warm sharing slot created', Boolean(baseKey), [...env.pool.sessions.keys()].join(','));
+
+    const branchAMessages = [
+      ...baseMessages,
+      { role: 'user', content: 'FORK_SUSPEND_TOOL_MARK hold get_alpha' }
+    ];
+    const rA = await callPool(env.pool, {
+      headers,
+      messages: branchAMessages,
+      tools,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const bodyA = await rA.text();
+    const toolDelta = parseSse(bodyA).find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    const callId = toolDelta?.[0]?.id;
+    const args = toolDelta?.[0]?.function?.arguments ?? '{"n":1}';
+    check(
+      '35 branch A status 200 suspended on get_alpha',
+      rA.status === 200 &&
+        Array.isArray(toolDelta) &&
+        toolDelta[0].function?.name === 'get_alpha' &&
+        typeof callId === 'string' &&
+        callId.length > 0,
+      `${rA.status} ${JSON.stringify(toolDelta)}`
+    );
+
+    const branchBMessages = [
+      ...baseMessages,
+      { role: 'user', content: 'background review branch B' }
+    ];
+    const rB = await callPool(env.pool, {
+      headers,
+      messages: branchBMessages,
+      tools,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const bodyB = await rB.text();
+    const textB = sseText(parseSse(bodyB));
+    check(
+      '35 branch B succeeds while A suspended',
+      rB.status === 200 && textB.length > 0,
+      `${rB.status} ${textB.slice(0, 500)}`
+    );
+    let log = await readLog(env.logPath);
+    const keysNow = [...env.pool.sessions.keys()];
+    check(
+      '35 branch B created sibling #fork slot',
+      Boolean(baseKey) && keysNow.some((k) => k === baseKey || k.startsWith(`${baseKey}#fork:`)) &&
+        keysNow.some((k) => baseKey && k.startsWith(`${baseKey}#fork:`)),
+      keysNow.join(',')
+    );
+    check(
+      '35 zero SESSION_CANCEL while branch B forked',
+      !log.includes('SESSION_CANCEL'),
+      log.slice(0, 4000)
+    );
+
+    const toolMessages = [
+      ...branchAMessages,
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'get_alpha', arguments: args } }]
+      },
+      { role: 'tool', tool_call_id: callId, name: 'get_alpha', content: '17' }
+    ];
+    const rA2 = await callPool(env.pool, {
+      headers,
+      messages: toolMessages,
+      tools,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const bodyA2 = await rA2.text();
+    const textA2 = sseText(parseSse(bodyA2));
+    log = await readLog(env.logPath);
+    const toolResultLine = log.split('\n').find((l) => l.startsWith('FORK_TOOL_RESULT ')) ?? '';
+    check(
+      '35 resumed branch A returns FORK_RESUMED_OK:17',
+      rA2.status === 200 && textA2.includes('FORK_RESUMED_OK:17'),
+      `${rA2.status} ${textA2.slice(0, 800)}`
+    );
+    check(
+      '35 resumed tool result has real output, not isError',
+      toolResultLine.includes('"text":"17"') && !toolResultLine.includes('"isError":true'),
+      toolResultLine
+    );
+    check(
+      '35 zero SESSION_CANCEL through branch A resume',
+      !log.includes('SESSION_CANCEL'),
+      log.slice(0, 5000)
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 36. Pool exhaustion during concurrent fork preserves busy primary
+// ---------------------------------------------------------------------------
+async function testForkExhaustionPreservesPrimary() {
+  section('36. Pool exhaustion during concurrent fork preserves busy primary');
+  const env = await makeEnv('fork-exhaust', 2, { maxSharingProcesses: 1 });
+  try {
+    const headers = { 'x-fatiao-sharing': '1' };
+    const cacheKey = 'ft_exhaust';
+    const baseMessages = [
+      { role: 'user', content: 'EXHAUST_BASE_USER' },
+      { role: 'assistant', content: 'EXHAUST_BASE_ASSISTANT' }
+    ];
+    const warm = await callPool(env.pool, {
+      headers,
+      messages: baseMessages,
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const warmBody = await warm.text();
+    check('36 warm base turn status 200', warm.status === 200, warmBody.slice(0, 400));
+    const baseKey = [...env.pool.sessions.keys()].find((k) => k.startsWith('sharing:cache:'));
+    check('36 warm sharing slot created', Boolean(baseKey), [...env.pool.sessions.keys()].join(','));
+
+    const branchAMessages = [
+      ...baseMessages,
+      { role: 'user', content: 'FORK_SLOW_MARK exhaust primary branch' }
+    ];
+    const branchAPromise = callPool(env.pool, {
+      headers,
+      messages: branchAMessages,
+      extra: { prompt_cache_key: cacheKey }
+    }).then(async (res) => ({ res, body: await res.text() }));
+    const branchAStarted = await waitFor(() => {
+      const entry = baseKey ? env.pool.sessions.get(baseKey) : undefined;
+      return Boolean(entry && entry.busy);
+    }, 3000, 10);
+    check('36 branch A busy on sole sharing slot', branchAStarted);
+
+    const rB = await callPool(env.pool, {
+      headers,
+      messages: [...baseMessages, { role: 'user', content: 'divergent branch B' }],
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const bodyB = await rB.text();
+    let parsedB = null;
+    try { parsedB = JSON.parse(bodyB); } catch { parsedB = null; }
+    check(
+      '36 divergent branch B returns 503 E_ACP_POOL_EXHAUSTED',
+      rB.status === 503 && parsedB?.error?.code === 'E_ACP_POOL_EXHAUSTED',
+      `${rB.status} ${bodyB.slice(0, 500)}`
+    );
+    const aOut = await branchAPromise;
+    const aText = sseText(parseSse(aOut.body));
+    check(
+      '36 busy primary branch A completes cleanly',
+      aOut.res.status === 200 && aText.includes('FORK_SLOW_OK'),
+      `${aOut.res.status} ${aText.slice(0, 500)}`
+    );
+    const log = await readLog(env.logPath);
+    check(
+      '36 zero SESSION_CANCEL on exhaustion',
+      !log.includes('SESSION_CANCEL'),
+      log.slice(0, 4000)
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -3216,6 +3799,11 @@ async function main() {
   await testMultimodalPromptBlocks();
   await testCrossProcessSessionResume();
   await testExpandedLogMonitorAndBanner();
+  await testSeedChunkingReplayAndWarmDelta();
+  await testNonSeedTailBudgetTrimming();
+  await testConcurrentBusyForkIsolation();
+  await testSuspendedToolBranchForkIsolation();
+  await testForkExhaustionPreservesPrimary();
 }
 
 main()
