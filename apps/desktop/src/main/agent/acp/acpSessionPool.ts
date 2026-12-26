@@ -16,7 +16,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
-import { chmod, mkdir, open as openFile, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, open as openFile, readFile, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AcpStdioClient, buildIsolatedAcpEnv, killProcessTree } from './acpClient.js';
@@ -63,12 +63,16 @@ import {
 import {
   DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES,
   DEFAULT_ACP_PROMPT_MEDIA_SHARE,
+  MAX_ACP_TURN_STAGED_MEDIA_BYTES,
   buildAcpPromptBlocks,
   detectAcpMediaLimitError,
   detectAcpUndecodableImageError,
   extractMessageImages,
   fitAcpPromptMedia,
+  isGeminiMediaModel,
   leaveOutUndecodableImages,
+  messagesHaveStageableMedia,
+  stageAcpMessageMedia,
   type AcpPromptBlock
 } from './acpPromptContent.js';
 import { normalizeAcpSystemPromptText, normalizeAcpUserPromptText } from './acpPromptNormalize.js';
@@ -82,7 +86,14 @@ import {
   createAcpDeferredCallTracker,
   type AcpDeferredCallTracker
 } from './acpToolDefer.js';
-import { resolveAgyDataDir, writeAcpWorkspaceFiles } from './acpWorkspace.js';
+import {
+  ACP_ATTACHMENTS_SUBDIR,
+  isAcpOrchestratorModel,
+  isAcpPlanModeToolCall,
+  isSessionAttachmentReadAllowed,
+  resolveAgyDataDir,
+  writeAcpWorkspaceFiles
+} from './acpWorkspace.js';
 import {
   DEFAULT_ACP_HISTORY_TTL_MS,
   pruneMadeAcpSessions,
@@ -109,6 +120,7 @@ import {
 } from './acpSessionRouting.js';
 import {
   evaluateCompactionFoldReuse,
+  hasFreshCompactionSummary,
   matchAcpHistoryPrefix,
   stripVolatileAcpSystemText,
   summarizeOpenAIMessageForHistory,
@@ -120,6 +132,21 @@ import {
   persistParkedSessionsToDisk,
   type PersistedParkedSession
 } from './acpParkedStore.js';
+import {
+  DEFAULT_ACP_REUSE_IDLE_MS,
+  computeAcpLaunchKey,
+  createAcpSparePool,
+  isAcpSpareEnabled,
+  selectIdleDonorCandidate
+} from './acpSparePool.js';
+import {
+  DEFAULT_REBASE_HOLDER_WAIT_MS,
+  DEFAULT_REBASE_TAIL_MAX_BYTES,
+  buildRebasedPromptPrefix,
+  matchesParkedRebaseRequest,
+  planAcpRebase,
+  waitForRebaseHolderGone
+} from './acpRebase.js';
 import {
   readAcpUsageAfter,
   readAcpUsageCursor,
@@ -197,6 +224,18 @@ export type AcpPoolOptions = {
   stepUsageFreshGenWaitMs?: number;
   /** Poll interval while waiting for SQLite usage rows (default 25ms). */
   stepUsagePollIntervalMs?: number;
+  /** Max pre-warmed initialize-only spare processes (default 0; production opts in). */
+  maxSpares?: number;
+  /** Idle age before an idle session becomes reusable as an idle donor (default 60s). */
+  reuseIdleMs?: number;
+  /** Allow in-place idle donor process reuse (defaults to true). */
+  enableIdleProcessReuse?: boolean;
+  /** Allow tail-incremental parkRebase on live history divergence (defaults to true). */
+  enableParkRebase?: boolean;
+  /** Max wait for the previous parked holder to exit before session/resume (default 6s). */
+  rebaseHolderWaitMs?: number;
+  /** Max byte budget for the rebase tail history (default 64 KiB). */
+  rebaseTailMaxBytes?: number;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -257,6 +296,13 @@ type ParkedSession = {
   currentSystemDigest: string;
   currentToolsDigest: string;
   parkedAt: number;
+  holderPid?: number;
+  rebase?: boolean;
+  rebaseBeyond?: boolean;
+  rebaseRequestDigest?: string;
+  rebaseRequestCount?: number;
+  orchestratorMode?: boolean;
+  mediaMode?: boolean;
 };
 
 type TurnSegment = {
@@ -437,6 +483,16 @@ export interface PoolEntry {
   supportsSessionResume: boolean;
   slashCommands: Set<string>;
   pendingResume?: ParkedSession;
+  /** Launch fingerprint (binary mtime + gateway-free gemini dir + isolated env). */
+  launchKey: string;
+  /** Gateway-free gemini dir passed to agy via --gemini-dir when configured. */
+  geminiDir?: string;
+  /** Whether workspace/tool-gate permits orchestrator plan-mode tools. */
+  orchestratorMode: boolean;
+  /** Whether workspace/tool-gate permits scoped attachment reads. */
+  mediaMode: boolean;
+  /** Metadata for an incremental tail-rebased resume (shared prefix count + beyond flag). */
+  rebasedResume?: { commonCount: number; beyond: boolean } | null;
   logFilePath: string;
   logReadOffset: number;
   logPartialLine: string;
@@ -460,7 +516,7 @@ export interface AcpSessionPool {
   disposeSession(sessionId: string): Promise<void>;
   disposeSessions(sessionIds: readonly string[]): Promise<void>;
   disposeAll(opts?: { parkForResume?: boolean }): Promise<void>;
-  stats(): { activeSessions: number; busySessions: number };
+  stats(): { activeSessions: number; busySessions: number; spares: number };
   sessions: Map<string, PoolEntry>;
 }
 
@@ -1047,8 +1103,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     stepUsageSameGenWaitMs = 75,
     stepUsageFreshGenWaitMs = 1000,
     stepUsagePollIntervalMs = 25,
+    maxSpares = 0,
+    reuseIdleMs = DEFAULT_ACP_REUSE_IDLE_MS,
+    enableIdleProcessReuse = true,
+    enableParkRebase = true,
+    rebaseHolderWaitMs = DEFAULT_REBASE_HOLDER_WAIT_MS,
+    rebaseTailMaxBytes = DEFAULT_REBASE_TAIL_MAX_BYTES,
     onUpdate
   } = opts;
+  const rawMaxSpares = typeof maxSpares === 'number' && Number.isFinite(maxSpares) ? Math.floor(maxSpares) : 0;
+  const effectiveMaxSpares = isAcpSpareEnabled(process.env)
+    ? Math.max(0, Math.min(2, rawMaxSpares))
+    : 0;
   const toolResultTimeoutMs = rawToolResultTimeoutMs ?? selfPollIdleTimeoutMs;
   const deferEnabled = mcpCallDeadlineMs > 0 && mcpCallDeadlineMs < toolResultTimeoutMs;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
@@ -1063,6 +1129,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const sessions = new Map<string, PoolEntry>();
   /** Idle resumable sessions kept only as ACP resume metadata (process closed, cwd retained). */
   const parkedSessions = new Map<string, ParkedSession>();
+  /** In-flight client close promises keyed by ACP session id (holder-alive gate). */
+  const stoppingSessionPromises = new Map<string, Promise<void>>();
+  let disposed = false;
+  const sparePool = createAcpSparePool<AcpStdioClient, any>({
+    maxSpares: effectiveMaxSpares,
+    onCleanupDir: (dir) => rm(dir, { recursive: true, force: true }).catch(() => {})
+  });
   /** Pool-level callId -> sessionKey mapping for suspended tool turns. */
   const pendingToolCallToSession = new Map<string, string>();
   /** Every ACP session id observed by this pool (live, parked, or recorded). */
@@ -1092,7 +1165,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     currentSystemDigest: parked.currentSystemDigest,
     currentToolsDigest: parked.currentToolsDigest,
     parkedAt: parked.parkedAt,
-    ...(inProgress ? { inProgress: true } : {})
+    ...(inProgress ? { inProgress: true } : {}),
+    ...(parked.holderPid !== undefined ? { holderPid: parked.holderPid } : {}),
+    ...(parked.rebase !== undefined ? { rebase: parked.rebase } : {}),
+    ...(parked.rebaseBeyond !== undefined ? { rebaseBeyond: parked.rebaseBeyond } : {}),
+    ...(parked.rebaseRequestDigest !== undefined
+      ? { rebaseRequestDigest: parked.rebaseRequestDigest }
+      : {}),
+    ...(parked.rebaseRequestCount !== undefined
+      ? { rebaseRequestCount: parked.rebaseRequestCount }
+      : {}),
+    ...(parked.orchestratorMode !== undefined
+      ? { orchestratorMode: parked.orchestratorMode }
+      : {}),
+    ...(parked.mediaMode !== undefined ? { mediaMode: parked.mediaMode } : {})
   });
 
   const syncParkedDisk = (patch: {
@@ -1138,7 +1224,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             currentSystemDigest: entry.currentSystemDigest ?? '',
             currentToolsDigest: entry.currentToolsDigest ?? '',
             parkedAt: Date.now(),
-            ...(inProgress ? { inProgress: true } : {})
+            ...(inProgress ? { inProgress: true } : {}),
+            ...(typeof entry.client.pid === 'number' &&
+            Number.isSafeInteger(entry.client.pid) &&
+            entry.client.pid > 0
+              ? { holderPid: entry.client.pid }
+              : {}),
+            orchestratorMode: entry.orchestratorMode,
+            mediaMode: entry.mediaMode
           }
         ]
       ])
@@ -1167,7 +1260,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           sentMessageDigests: [...rec.sentMessageDigests],
           currentSystemDigest: rec.currentSystemDigest,
           currentToolsDigest: rec.currentToolsDigest,
-          parkedAt: rec.parkedAt
+          parkedAt: rec.parkedAt,
+          ...(rec.holderPid !== undefined ? { holderPid: rec.holderPid } : {}),
+          ...(rec.rebase !== undefined ? { rebase: rec.rebase } : {}),
+          ...(rec.rebaseBeyond !== undefined ? { rebaseBeyond: rec.rebaseBeyond } : {}),
+          ...(rec.rebaseRequestDigest !== undefined
+            ? { rebaseRequestDigest: rec.rebaseRequestDigest }
+            : {}),
+          ...(rec.rebaseRequestCount !== undefined
+            ? { rebaseRequestCount: rec.rebaseRequestCount }
+            : {}),
+          ...(rec.orchestratorMode !== undefined
+            ? { orchestratorMode: rec.orchestratorMode }
+            : {}),
+          ...(rec.mediaMode !== undefined ? { mediaMode: rec.mediaMode } : {})
         });
         rememberKnownSessionId(rec.acpSessionId);
       } else {
@@ -1275,27 +1381,355 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const transformPromptTextForEntry = (entry: PoolEntry, text: string): string =>
     defuseAcpSlashCommands(normalizeAcpUserPromptText(text), entry.slashCommands);
 
-  const configureSpilledOutputAllowance = (entry: PoolEntry): void => {
+  const computeEntryLaunchKey = (
+    binaryPath: string,
+    gatewayFreeGeminiDir?: string
+  ): string => {
+    let binaryMtimeMs = 0;
+    try {
+      binaryMtimeMs = statSync(binaryPath).mtimeMs;
+    } catch {
+      binaryMtimeMs = 0;
+    }
+    return computeAcpLaunchKey({
+      binaryPath,
+      binaryMtimeMs,
+      geminiDir: gatewayFreeGeminiDir ?? '',
+      includeDefaultCustomizations: false,
+      envFingerprint: sha256Hex(JSON.stringify(buildIsolatedAcpEnv()))
+    });
+  };
+
+  const applyInitializeResult = (entry: PoolEntry, init: any): void => {
+    entry.initialized = true;
+    entry.agentVersion =
+      typeof init?.agentInfo?.version === 'string' && init.agentInfo.version.trim().length > 0
+        ? init.agentInfo.version.trim()
+        : undefined;
+    entry.supportsSystemPromptAppend =
+      init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+    entry.supportsImages =
+      init?.agentCapabilities?.promptCapabilities?.image === true ||
+      init?.agentCapabilities?.prompt_capabilities?.image === true;
+    entry.supportsSessionResume = Boolean(
+      init?.agentCapabilities?.sessionCapabilities?.resume ??
+        init?.agentCapabilities?.session_capabilities?.resume
+    );
+  };
+
+  const currentFileSizeSync = (filePath: string | undefined): number => {
+    if (!filePath) return 0;
+    try {
+      return statSync(filePath).size;
+    } catch {
+      return 0;
+    }
+  };
+
+  const bindClientToEntry = (client: AcpStdioClient, entry: PoolEntry): void => {
+    entry.client = client;
+    if (typeof client.logFilePath === 'string' && client.logFilePath.length > 0) {
+      entry.logFilePath = client.logFilePath;
+      const eof = currentFileSizeSync(client.logFilePath);
+      entry.logReadOffset = eof;
+      entry.sessionMcpLogOffset = eof;
+      entry.logPartialLine = '';
+    }
+    client.setOnPermissionDenied(() => {
+      if (entry.activeTurn) entry.activeTurn.deniedBuiltIn = true;
+    });
+    client.onSessionUpdate = (params: any) => {
+      try {
+        onUpdate?.(params);
+      } catch {
+        // Observer must never break routing.
+      }
+      try {
+        if (params && typeof params === 'object') {
+          const update =
+            params.update && typeof params.update === 'object' ? params.update : params;
+          const updateType =
+            typeof params.update?.sessionUpdate === 'string'
+              ? params.update.sessionUpdate
+              : typeof params.sessionUpdate === 'string'
+                ? params.sessionUpdate
+                : typeof update?.sessionUpdate === 'string'
+                  ? update.sessionUpdate
+                  : '';
+          if (updateType === 'available_commands_update') {
+            const advertised = Array.isArray(update?.availableCommands)
+              ? update.availableCommands
+              : Array.isArray(update?.commands)
+                ? update.commands
+                : Array.isArray(params.availableCommands)
+                  ? params.availableCommands
+                  : Array.isArray(params.commands)
+                    ? params.commands
+                    : [];
+            for (const item of advertised) {
+              let name = '';
+              if (typeof item === 'string') name = item;
+              else if (item && typeof item === 'object' && typeof item.name === 'string') {
+                name = item.name;
+              }
+              name = name.trim().replace(/^\//, '');
+              if (name.length > 0) entry.slashCommands.add(name);
+            }
+            entry.bridge.setSlashCommands?.(entry.slashCommands);
+          }
+        }
+      } catch {
+        // A malformed command advertisement must not break routing.
+      }
+      entry.turnHandler?.(params);
+    };
+    client.setExtraToolCallAllowed(null);
+    client.setAllowedToolNames([]);
+  };
+
+  const extractToolName = (toolCall: any): string => {
+    if (!toolCall || typeof toolCall !== 'object') return '';
+    for (const field of [toolCall.name, toolCall.toolName]) {
+      if (typeof field === 'string' && field.trim().length > 0) return field.trim();
+    }
+    if (typeof toolCall.title === 'string') {
+      const title = toolCall.title.trim();
+      const match = /^(?:Run\s+)?(read_file|view_file)\b/i.exec(title);
+      if (match) return match[1].toLowerCase();
+      if (title.length > 0) return title;
+    }
+    return '';
+  };
+
+  const extractToolArgs = (toolCall: any): unknown => {
+    if (!toolCall || typeof toolCall !== 'object') return undefined;
+    const raw =
+      toolCall.args !== undefined
+        ? toolCall.args
+        : toolCall.rawInput !== undefined
+          ? toolCall.rawInput
+          : toolCall.raw_input;
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  };
+
+  const configureExtraToolAllowance = (entry: PoolEntry): void => {
     const ownSessionId = entry.acpSessionId;
     const agyDir = entry.agyDataDir;
-    if (ownSessionId && agyDir) {
-      entry.client.setExtraToolCallAllowed((toolCall: any) => {
-        const name = typeof toolCall?.name === 'string' ? toolCall.name : '';
-        if (name !== 'read_file' && name !== 'view_file') return false;
-        const args = toolCall?.args ?? toolCall?.rawInput;
-        return (
-          resolveSpilledOutputToolCall({
-            agyDataDir: agyDir,
-            allowedSessionIds: new Set([ownSessionId]),
-            toolName: name,
-            args,
-            remoteHint: false
-          }) !== null
-        );
-      });
-    } else {
+    const attachmentsDir = join(entry.cwd, ACP_ATTACHMENTS_SUBDIR);
+    if (!ownSessionId && !entry.orchestratorMode && !entry.mediaMode) {
       entry.client.setExtraToolCallAllowed(null);
+      return;
     }
+    entry.client.setExtraToolCallAllowed((toolCall: any) => {
+      const name = extractToolName(toolCall);
+      const args = extractToolArgs(toolCall);
+      if (ownSessionId && agyDir && (name === 'read_file' || name === 'view_file')) {
+        const spilled = resolveSpilledOutputToolCall({
+          agyDataDir: agyDir,
+          allowedSessionIds: new Set([ownSessionId]),
+          toolName: name,
+          args,
+          remoteHint: false
+        });
+        if (spilled !== null) return true;
+      }
+      if (entry.orchestratorMode && isAcpPlanModeToolCall(toolCall)) return true;
+      if (
+        entry.mediaMode &&
+        isSessionAttachmentReadAllowed(name, args, attachmentsDir)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  const triggerWarmSpare = (
+    binaryPath: string,
+    launchKey: string,
+    gatewayFreeGeminiDir?: string
+  ): void => {
+    if (effectiveMaxSpares <= 0 || disposed) return;
+    void sparePool
+      .warm(
+        launchKey,
+        async () => {
+          const spareDir = join(dataRoot, 'acp-spares', randomUUID());
+          await mkdir(spareDir, { recursive: true, mode: 0o700 });
+          await chmod(spareDir, 0o700).catch(() => {});
+          const logsDir = join(dataRoot, 'acp-logs');
+          await mkdir(logsDir, { recursive: true, mode: 0o700 });
+          const logFilePath = join(logsDir, `spare-${randomUUID().slice(0, 12)}.log`);
+          const client = new AcpStdioClient(binaryPath, spareDir, {
+            env: buildIsolatedAcpEnv(),
+            spawnFn: spawnFn as typeof nodeSpawn,
+            killTreeFn,
+            argsOverride,
+            logFilePath,
+            ...(gatewayFreeGeminiDir ? { geminiDir: gatewayFreeGeminiDir } : {})
+          });
+          let initResult: any = {};
+          try {
+            initResult = await client.request(
+              'initialize',
+              {
+                protocolVersion: 1,
+                clientInfo: { name: 'fatiao-desktop', version: '1.0.0' },
+                clientCapabilities: {
+                  fs: { readTextFile: false, writeTextFile: false },
+                  terminal: false
+                }
+              },
+              { timeoutMs: 15_000 }
+            );
+          } catch (err) {
+            if (isRpcMethodNotFound(err)) {
+              initResult = {};
+            } else {
+              await client.close().catch(() => {});
+              await rm(spareDir, { recursive: true, force: true }).catch(() => {});
+              await rm(logFilePath, { force: true }).catch(() => {});
+              throw err;
+            }
+          }
+          return { client, initResult, cwd: spareDir };
+        },
+        {
+          canWarm: () =>
+            !disposed &&
+            activeOrCreating() + sparePool.size() < maxProcesses
+        }
+      )
+      .catch(() => {});
+  };
+
+  const isEligibleIdleDonor = (entry: PoolEntry, launchKey: string): boolean =>
+    !entry.busy &&
+    !entry.ephemeral &&
+    entry.activeTurn === null &&
+    !entry.disposePromise &&
+    !entry.client.isClosed &&
+    entry.initialized &&
+    entry.launchKey === launchKey;
+
+  const reserveIdleDonor = (
+    origin: 'local' | 'sharing',
+    launchKey: string,
+    atCapacity: boolean
+  ): { key: string; entry: PoolEntry } | null => {
+    if (!enableIdleProcessReuse) return null;
+    const pick = (originFilter: 'local' | 'sharing') =>
+      selectIdleDonorCandidate(Array.from(sessions.entries()), {
+        targetLaunchKey: launchKey,
+        getLaunchKey: (entry) => entry.launchKey,
+        isEligible: (entry) =>
+          entry.origin === originFilter && isEligibleIdleDonor(entry, launchKey),
+        getLastUsedAt: (entry) => entry.lastUsed,
+        nowMs: Date.now(),
+        minIdleMs: reuseIdleMs,
+        requireIdleThreshold: !atCapacity
+      });
+    const candidate =
+      origin === 'sharing' ? pick('sharing') : (pick('sharing') ?? pick('local'));
+    if (!candidate) return null;
+    const donor = sessions.get(candidate.key);
+    if (!donor || !isEligibleIdleDonor(donor, launchKey)) return null;
+    sessions.delete(candidate.key);
+    return { key: candidate.key, entry: donor };
+  };
+
+  const completeIdleDonorAdoption = async (
+    donorKey: string,
+    donor: PoolEntry
+  ): Promise<{
+    client: AcpStdioClient;
+    agentVersion?: string;
+    supportsSystemPromptAppend: boolean;
+    supportsImages: boolean;
+    supportsSessionResume: boolean;
+  } | null> => {
+    let closeOk = true;
+    if (donor.acpSessionId) {
+      closeOk = await donor.client
+        .request('session/close', { sessionId: donor.acpSessionId }, { timeoutMs: 3000 })
+        .then(
+          () => true,
+          () => false
+        );
+    }
+    if (!closeOk || donor.client.isClosed) {
+      await donor.client.close().catch(() => {});
+      await donor.bridge.close().catch(() => {});
+      await rm(donor.cwd, { recursive: true, force: true }).catch(() => {});
+      await rm(donor.logFilePath, { force: true }).catch(() => {});
+      return null;
+    }
+    if (
+      donor.supportsSessionResume &&
+      donor.acpSessionId &&
+      donor.sentMessageDigests.length > 0 &&
+      !donor.ephemeral
+    ) {
+      const parkedRecord: ParkedSession = {
+        acpSessionId: donor.acpSessionId,
+        cwd: donor.cwd,
+        baseKey: donor.baseKey,
+        origin: donor.origin,
+        sentMessageDigests: [...donor.sentMessageDigests],
+        currentSystemDigest: donor.currentSystemDigest ?? '',
+        currentToolsDigest: donor.currentToolsDigest ?? '',
+        parkedAt: Date.now(),
+        orchestratorMode: donor.orchestratorMode,
+        mediaMode: donor.mediaMode
+      };
+      const deletes = new Set<string>();
+      const upserts = new Map<string, PersistedParkedSession>();
+      const prior = parkedSessions.get(donorKey);
+      if (prior) {
+        parkedSessions.delete(donorKey);
+        deletes.add(donorKey);
+        if (prior.cwd !== donor.cwd) {
+          await rm(prior.cwd, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+      while (parkedSessions.size >= maxParkedSessions) {
+        let oldestKey: string | undefined;
+        let oldestAt = Number.POSITIVE_INFINITY;
+        for (const [parkedKey, parked] of parkedSessions) {
+          if (parked.parkedAt < oldestAt) {
+            oldestAt = parked.parkedAt;
+            oldestKey = parkedKey;
+          }
+        }
+        if (oldestKey === undefined) break;
+        const evicted = parkedSessions.get(oldestKey);
+        parkedSessions.delete(oldestKey);
+        deletes.add(oldestKey);
+        if (evicted) {
+          await rm(evicted.cwd, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+      parkedSessions.set(donorKey, parkedRecord);
+      upserts.set(donorKey, toPersistedParked(donorKey, parkedRecord));
+      syncParkedDisk({ upserts, deletes });
+    } else {
+      await rm(donor.cwd, { recursive: true, force: true }).catch(() => {});
+    }
+    await donor.bridge.close().catch(() => {});
+    return {
+      client: donor.client,
+      agentVersion: donor.agentVersion,
+      supportsSystemPromptAppend: donor.supportsSystemPromptAppend,
+      supportsImages: donor.supportsImages,
+      supportsSessionResume: donor.supportsSessionResume
+    };
   };
 
   const makeActiveTurn = (): ActiveTurn => {
@@ -1561,21 +1995,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const disposeEntry = async (
     key: string,
     entry: PoolEntry,
-    disposeOpts?: { skipTailWait?: boolean; parkForResume?: boolean; parkActiveTurn?: boolean }
+    disposeOpts?: {
+      skipTailWait?: boolean;
+      parkForResume?: boolean;
+      parkActiveTurn?: boolean;
+      customParkedRecord?: ParkedSession;
+    }
   ): Promise<void> => {
     if (entry.disposePromise) {
       await entry.disposePromise;
       return;
     }
+    const customParked = disposeOpts?.customParkedRecord;
     const shouldPark =
-      disposeOpts?.parkForResume === true &&
-      resumeTtlMs > 0 &&
-      maxParkedSessions > 0 &&
-      !entry.ephemeral &&
-      Boolean(entry.acpSessionId) &&
-      entry.supportsSessionResume &&
-      entry.sentMessageDigests.length > 0 &&
-      (disposeOpts?.parkActiveTurn === true || !entry.activeTurn);
+      customParked !== undefined ||
+      (disposeOpts?.parkForResume === true &&
+        resumeTtlMs > 0 &&
+        maxParkedSessions > 0 &&
+        !entry.ephemeral &&
+        Boolean(entry.acpSessionId) &&
+        entry.supportsSessionResume &&
+        entry.sentMessageDigests.length > 0 &&
+        (disposeOpts?.parkActiveTurn === true || !entry.activeTurn));
     const hadActiveTurn = Boolean(entry.activeTurn);
     entry.disposePromise = (async (): Promise<void> => {
       entry.turnHandler = null;
@@ -1594,9 +2035,23 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       } catch {
         // Best effort.
       }
-      await entry.client.close().catch(() => {});
+      const closingSid = entry.acpSessionId;
+      const holderPid = entry.client.pid;
+      const closePromise = entry.client
+        .close()
+        .catch(() => {})
+        .then(() => entry.client.exited.catch(() => {}));
+      if (closingSid) {
+        stoppingSessionPromises.set(closingSid, closePromise);
+        void closePromise.finally(() => {
+          if (stoppingSessionPromises.get(closingSid) === closePromise) {
+            stoppingSessionPromises.delete(closingSid);
+          }
+        });
+      }
+      await closePromise;
       await entry.bridge.close().catch(() => {});
-      if (shouldPark && entry.acpSessionId) {
+      if (shouldPark && (customParked || entry.acpSessionId)) {
         const upserts = new Map<string, PersistedParkedSession>();
         const deletes = new Set<string>();
         const prior = parkedSessions.get(key);
@@ -1624,16 +2079,25 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             await rm(evicted.cwd, { recursive: true, force: true }).catch(() => {});
           }
         }
-        const parkedRecord: ParkedSession = {
-          acpSessionId: entry.acpSessionId,
-          cwd: entry.cwd,
-          baseKey: entry.baseKey,
-          origin: entry.origin,
-          sentMessageDigests: [...entry.sentMessageDigests],
-          currentSystemDigest: entry.currentSystemDigest ?? '',
-          currentToolsDigest: entry.currentToolsDigest ?? '',
-          parkedAt: Date.now()
-        };
+        const parkedRecord: ParkedSession = customParked
+          ? { ...customParked, sentMessageDigests: [...customParked.sentMessageDigests] }
+          : {
+              acpSessionId: entry.acpSessionId!,
+              cwd: entry.cwd,
+              baseKey: entry.baseKey,
+              origin: entry.origin,
+              sentMessageDigests: [...entry.sentMessageDigests],
+              currentSystemDigest: entry.currentSystemDigest ?? '',
+              currentToolsDigest: entry.currentToolsDigest ?? '',
+              parkedAt: Date.now(),
+              ...(typeof holderPid === 'number' &&
+              Number.isSafeInteger(holderPid) &&
+              holderPid > 0
+                ? { holderPid }
+                : {}),
+              orchestratorMode: entry.orchestratorMode,
+              mediaMode: entry.mediaMode
+            };
         parkedSessions.set(key, parkedRecord);
         upserts.set(key, toPersistedParked(key, parkedRecord, hadActiveTurn));
         syncParkedDisk({ upserts, deletes });
@@ -1674,6 +2138,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
   const sweepIdle = (): void => {
     const now = Date.now();
+    void sparePool.evictIdle(idleTtlMs).catch(() => {});
     for (const [key, entry] of [...sessions]) {
       if (entry.client.isClosed) {
         void disposeEntry(key, entry).catch(() => {});
@@ -1768,22 +2233,15 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     return true;
   };
 
-  const createSession = async (
-    key: string,
-    origin: 'local' | 'sharing',
-    ephemeral: boolean,
-    reuseCwd?: string,
-    resumeFrom?: ParkedSession
-  ): Promise<PoolEntry> => {
-    const cwd = reuseCwd ?? scratchDirFor(key);
-    await mkdir(cwd, { recursive: true, mode: 0o700 });
-    await chmod(cwd, 0o700).catch(() => {});
-    const acpLogsDir = join(dataRoot, 'acp-logs');
-    await mkdir(acpLogsDir, { recursive: true, mode: 0o700 });
-    const logFilePath = join(
-      acpLogsDir,
-      `${sha256Hex(key).slice(0, 24)}-${randomUUID().slice(0, 8)}.log`
-    );
+  const prepareSpawnContext = async (): Promise<{
+    effectiveHomeDir: string;
+    isolatedEnv: Record<string, string>;
+    agyDataDir: string | null;
+    geminiDir?: string;
+    gatewayFreeGeminiDir: string | null;
+    binaryPath: string;
+    launchKey: string;
+  }> => {
     const effectiveHomeDir = opts.homeDir ?? homedir();
     const isolatedEnv = buildIsolatedAcpEnv();
     const agyDataDir = resolveAgyDataDir(isolatedEnv);
@@ -1795,13 +2253,76 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         dataRoot
       );
     }
+    const binaryPath = await resolveBinary();
+    const launchKey = computeEntryLaunchKey(binaryPath, gatewayFreeGeminiDir ?? undefined);
+    return {
+      effectiveHomeDir,
+      isolatedEnv,
+      agyDataDir,
+      ...(geminiDir ? { geminiDir } : {}),
+      gatewayFreeGeminiDir,
+      binaryPath,
+      launchKey
+    };
+  };
+
+  const createSession = async (
+    key: string,
+    origin: 'local' | 'sharing',
+    ephemeral: boolean,
+    reuseCwd?: string,
+    resumeFrom?: ParkedSession,
+    createOpts?: {
+      orchestratorMode?: boolean;
+      mediaMode?: boolean;
+      skipReuse?: boolean;
+      spawnCtx?: Awaited<ReturnType<typeof prepareSpawnContext>>;
+      reservedDonor?: { key: string; entry: PoolEntry } | null;
+    }
+  ): Promise<PoolEntry> => {
+    const cwd = reuseCwd ?? scratchDirFor(key);
+    await mkdir(cwd, { recursive: true, mode: 0o700 });
+    await chmod(cwd, 0o700).catch(() => {});
+    const acpLogsDir = join(dataRoot, 'acp-logs');
+    await mkdir(acpLogsDir, { recursive: true, mode: 0o700 });
+    const logFilePath = join(
+      acpLogsDir,
+      `${sha256Hex(key).slice(0, 24)}-${randomUUID().slice(0, 8)}.log`
+    );
+    const effectiveHomeDir = createOpts?.spawnCtx?.effectiveHomeDir ?? opts.homeDir ?? homedir();
+    const isolatedEnv = createOpts?.spawnCtx?.isolatedEnv ?? buildIsolatedAcpEnv();
+    const agyDataDir = createOpts?.spawnCtx
+      ? createOpts.spawnCtx.agyDataDir
+      : resolveAgyDataDir(isolatedEnv);
+    const geminiDir = createOpts?.spawnCtx
+      ? createOpts.spawnCtx.geminiDir
+      : agyDataDir
+        ? dirname(agyDataDir)
+        : undefined;
+    let gatewayFreeGeminiDir: string | null = createOpts?.spawnCtx
+      ? createOpts.spawnCtx.gatewayFreeGeminiDir
+      : null;
+    if (!createOpts?.spawnCtx && isAppGatewayEnabled(effectiveHomeDir)) {
+      gatewayFreeGeminiDir = prepareGatewayFreeGeminiDir(
+        join(effectiveHomeDir, '.gemini'),
+        dataRoot
+      );
+    }
+    const orchestratorMode = createOpts?.orchestratorMode === true;
+    const mediaMode = createOpts?.mediaMode === true;
     const workspaceResult = await writeAcpWorkspaceFiles(cwd, {
       serverName: ACP_MCP_SERVER_NAME,
-      geminiDir: gatewayFreeGeminiDir ?? geminiDir
+      geminiDir: gatewayFreeGeminiDir ?? geminiDir,
+      orchestrator: orchestratorMode,
+      mediaAttachments: mediaMode
     });
     const mcpRelayPath =
       mcpTransport === 'stdio' ? await writeAcpMcpStdioRelayScript(cwd) : undefined;
-    const binaryPath = await resolveBinary();
+    const binaryPath =
+      createOpts?.spawnCtx?.binaryPath ?? (await resolveBinary());
+    const launchKey =
+      createOpts?.spawnCtx?.launchKey ??
+      computeEntryLaunchKey(binaryPath, gatewayFreeGeminiDir ?? undefined);
     const bridge = await startAcpMcpBridge();
 
     const entry: PoolEntry = {
@@ -1826,6 +2347,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       supportsSessionResume: false,
       slashCommands: new Set<string>(DEFAULT_ACP_SLASH_COMMANDS),
       pendingResume: resumeFrom,
+      launchKey,
+      ...(gatewayFreeGeminiDir ? { geminiDir: gatewayFreeGeminiDir } : {}),
+      orchestratorMode,
+      mediaMode,
+      rebasedResume:
+        resumeFrom?.rebase === true
+          ? {
+              commonCount: resumeFrom.sentMessageDigests.length,
+              beyond: resumeFrom.rebaseBeyond === true
+            }
+          : null,
       logFilePath,
       logReadOffset: 0,
       logPartialLine: '',
@@ -1850,63 +2382,74 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (agyDataDir && trackedIds.size > 0) {
       await quietAcpSummariesFile(agyDataDir, { onlySessionIds: trackedIds }).catch(() => {});
     }
-    const client = new AcpStdioClient(binaryPath, cwd, {
-      env: { ...isolatedEnv, ...(workspaceResult.hooksEnv ?? {}) },
-      spawnFn: spawnFn as typeof nodeSpawn,
-      killTreeFn,
-      argsOverride,
-      logFilePath,
-      ...(gatewayFreeGeminiDir ? { geminiDir: gatewayFreeGeminiDir } : {}),
-      onPermissionDenied: () => {
-        if (entry.activeTurn) entry.activeTurn.deniedBuiltIn = true;
-      },
-      onSessionUpdate: (params: any) => {
-        try {
-          onUpdate?.(params);
-        } catch {
-          // Observer must never break routing.
+
+    let adopted:
+      | {
+          kind: 'donor';
+          client: AcpStdioClient;
+          agentVersion?: string;
+          supportsSystemPromptAppend: boolean;
+          supportsImages: boolean;
+          supportsSessionResume: boolean;
         }
-        try {
-          if (params && typeof params === 'object') {
-            const update =
-              params.update && typeof params.update === 'object' ? params.update : params;
-            const updateType =
-              typeof params.update?.sessionUpdate === 'string'
-                ? params.update.sessionUpdate
-                : typeof params.sessionUpdate === 'string'
-                  ? params.sessionUpdate
-                  : typeof update?.sessionUpdate === 'string'
-                    ? update.sessionUpdate
-                    : '';
-            if (updateType === 'available_commands_update') {
-              const advertised = Array.isArray(update?.availableCommands)
-                ? update.availableCommands
-                : Array.isArray(update?.commands)
-                  ? update.commands
-                  : Array.isArray(params.availableCommands)
-                    ? params.availableCommands
-                    : Array.isArray(params.commands)
-                      ? params.commands
-                      : [];
-              for (const item of advertised) {
-                let name = '';
-                if (typeof item === 'string') name = item;
-                else if (item && typeof item === 'object' && typeof item.name === 'string') {
-                  name = item.name;
-                }
-                name = name.trim().replace(/^\//, '');
-                if (name.length > 0) entry.slashCommands.add(name);
-              }
-              entry.bridge.setSlashCommands?.(entry.slashCommands);
-            }
-          }
-        } catch {
-          // A malformed command advertisement must not break routing.
-        }
-        entry.turnHandler?.(params);
+      | { kind: 'spare'; client: AcpStdioClient; initResult: any; cwd: string }
+      | null = null;
+    const skipReuse = createOpts?.skipReuse === true;
+    if (
+      !skipReuse &&
+      !resumeFrom &&
+      enableIdleProcessReuse &&
+      createOpts?.reservedDonor
+    ) {
+      const donorResult = await completeIdleDonorAdoption(
+        createOpts.reservedDonor.key,
+        createOpts.reservedDonor.entry
+      );
+      if (donorResult) {
+        adopted = { kind: 'donor', ...donorResult };
       }
-    });
-    entry.client = client;
+    }
+    if (!adopted && !skipReuse) {
+      let spare = await sparePool.take(launchKey).catch(() => null);
+      if (spare && resumeFrom?.holderPid && spare.client.pid === resumeFrom.holderPid) {
+        await spare.client.close().catch(() => {});
+        await rm(spare.cwd, { recursive: true, force: true }).catch(() => {});
+        spare = null;
+      }
+      if (spare) {
+        adopted = {
+          kind: 'spare',
+          client: spare.client,
+          initResult: spare.initResult,
+          cwd: spare.cwd
+        };
+      }
+    }
+    if (adopted) {
+      if (adopted.kind === 'spare') {
+        applyInitializeResult(entry, adopted.initResult);
+      } else {
+        entry.initialized = true;
+        entry.agentVersion = adopted.agentVersion;
+        entry.supportsSystemPromptAppend = adopted.supportsSystemPromptAppend;
+        entry.supportsImages = adopted.supportsImages;
+        entry.supportsSessionResume = adopted.supportsSessionResume;
+      }
+      bindClientToEntry(adopted.client, entry);
+      if (adopted.kind === 'spare') {
+        await rm(adopted.cwd, { recursive: true, force: true }).catch(() => {});
+      }
+    } else {
+      const client = new AcpStdioClient(binaryPath, cwd, {
+        env: { ...isolatedEnv, ...(workspaceResult.hooksEnv ?? {}) },
+        spawnFn: spawnFn as typeof nodeSpawn,
+        killTreeFn,
+        argsOverride,
+        logFilePath,
+        ...(gatewayFreeGeminiDir ? { geminiDir: gatewayFreeGeminiDir } : {})
+      });
+      bindClientToEntry(client, entry);
+    }
     sessions.set(key, entry);
     return entry;
   };
@@ -1921,6 +2464,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       toolsDigest: string;
       allowLiveToolsChange?: boolean;
       skipParkedResume?: boolean;
+      orchestratorMode?: boolean;
+      mediaMode?: boolean;
+      skipReuse?: boolean;
     },
     inFlightMeta?: {
       baseKey: string;
@@ -1949,32 +2495,62 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     let reuseCwd: string | undefined;
     let resumeParkedKey: string | undefined;
     const parkedList: AcpParkedResumeSnapshot[] = [];
-    for (const [parkedKey, parked] of parkedSessions) {
-      parkedList.push({
-        key: parkedKey,
-        baseKey: parked.baseKey,
-        origin: parked.origin,
-        sentMessageDigests: parked.sentMessageDigests,
-        currentSystemDigest: parked.currentSystemDigest,
-        currentToolsDigest: parked.currentToolsDigest,
-        parkedAt: parked.parkedAt
-      });
-    }
-    const matchedKey = resumeProbe && !resumeProbe.skipParkedResume
-      ? selectParkedResumeCandidate(
+    let matchedKey: string | null = null;
+    if (resumeProbe && !resumeProbe.skipParkedResume) {
+      const nowMs = Date.now();
+      const targetBaseKey = baseKeyOfAcpSlot(key);
+      let bestRebase: { key: string; parkedAt: number } | null = null;
+      for (const [parkedKey, parked] of parkedSessions) {
+        if (
+          Boolean(parked.orchestratorMode) !== Boolean(resumeProbe.orchestratorMode) ||
+          Boolean(parked.mediaMode) !== Boolean(resumeProbe.mediaMode)
+        ) {
+          continue;
+        }
+        if (parked.rebase === true) {
+          if (
+            parked.baseKey === targetBaseKey &&
+            parked.origin === origin &&
+            nowMs - parked.parkedAt <= resumeTtlMs &&
+            parked.currentSystemDigest === resumeProbe.systemDigest &&
+            (resumeProbe.allowLiveToolsChange === true ||
+              parked.currentToolsDigest === resumeProbe.toolsDigest) &&
+            matchesParkedRebaseRequest({ ...parked, key: parkedKey }, resumeProbe.digests)
+          ) {
+            if (!bestRebase || parked.parkedAt > bestRebase.parkedAt) {
+              bestRebase = { key: parkedKey, parkedAt: parked.parkedAt };
+            }
+          }
+          continue;
+        }
+        parkedList.push({
+          key: parkedKey,
+          baseKey: parked.baseKey,
+          origin: parked.origin,
+          sentMessageDigests: parked.sentMessageDigests,
+          currentSystemDigest: parked.currentSystemDigest,
+          currentToolsDigest: parked.currentToolsDigest,
+          parkedAt: parked.parkedAt
+        });
+      }
+      if (bestRebase) {
+        matchedKey = bestRebase.key;
+      } else {
+        matchedKey = selectParkedResumeCandidate(
           parkedList,
           {
-            baseKey: baseKeyOfAcpSlot(key),
+            baseKey: targetBaseKey,
             origin,
             digests: resumeProbe.digests,
             systemDigest: resumeProbe.systemDigest,
             toolsDigest: resumeProbe.toolsDigest,
             allowLiveToolsChange: resumeProbe.allowLiveToolsChange
           },
-          Date.now(),
+          nowMs,
           resumeTtlMs
-        )
-      : null;
+        );
+      }
+    }
     if (matchedKey) {
       const matched = parkedSessions.get(matchedKey);
       if (matched) {
@@ -2023,7 +2599,31 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     };
     void (async () => {
       const release = await turn;
+      let spawnCtx: Awaited<ReturnType<typeof prepareSpawnContext>> | undefined;
+      let reservedDonor: { key: string; entry: PoolEntry } | null = null;
+      const restoreReservedDonor = (): void => {
+        if (!reservedDonor) return;
+        const donor = reservedDonor.entry;
+        if (
+          !sessions.has(reservedDonor.key) &&
+          !donor.disposePromise &&
+          !donor.client.isClosed
+        ) {
+          sessions.set(reservedDonor.key, donor);
+        }
+        reservedDonor = null;
+      };
       try {
+        spawnCtx = await prepareSpawnContext();
+        const skipReuse = resumeProbe?.skipReuse === true;
+        const preAtCapacity =
+          origin === 'sharing'
+            ? activeOrCreatingByOrigin('sharing') >= sharingLimit ||
+              activeOrCreating() >= maxProcesses
+            : activeOrCreating() >= maxProcesses;
+        if (!skipReuse && !resumeFrom && enableIdleProcessReuse) {
+          reservedDonor = reserveIdleDonor(origin, spawnCtx.launchKey, preAtCapacity);
+        }
         if (origin === 'sharing') {
           while (
             activeOrCreatingByOrigin('sharing') >= sharingLimit ||
@@ -2031,6 +2631,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           ) {
             // Sharing may only reclaim idle sharing slots; it must NEVER
             // evict a local desktop session or exceed maxSharingProcesses.
+            if (
+              activeOrCreating() >= maxProcesses &&
+              sparePool.size() > 0 &&
+              (await sparePool.evictOldest())
+            ) {
+              continue;
+            }
             const evicted = await evictOneIdle('sharing');
             if (!evicted) throw poolExhausted();
           }
@@ -2038,12 +2645,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           while (activeOrCreating() >= maxProcesses) {
             // Local requests prefer evicting idle sharing entries first, then
             // fall back to LRU idle local entries.
+            if (sparePool.size() > 0 && (await sparePool.evictOldest())) continue;
             if (await evictOneIdle('sharing')) continue;
             if (!(await evictOneIdle('local'))) throw poolExhausted();
           }
         }
         admittedCreating.set(key, origin);
       } catch (err) {
+        restoreReservedDonor();
         if (resumeFrom) {
           // Admission failed before the parked session was consumed: put it
           // back so the parked session and its workspace directory survive a
@@ -2063,9 +2672,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       release();
       try {
-        const entry = await createSession(key, origin, ephemeral, reuseCwd, resumeFrom);
+        const entry = await createSession(key, origin, ephemeral, reuseCwd, resumeFrom, {
+          orchestratorMode: resumeProbe?.orchestratorMode === true,
+          mediaMode: resumeProbe?.mediaMode === true,
+          skipReuse: resumeProbe?.skipReuse === true,
+          spawnCtx,
+          reservedDonor
+        });
+        reservedDonor = null;
         resolvePending(entry);
       } catch (err) {
+        restoreReservedDonor();
         if (resumeFrom) {
           void rm(resumeFrom.cwd, { recursive: true, force: true }).catch(() => {});
         }
@@ -2093,9 +2710,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       systemText: string;
       signal: AbortSignal;
     }
-  ): Promise<{ resumed: boolean }> => {
+  ): Promise<{
+    resumed: boolean;
+    rebaseFrom?: { commonCount: number; beyond: boolean } | null;
+  }> => {
     const resumeFrom = entry.pendingResume;
     entry.pendingResume = undefined;
+    const rebasedResumeMeta =
+      resumeFrom && resumeFrom.rebase === true
+        ? entry.rebasedResume ?? {
+            commonCount: resumeFrom.sentMessageDigests.length,
+            beyond: resumeFrom.rebaseBeyond === true
+          }
+        : null;
+    entry.rebasedResume = null;
     if (entry.acpSessionId) {
       const previousSessionId = entry.acpSessionId;
       await entry.client
@@ -2134,27 +2762,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           },
           { signal: opts2.signal, timeoutMs: 15_000 }
         );
-        entry.initialized = true;
-        entry.agentVersion =
-          typeof init?.agentInfo?.version === 'string' && init.agentInfo.version.trim().length > 0
-            ? init.agentInfo.version.trim()
-            : undefined;
-        entry.supportsSystemPromptAppend =
-          init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-        entry.supportsImages =
-          init?.agentCapabilities?.promptCapabilities?.image === true ||
-          init?.agentCapabilities?.prompt_capabilities?.image === true;
-        entry.supportsSessionResume = Boolean(
-          init?.agentCapabilities?.sessionCapabilities?.resume ??
-            init?.agentCapabilities?.session_capabilities?.resume
-        );
+        applyInitializeResult(entry, init);
       } catch (err) {
         if (isRpcMethodNotFound(err)) {
-          entry.initialized = true;
-          entry.agentVersion = undefined;
-          entry.supportsSystemPromptAppend = false;
-          entry.supportsImages = false;
-          entry.supportsSessionResume = false;
+          applyInitializeResult(entry, undefined);
         } else {
           throw err;
         }
@@ -2350,39 +2961,56 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     };
 
     if (resumeFrom && entry.supportsSessionResume) {
-      const resumeParams: Record<string, unknown> = {
-        sessionId: resumeFrom.acpSessionId,
-        cwd: entry.cwd,
-        mcpServers,
-        ...appendedSystemMeta()
-      };
-      try {
-        recordMcpLogOffset();
-        const resumedRes: any = await entry.client.request('session/resume', resumeParams, {
-          signal: opts2.signal,
-          timeoutMs: 30_000
+      let holderGone = true;
+      if (
+        (typeof resumeFrom.holderPid === 'number' &&
+          Number.isSafeInteger(resumeFrom.holderPid) &&
+          resumeFrom.holderPid > 0) ||
+        stoppingSessionPromises.has(resumeFrom.acpSessionId)
+      ) {
+        holderGone = await waitForRebaseHolderGone({
+          acpSessionId: resumeFrom.acpSessionId,
+          holderPid: resumeFrom.holderPid,
+          stoppingPromises: stoppingSessionPromises,
+          waitMs: rebaseHolderWaitMs
         });
-        if (!isCatalogDegraded(resumedRes)) {
-          entry.acpSessionId =
-            typeof resumedRes?.sessionId === 'string' && resumedRes.sessionId.trim()
-              ? resumedRes.sessionId.trim()
-              : resumeFrom.acpSessionId;
-          entry.configOptions = Array.isArray(resumedRes?.configOptions)
-            ? resumedRes.configOptions
-            : undefined;
-          entry.sentMessageDigests = [...resumeFrom.sentMessageDigests];
-          entry.currentSystemDigest = resumeFrom.currentSystemDigest;
-          entry.currentToolsDigest = resumeFrom.currentToolsDigest;
-          rememberKnownSessionId(entry.acpSessionId);
-          configureSpilledOutputAllowance(entry);
-          initUsageCursorForEntry(entry, true);
-          await applyConfig(true);
-          await verifyStartupMcpPreload();
-          return { resumed: true };
+      }
+      if (holderGone) {
+        const resumeParams: Record<string, unknown> = {
+          sessionId: resumeFrom.acpSessionId,
+          cwd: entry.cwd,
+          mcpServers,
+          ...appendedSystemMeta()
+        };
+        try {
+          recordMcpLogOffset();
+          const resumedRes: any = await entry.client.request('session/resume', resumeParams, {
+            signal: opts2.signal,
+            timeoutMs: 30_000
+          });
+          if (!isCatalogDegraded(resumedRes)) {
+            entry.acpSessionId =
+              typeof resumedRes?.sessionId === 'string' && resumedRes.sessionId.trim()
+                ? resumedRes.sessionId.trim()
+                : resumeFrom.acpSessionId;
+            entry.configOptions = Array.isArray(resumedRes?.configOptions)
+              ? resumedRes.configOptions
+              : undefined;
+            entry.sentMessageDigests = [...resumeFrom.sentMessageDigests];
+            entry.currentSystemDigest = resumeFrom.currentSystemDigest;
+            entry.currentToolsDigest = resumeFrom.currentToolsDigest;
+            rememberKnownSessionId(entry.acpSessionId);
+            configureExtraToolAllowance(entry);
+            initUsageCursorForEntry(entry, true);
+            await applyConfig(true);
+            await verifyStartupMcpPreload();
+            triggerWarmSpare(entry.client.binaryPath, entry.launchKey, entry.geminiDir);
+            return { resumed: true, rebaseFrom: rebasedResumeMeta };
+          }
+        } catch (err) {
+          if ((err as { retryableMcpPreload?: boolean })?.retryableMcpPreload) throw err;
+          // Resume failed; fall through to a fresh session/new with full replay.
         }
-      } catch (err) {
-        if ((err as { retryableMcpPreload?: boolean })?.retryableMcpPreload) throw err;
-        // Resume failed; fall through to a fresh session/new with full replay.
       }
       entry.acpSessionId = undefined;
       entry.usageCursor = null;
@@ -2413,7 +3041,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         : undefined;
     entry.configOptions = Array.isArray(res?.configOptions) ? res.configOptions : undefined;
     rememberKnownSessionId(entry.acpSessionId);
-    configureSpilledOutputAllowance(entry);
+    configureExtraToolAllowance(entry);
     initUsageCursorForEntry(entry, false);
 
     if (entry.acpSessionId && entry.agyDataDir && historyGcTtlMs > 0) {
@@ -2433,6 +3061,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
     await applyConfig(false);
     await verifyStartupMcpPreload();
+    triggerWarmSpare(entry.client.binaryPath, entry.launchKey, entry.geminiDir);
     return { resumed: false };
   };
 
@@ -3227,6 +3856,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const systemDigest = sha256Hex(stripVolatileAcpSystemText(systemText));
     const toolsDigest = digestTools(tools);
     const allowLiveToolsChange = mcpTransport === 'stdio';
+    const wantOrchestrator = isAcpOrchestratorModel(model);
+    const requestHasStageableMedia =
+      isGeminiMediaModel(model) && messagesHaveStageableMedia(messages);
 
     const executeRequest = async (
       authRetried: boolean,
@@ -3304,7 +3936,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             systemDigest,
             toolsDigest,
             allowLiveToolsChange,
-            skipParkedResume
+            skipParkedResume,
+            orchestratorMode: wantOrchestrator,
+            mediaMode: requestHasStageableMedia,
+            skipReuse: authRetried || skipParkedResume
           },
           inFlightMeta
         );
@@ -3452,6 +4087,60 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         let lastSentBlocks: AcpPromptBlock[] | null = null;
         let lastCurrentTurnImageCount = 0;
         let mediaRetryAttempted = false;
+        let hadUnmarkedToolResults = false;
+        let stagedMessages: any[] = messages;
+        let modeTransitioned = false;
+
+        const wantMediaForEntry = Boolean(entry.mediaMode || requestHasStageableMedia);
+        if (
+          entry.orchestratorMode !== wantOrchestrator ||
+          entry.mediaMode !== wantMediaForEntry
+        ) {
+          await writeAcpWorkspaceFiles(entry.cwd, {
+            serverName: ACP_MCP_SERVER_NAME,
+            geminiDir:
+              entry.geminiDir ??
+              (entry.agyDataDir ? dirname(entry.agyDataDir) : undefined),
+            orchestrator: wantOrchestrator,
+            mediaAttachments: wantMediaForEntry
+          });
+          entry.orchestratorMode = wantOrchestrator;
+          entry.mediaMode = wantMediaForEntry;
+          modeTransitioned = true;
+          if (entry.activeTurn) {
+            await abortActiveTurn(entry, 'ACP session mode changed');
+          }
+        }
+        if (isGeminiMediaModel(model) && requestHasStageableMedia) {
+          const attachmentsDir = join(entry.cwd, ACP_ATTACHMENTS_SUBDIR);
+          let remainingTurnBytes = MAX_ACP_TURN_STAGED_MEDIA_BYTES;
+          const staged = [...messages];
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const msg = messages[i];
+            if (!msg || typeof msg !== 'object') continue;
+            const stagedResult = stageAcpMessageMedia(msg, {
+              attachmentsDir,
+              remainingTurnBytes
+            });
+            if (stagedResult.stagedFiles.length > 0 || stagedResult.omittedCount > 0) {
+              staged[i] = stagedResult.message;
+              remainingTurnBytes = Math.max(
+                0,
+                remainingTurnBytes - stagedResult.bytesStaged
+              );
+            }
+          }
+          stagedMessages = staged;
+        }
+        const restStagedMessages = splitLeadingSystemMessages(stagedMessages).restMessages;
+        let currentTurnStartIndex = 0;
+        if (stagedMessages.length > 0) {
+          let idx = stagedMessages.length - 1;
+          if (stagedMessages[idx]?.role === 'tool') {
+            while (idx >= 0 && stagedMessages[idx]?.role === 'tool') idx -= 1;
+          }
+          currentTurnStartIndex = Math.max(0, Math.min(stagedMessages.length, idx));
+        }
 
         const appendSegment = (seg: TurnSegment): void => {
           aggregate.reasoning += seg.reasoning;
@@ -3653,7 +4342,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           blocks: AcpPromptBlock[];
           currentTurnImageCount: number;
         } => {
-          let newMessages = messages.slice(startIndex ?? deltaSliceStart);
+          let newMessages = stagedMessages.slice(startIndex ?? deltaSliceStart);
           if (
             newMessages.length >= 2 &&
             newMessages[0]?.role === 'assistant' &&
@@ -3680,7 +4369,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         };
 
         let firstSegment: TurnSegment | null = null;
-        let forceReopen = false;
+        let forceReopen = modeTransitioned;
 
         if (entry.activeTurn) {
           const active = entry.activeTurn;
@@ -3827,12 +4516,14 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   { type: 'text', text: ACP_TOOL_CATALOG_REFRESH_PROMPT }
                 ]);
               } else {
+                hadUnmarkedToolResults = true;
                 forceReopen = true;
               }
             } else {
               if (entry.activeTurn === active) {
                 await abortActiveTurn(entry, 'Tool catalog steer fallback');
               }
+              hadUnmarkedToolResults = true;
               forceReopen = true;
             }
           } else {
@@ -3841,7 +4532,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
         }
 
-        const coldOpenWithPreloadRetry = async (): Promise<{ resumed: boolean }> => {
+        const coldOpenWithPreloadRetry = async (): Promise<{
+          resumed: boolean;
+          rebaseFrom?: { commonCount: number; beyond: boolean } | null;
+        }> => {
           let retries = 0;
           for (;;) {
             entry.bridge.setTools(tools ?? []);
@@ -3872,7 +4566,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   systemDigest,
                   toolsDigest,
                   allowLiveToolsChange,
-                  skipParkedResume
+                  skipParkedResume,
+                  orchestratorMode: wantOrchestrator,
+                  mediaMode: Boolean(entry.mediaMode || requestHasStageableMedia),
+                  skipReuse: true
                 },
                 {
                   baseKey,
@@ -3949,23 +4646,198 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
           }
           if (!handledWarm) {
+            let plannedRebase: { commonCount: number; beyond: boolean } | null = null;
+            if (
+              enableParkRebase &&
+              !forceReopen &&
+              !skipParkedResume &&
+              !entry.pendingResume &&
+              Boolean(entry.acpSessionId) &&
+              entry.supportsSessionResume &&
+              !entry.ephemeral &&
+              !entry.client.isClosed
+            ) {
+              const modeCompatible =
+                entry.orchestratorMode === wantOrchestrator &&
+                entry.mediaMode === wantMediaForEntry;
+              let foldReuseAllowed: boolean | undefined;
+              if (
+                hasFreshCompactionSummary(entry.sentMessageSummaries, messageSummaries)
+              ) {
+                const foldDecision = evaluateCompactionFoldReuse({
+                  sessionContextTokens: entry.lastContextTokens,
+                  modelWindowTokens: inferModelWindowTokens(model, opts.modelWindowTokens),
+                  foldedTranscriptTokens: estimateCallerTokens(buildPromptText(messages)),
+                  currentTurnSeq: entry.turnSeq + 1,
+                  lastFoldReusedAtTurn: entry.lastFoldReusedAtTurn
+                });
+                foldReuseAllowed = foldDecision.allowReuse;
+              }
+              const plan = planAcpRebase({
+                resumable: entry.supportsSessionResume,
+                hasSentFirstTurn: entry.sentMessageDigests.length > 0,
+                systemDigestsMatch: !systemChanged,
+                modeCompatible,
+                hasUnmarkedToolResults: hadUnmarkedToolResults,
+                expectedSummaries: entry.sentMessageSummaries,
+                incomingSummaries: messageSummaries,
+                incomingMessages: stagedMessages,
+                historyEndIndex: currentTurnStartIndex,
+                compactionFoldAllowed: foldReuseAllowed,
+                maxTailBytes: rebaseTailMaxBytes
+              });
+              if (plan) {
+                const oldEntry = entry;
+                const rebaseParked: ParkedSession = {
+                  acpSessionId: oldEntry.acpSessionId!,
+                  cwd: oldEntry.cwd,
+                  baseKey: oldEntry.baseKey,
+                  origin: oldEntry.origin,
+                  sentMessageDigests: [...plan.sharedDigests],
+                  currentSystemDigest: systemDigest,
+                  currentToolsDigest: toolsDigest,
+                  parkedAt: Date.now(),
+                  ...(typeof oldEntry.client.pid === 'number' &&
+                  Number.isSafeInteger(oldEntry.client.pid) &&
+                  oldEntry.client.pid > 0
+                    ? { holderPid: oldEntry.client.pid }
+                    : {}),
+                  rebase: true,
+                  rebaseBeyond: plan.beyond,
+                  rebaseRequestDigest: plan.requestDigest,
+                  rebaseRequestCount: plan.requestCount,
+                  orchestratorMode: oldEntry.orchestratorMode,
+                  mediaMode: oldEntry.mediaMode
+                };
+                await disposeEntry(key, oldEntry, {
+                  skipTailWait: true,
+                  parkForResume: true,
+                  customParkedRecord: rebaseParked
+                }).catch(() => {});
+                const fresh = await getOrCreateSession(
+                  key,
+                  origin,
+                  ephemeral,
+                  {
+                    digests,
+                    systemDigest,
+                    toolsDigest,
+                    allowLiveToolsChange,
+                    skipParkedResume: false,
+                    orchestratorMode: wantOrchestrator,
+                    mediaMode: wantMediaForEntry,
+                    skipReuse: false
+                  },
+                  {
+                    baseKey,
+                    origin,
+                    digests,
+                    summaries: messageSummaries,
+                    systemDigest,
+                    toolsDigest,
+                    model,
+                    effort: requestedEffort
+                  }
+                );
+                fresh.tail = oldEntry.tail;
+                fresh.busy = oldEntry.busy;
+                fresh.queuedTurns = oldEntry.queuedTurns;
+                fresh.inFlightDigests = oldEntry.inFlightDigests;
+                fresh.inFlightSummaries = oldEntry.inFlightSummaries;
+                fresh.inFlightSystemDigest = oldEntry.inFlightSystemDigest;
+                fresh.inFlightToolsDigest = oldEntry.inFlightToolsDigest;
+                fresh.inFlightModel = oldEntry.inFlightModel;
+                fresh.inFlightEffort = oldEntry.inFlightEffort;
+                fresh.lastUsed = oldEntry.lastUsed;
+                entry = fresh;
+                plannedRebase = {
+                  commonCount: plan.commonCount,
+                  beyond: plan.beyond
+                };
+              }
+            }
             const openResult = await coldOpenWithPreloadRetry();
             turnUsageStartCursor = entry.usageCursor ? { ...entry.usageCursor } : null;
             entry.currentToolsDigest = toolsDigest;
             entry.currentSystemDigest = systemDigest;
             if (openResult.resumed) {
-              const deltaPrompt = buildDeltaPromptBlocks(entry.sentMessageDigests.length);
-              if (deltaPrompt.empty) {
-                return emptyOutcomeResult();
+              const rebaseInfo = openResult.rebaseFrom ?? plannedRebase;
+              if (rebaseInfo) {
+                const commonCount = Math.max(
+                  0,
+                  Math.min(stagedMessages.length, rebaseInfo.commonCount)
+                );
+                const tailHistory = stagedMessages.slice(
+                  commonCount,
+                  Math.max(commonCount, currentTurnStartIndex)
+                );
+                const rebasedPrefix = buildRebasedPromptPrefix({
+                  sharedMessages: stagedMessages.slice(0, commonCount),
+                  beyond: rebaseInfo.beyond,
+                  hasTailHistory: tailHistory.length > 0
+                });
+                let promptBlocks: AcpPromptBlock[];
+                let imageCount = countTrailingUserImages(
+                  stagedMessages.slice(commonCount)
+                );
+                if (tailHistory.length > 0) {
+                  const canSeed = supportsAcpSeedReplay(entry.agentVersion);
+                  const effectiveReplayMaxBytes = canSeed
+                    ? Math.max(singlePromptMaxBytes, replayMaxBytes)
+                    : singlePromptMaxBytes;
+                  const replay = buildStructuredAcpReplay(
+                    stagedMessages.slice(commonCount),
+                    {
+                      includeSystemText: false,
+                      prefixParts: rebasedPrefix ? [rebasedPrefix] : [],
+                      supportsImages: entry.supportsImages,
+                      transformText: transformPromptText,
+                      maxTotalBytes: effectiveReplayMaxBytes
+                    }
+                  );
+                  const prepared = preparePromptMedia(replay.blocks, imageCount);
+                  promptBlocks =
+                    prepared.length > 0
+                      ? prepared
+                      : [{ type: 'text' as const, text: rebasedPrefix }];
+                } else {
+                  const currentSlice = stagedMessages.slice(commonCount);
+                  const rawBlocks = buildAcpPromptBlocks(currentSlice, {
+                    supportsImages: entry.supportsImages,
+                    transformText: transformPromptText
+                  });
+                  const prepared = preparePromptMedia(rawBlocks, imageCount);
+                  promptBlocks = [...prepared];
+                  if (rebasedPrefix) {
+                    promptBlocks.unshift({ type: 'text', text: `${rebasedPrefix}
+
+` });
+                  }
+                  if (
+                    promptBlocks.length === 0 ||
+                    promptBlocks.every(
+                      (block) =>
+                        block.type === 'text' && block.text.trim().length === 0
+                    )
+                  ) {
+                    return emptyOutcomeResult();
+                  }
+                }
+                firstSegment = await sendPromptWithChunking(promptBlocks, imageCount);
+              } else {
+                const deltaPrompt = buildDeltaPromptBlocks(entry.sentMessageDigests.length);
+                if (deltaPrompt.empty) {
+                  return emptyOutcomeResult();
+                }
+                firstSegment = await sendPromptWithChunking(
+                  deltaPrompt.blocks,
+                  deltaPrompt.currentTurnImageCount
+                );
               }
-              firstSegment = await sendPromptWithChunking(
-                deltaPrompt.blocks,
-                deltaPrompt.currentTurnImageCount
-              );
             } else {
               const shouldAppendSystemPrompt =
                 useSystemPromptAppend && entry.supportsSystemPromptAppend;
-              const hasToolHistory = messages.some(
+              const hasToolHistory = stagedMessages.some(
                 (m) =>
                   m?.role === 'tool' ||
                   (m?.role === 'assistant' &&
@@ -3982,7 +4854,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 ? Math.max(singlePromptMaxBytes, replayMaxBytes)
                 : singlePromptMaxBytes;
               const replay = buildStructuredAcpReplay(
-                systemText.length > 0 ? restMessages : messages,
+                systemText.length > 0 ? restStagedMessages : stagedMessages,
                 {
                   systemText: normalizedSystemText,
                   includeSystemText:
@@ -3993,7 +4865,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   maxTotalBytes: effectiveReplayMaxBytes
                 }
               );
-              const trailingUserImageCount = countTrailingUserImages(messages);
+              const trailingUserImageCount = countTrailingUserImages(stagedMessages);
               const preparedReplayBlocks = preparePromptMedia(
                 replay.blocks,
                 trailingUserImageCount
@@ -4735,7 +5607,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       await Promise.all(sessionIds.map((id) => disposeSession(id)));
     },
     disposeAll: async (disposeAllOpts?: { parkForResume?: boolean }) => {
+      disposed = true;
       clearInterval(sweepTimer);
+      await sparePool.disposeAll().catch(() => {});
+      try {
+        const sparesRoot = join(dataRoot, 'acp-spares');
+        const entries = await readdir(sparesRoot);
+        if (entries.length === 0) {
+          await rm(sparesRoot, { recursive: true, force: true }).catch(() => {});
+        }
+      } catch {
+        // Missing or non-empty spare root is left untouched.
+      }
       if (disposeAllOpts?.parkForResume === true) {
         await Promise.all(
           [...sessions.entries()].map(([k, e]) =>
@@ -4749,7 +5632,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     },
     stats: () => ({
       activeSessions: sessions.size,
-      busySessions: [...sessions.values()].filter((e) => e.busy).length
+      busySessions: [...sessions.values()].filter((e) => e.busy).length,
+      spares: sparePool.stats().count
     }),
     sessions
   };

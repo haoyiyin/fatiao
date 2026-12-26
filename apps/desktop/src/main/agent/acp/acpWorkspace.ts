@@ -230,13 +230,18 @@ export function resolveAgyDataDir(env: NodeJS.ProcessEnv = process.env): string 
   return join(home, '.gemini', 'antigravity-cli');
 }
 
-export function buildAcpToolGateScript(serverName: string): string {
+export function buildAcpToolGateScript(
+  serverName: string,
+  opts?: { attachmentsDir?: string }
+): string {
   const serverLiteral = JSON.stringify(serverName);
+  const configuredAttachmentsLiteral = JSON.stringify(opts?.attachmentsDir ?? '');
   return `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 
 const SERVER_NAME = ${serverLiteral};
+const CONFIGURED_ATTACHMENTS_DIR = ${configuredAttachmentsLiteral};
 const allowed = process.argv.slice(2);
 
 let input = null;
@@ -480,7 +485,8 @@ function attachmentPathAllowed(rawValue, realAttachmentsDir, resolvedAttachments
 
 function attachmentReadAllowed(toolName, toolArgs) {
   if (toolName !== 'read_file' && toolName !== 'view_file') return false;
-  const attachmentsDir = process.env.FATIAO_ACP_ATTACHMENTS_DIR;
+  const attachmentsDir =
+    process.env.FATIAO_ACP_ATTACHMENTS_DIR || CONFIGURED_ATTACHMENTS_DIR;
   if (
     typeof attachmentsDir !== 'string' ||
     attachmentsDir.length === 0 ||
@@ -761,7 +767,9 @@ export async function writeAcpWorkspaceFiles(
     return {};
   }
 
-  const gateScript = buildAcpToolGateScript(serverName);
+  const gateScript = buildAcpToolGateScript(serverName, {
+    attachmentsDir: mediaAttachmentsEnabled ? join(cwd, ACP_ATTACHMENTS_SUBDIR) : ''
+  });
   let allowedToolPatterns = opts?.allowedToolPatterns;
   if (allowedToolPatterns === undefined) {
     allowedToolPatterns = [`mcp_${serverName}_*`];

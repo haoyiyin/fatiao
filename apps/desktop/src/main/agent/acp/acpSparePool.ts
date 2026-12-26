@@ -237,11 +237,12 @@ export function createAcpSparePool<
     if (disposed) return;
     if (spares.has(launchKey)) return;
     if (warmOpts?.canWarm && !warmOpts.canWarm()) return;
-    if (spares.size >= maxSpares) {
-      await evictOldest();
+    while (spares.size >= maxSpares) {
+      if (!(await evictOldest())) return;
       if (disposed) return;
       if (spares.has(launchKey)) return;
       if (warmOpts?.canWarm && !warmOpts.canWarm()) return;
+      if (spares.size < maxSpares) break;
     }
     startSlot(launchKey, factory);
     const slot = spares.get(launchKey);

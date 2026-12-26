@@ -581,8 +581,26 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
         });
       }
       case 'notifications/initialized':
-      case 'notifications/cancelled':
         return undefined;
+      case 'notifications/cancelled': {
+        const requestId =
+          msg?.params && typeof msg.params === 'object' ? msg.params.requestId : undefined;
+        if (requestId !== undefined) {
+          for (const [callId, entry] of [...this.pendingCalls]) {
+            if (entry.settled || entry.rpcId !== requestId) continue;
+            entry.settled = true;
+            this.pendingCalls.delete(callId);
+            if (!entry.res.writableEnded) {
+              this.sendJson(entry.res, 200, {
+                jsonrpc: '2.0',
+                id: entry.rpcId ?? null,
+                error: { code: -32800, message: 'Request cancelled' }
+              });
+            }
+          }
+        }
+        return undefined;
+      }
       case 'ping':
         return isNotification ? undefined : ok(id, {});
       case 'tools/list': {
