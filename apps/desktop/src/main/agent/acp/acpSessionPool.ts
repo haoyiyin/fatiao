@@ -1132,9 +1132,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   /** In-flight client close promises keyed by ACP session id (holder-alive gate). */
   const stoppingSessionPromises = new Map<string, Promise<void>>();
   let disposed = false;
+  const spareLogByDir = new Map<string, string>();
   const sparePool = createAcpSparePool<AcpStdioClient, any>({
     maxSpares: effectiveMaxSpares,
-    onCleanupDir: (dir) => rm(dir, { recursive: true, force: true }).catch(() => {})
+    onCleanupDir: async (dir) => {
+      const spareLog = spareLogByDir.get(dir);
+      spareLogByDir.delete(dir);
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      if (spareLog) {
+        await rm(spareLog, { force: true }).catch(() => {});
+      }
+    }
   });
   /** Pool-level callId -> sessionKey mapping for suspended tool turns. */
   const pendingToolCallToSession = new Map<string, string>();
@@ -1567,6 +1575,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const logsDir = join(dataRoot, 'acp-logs');
           await mkdir(logsDir, { recursive: true, mode: 0o700 });
           const logFilePath = join(logsDir, `spare-${randomUUID().slice(0, 12)}.log`);
+          spareLogByDir.set(spareDir, logFilePath);
           const client = new AcpStdioClient(binaryPath, spareDir, {
             env: buildIsolatedAcpEnv(),
             spawnFn: spawnFn as typeof nodeSpawn,
@@ -1593,6 +1602,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             if (isRpcMethodNotFound(err)) {
               initResult = {};
             } else {
+              spareLogByDir.delete(spareDir);
               await client.close().catch(() => {});
               await rm(spareDir, { recursive: true, force: true }).catch(() => {});
               await rm(logFilePath, { force: true }).catch(() => {});
@@ -2412,8 +2422,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (!adopted && !skipReuse) {
       let spare = await sparePool.take(launchKey).catch(() => null);
       if (spare && resumeFrom?.holderPid && spare.client.pid === resumeFrom.holderPid) {
+        const spareLog = spareLogByDir.get(spare.cwd);
+        spareLogByDir.delete(spare.cwd);
         await spare.client.close().catch(() => {});
         await rm(spare.cwd, { recursive: true, force: true }).catch(() => {});
+        if (spareLog) await rm(spareLog, { force: true }).catch(() => {});
         spare = null;
       }
       if (spare) {
@@ -2437,6 +2450,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
       bindClientToEntry(adopted.client, entry);
       if (adopted.kind === 'spare') {
+        spareLogByDir.delete(adopted.cwd);
         await rm(adopted.cwd, { recursive: true, force: true }).catch(() => {});
       }
     } else {
@@ -2633,6 +2647,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             // evict a local desktop session or exceed maxSharingProcesses.
             if (
               activeOrCreating() >= maxProcesses &&
+              admittedCreating.size === 0 &&
               sparePool.size() > 0 &&
               (await sparePool.evictOldest())
             ) {
@@ -2645,7 +2660,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           while (activeOrCreating() >= maxProcesses) {
             // Local requests prefer evicting idle sharing entries first, then
             // fall back to LRU idle local entries.
-            if (sparePool.size() > 0 && (await sparePool.evictOldest())) continue;
+            if (admittedCreating.size === 0 && sparePool.size() > 0 && (await sparePool.evictOldest())) continue;
             if (await evictOneIdle('sharing')) continue;
             if (!(await evictOneIdle('local'))) throw poolExhausted();
           }
@@ -4137,9 +4152,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         if (stagedMessages.length > 0) {
           let idx = stagedMessages.length - 1;
           if (stagedMessages[idx]?.role === 'tool') {
-            while (idx >= 0 && stagedMessages[idx]?.role === 'tool') idx -= 1;
+            while (idx > 0 && stagedMessages[idx - 1]?.role === 'tool') idx -= 1;
           }
-          currentTurnStartIndex = Math.max(0, Math.min(stagedMessages.length, idx));
+          currentTurnStartIndex = idx;
         }
 
         const appendSegment = (seg: TurnSegment): void => {

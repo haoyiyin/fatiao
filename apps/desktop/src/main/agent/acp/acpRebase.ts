@@ -84,6 +84,10 @@ export function planAcpRebase(input: PlanAcpRebaseInput): AcpRebasePlan | null {
   );
   const minCommon = Math.max(1, Math.floor(input.minCommonMessages ?? 1));
   if (prefix.commonCount < minCommon || !prefix.kind) return null;
+  const hasNonSystemShared = input.incomingSummaries
+    .slice(0, prefix.commonCount)
+    .some((s) => s.role !== 'system' && s.role !== 'developer');
+  if (!hasNonSystemShared) return null;
   if (
     hasFreshCompactionSummary(input.expectedSummaries, input.incomingSummaries) &&
     input.compactionFoldAllowed !== true

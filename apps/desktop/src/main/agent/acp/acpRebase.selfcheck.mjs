@@ -602,4 +602,60 @@ function makeMessages(count, fill = 'x') {
   eq(unrelatedStopping, true, 'unrelated stopping promise is ignored');
 }
 
+// System-only common prefix must NOT trigger rebase; shared system + user/assistant MUST trigger.
+{
+  const sum = (role, text, digest) => ({ role, text, digest });
+  const sysMsg = { role: 'system', content: 'You are a coding assistant.' };
+  const expMsgs = [sysMsg, { role: 'user', content: 'original q1' }, { role: 'assistant', content: 'a1' }];
+  const incRewrite = [sysMsg, { role: 'user', content: 'completely rewritten q1' }];
+  const expSum = [
+    sum('system', 'You are a coding assistant.', 'sys-0'),
+    sum('user', 'original q1', 'u1-orig'),
+    sum('assistant', 'a1', 'a1-orig')
+  ];
+  const incSum = [
+    sum('system', 'You are a coding assistant.', 'sys-0'),
+    sum('user', 'completely rewritten q1', 'u1-new')
+  ];
+  const sysOnlyPlan = planAcpRebase({
+    resumable: true,
+    hasSentFirstTurn: true,
+    systemDigestsMatch: true,
+    modeCompatible: true,
+    hasUnmarkedToolResults: false,
+    expectedSummaries: expSum,
+    incomingSummaries: incSum,
+    incomingMessages: incRewrite,
+    historyEndIndex: 1
+  });
+  check(sysOnlyPlan === null, 'planAcpRebase rejects system-only common prefix');
+
+  const expMsgs2 = [...expMsgs, { role: 'user', content: 'q2 orig' }, { role: 'assistant', content: 'a2 orig' }];
+  const incMsgs2 = [...expMsgs, { role: 'user', content: 'q2 edited' }];
+  const expSum2 = [
+    ...expSum,
+    sum('user', 'q2 orig', 'u2-orig'),
+    sum('assistant', 'a2 orig', 'a2-orig')
+  ];
+  const incSum2 = [
+    ...expSum,
+    sum('user', 'q2 edited', 'u2-new')
+  ];
+  const validSysPlan = planAcpRebase({
+    resumable: true,
+    hasSentFirstTurn: true,
+    systemDigestsMatch: true,
+    modeCompatible: true,
+    hasUnmarkedToolResults: false,
+    expectedSummaries: expSum2,
+    incomingSummaries: incSum2,
+    incomingMessages: incMsgs2,
+    historyEndIndex: 3
+  });
+  check(
+    validSysPlan !== null && validSysPlan.commonCount === 3 && validSysPlan.beyond === true,
+    'planAcpRebase allows rebase when system + conversation turns are shared'
+  );
+}
+
 console.log(`acpRebase.selfcheck: ${assertions} assertions passed`);
