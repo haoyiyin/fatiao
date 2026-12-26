@@ -135,6 +135,11 @@ function decodeSpilledPathArg(value) {
     }
     candidate = rest.indexOf('/') === 0 ? rest : '/' + rest;
   }
+  if (process.platform === 'win32') {
+    if (/^\\/[A-Za-z]:[\\\\/]/.test(candidate)) candidate = candidate.slice(1);
+    candidate = candidate.replace(/\\//g, '\\\\');
+    if (/^[a-z]:\\\\/.test(candidate)) candidate = candidate[0].toUpperCase() + candidate.slice(1);
+  }
   if (/[\\x00\\r\\n]/.test(candidate)) return null;
   if (!path.isAbsolute(candidate)) return null;
   if (candidate.split(/[\\\\/]/).indexOf('..') >= 0) return null;

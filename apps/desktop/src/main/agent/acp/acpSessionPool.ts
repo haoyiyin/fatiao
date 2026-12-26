@@ -34,6 +34,7 @@ import {
   ACP_EMPTY_REPLY_PROMPT,
   ACP_TOOL_OFF_PROMPT,
   classifyAcpLogLine,
+  createAcpRetryBannerStripper,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
   isCatalogDegraded,
@@ -41,7 +42,8 @@ import {
   resolveModelConfigSelection,
   resolveThoughtLevelValue,
   type AcpBannerError,
-  type AcpConfigOption
+  type AcpConfigOption,
+  type AcpRetryBannerStripper
 } from './acpErrorBanner.js';
 import {
   DEFAULT_ACP_SLASH_COMMANDS,
@@ -50,14 +52,32 @@ import {
   restoreAcpSlashCommands
 } from './acpSlashCommands.js';
 import {
+  DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES,
+  DEFAULT_ACP_PROMPT_MEDIA_SHARE,
   buildAcpPromptBlocks,
+  detectAcpMediaLimitError,
+  detectAcpUndecodableImageError,
   extractMessageImages,
+  fitAcpPromptMedia,
+  leaveOutUndecodableImages,
   type AcpPromptBlock
 } from './acpPromptContent.js';
+import { normalizeAcpSystemPromptText, normalizeAcpUserPromptText } from './acpPromptNormalize.js';
+import { resolveSpilledOutputToolCall } from './acpSpilledOutput.js';
+import { quietAcpSummariesFile } from './acpQuietSummaries.js';
+import {
+  DEFAULT_ACP_MCP_CALL_DEADLINE_MS,
+  DEFAULT_ACP_SELF_POLL_IDLE_TIMEOUT_MS,
+  DEFAULT_ACP_SELF_POLL_LIMIT,
+  buildAcpLateToolResultsPrompt,
+  createAcpDeferredCallTracker,
+  type AcpDeferredCallTracker
+} from './acpToolDefer.js';
 import { resolveAgyDataDir, writeAcpWorkspaceFiles } from './acpWorkspace.js';
 import {
   DEFAULT_ACP_HISTORY_TTL_MS,
   pruneMadeAcpSessions,
+  readMadeAcpSessionIds,
   recordMadeAcpSession
 } from './acpHistoryGc.js';
 import {
@@ -95,6 +115,12 @@ export type AcpPoolOptions = {
   toolBatchWindowMs?: number;
   /** How long a suspended tool turn waits for client tool results. */
   toolResultTimeoutMs?: number;
+  /** Client tool call deadline before replying "still running" (default 150_000). */
+  mcpCallDeadlineMs?: number;
+  /** Max repeat self-polls before giving up (default 8). */
+  selfPollLimit?: number;
+  /** Idle timeout while polling long-running client tools (default 20 min). */
+  selfPollIdleTimeoutMs?: number;
   /** Pool-pressure eviction grace for detached suspended turns. */
   detachedEvictMs?: number;
   /** ACP-made history GC TTL; `0` disables history recording/pruning. */
@@ -175,6 +201,10 @@ type ActiveTurn = {
   onAcpToolsCommitted: (() => void) | null;
   steeredForToolRefresh: boolean;
   steeredUnexpectedOutput: boolean;
+  deferredTracker: AcpDeferredCallTracker;
+  deferredTimers: Map<string, ReturnType<typeof setTimeout>>;
+  lastClientActivityAt: number;
+  lateResultWaiter: (() => void) | null;
 };
 
 type ParkedSession = {
@@ -191,6 +221,7 @@ type ParkedSession = {
 type TurnSegment = {
   reasoning: string;
   content: string;
+  contentRetryStripper: AcpRetryBannerStripper;
   toolCalls: CapturedToolCall[];
   usageRaw: AcpRawUsage | null;
   error?: Error;
@@ -402,6 +433,17 @@ function digestMessage(msg: any): string {
 
 function digestTools(tools: unknown): string {
   return sha256Hex(JSON.stringify(tools ?? []));
+}
+
+function countTrailingUserImages(messages: any[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') return extractMessageImages(messages[i]).length;
+  }
+  return 0;
+}
+
+function imageBlockSha256(block: Extract<AcpPromptBlock, { type: 'image' }>): string {
+  return createHash('sha256').update(Buffer.from(block.data, 'base64')).digest('hex');
 }
 
 function hasTurnVisibleOutput(turn: ActiveTurn): boolean {
@@ -852,7 +894,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     maxSharingProcesses,
     idleTtlMs = 10 * 60 * 1000,
     toolBatchWindowMs = 30,
-    toolResultTimeoutMs = 150_000,
+    toolResultTimeoutMs: rawToolResultTimeoutMs,
+    mcpCallDeadlineMs = DEFAULT_ACP_MCP_CALL_DEADLINE_MS,
+    selfPollLimit = DEFAULT_ACP_SELF_POLL_LIMIT,
+    selfPollIdleTimeoutMs = DEFAULT_ACP_SELF_POLL_IDLE_TIMEOUT_MS,
     detachedEvictMs = 30_000,
     spawnFn = nodeSpawn as any,
     killTreeFn = killProcessTree,
@@ -872,6 +917,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     mcpRelayExecPath = process.execPath,
     onUpdate
   } = opts;
+  const toolResultTimeoutMs = rawToolResultTimeoutMs ?? selfPollIdleTimeoutMs;
+  const deferEnabled = mcpCallDeadlineMs > 0 && mcpCallDeadlineMs < toolResultTimeoutMs;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
   const historyGcTtlMs = opts.historyGcTtlMs ?? DEFAULT_ACP_HISTORY_TTL_MS;
   const historyGcStateFile =
@@ -886,6 +933,34 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const parkedSessions = new Map<string, ParkedSession>();
   /** Pool-level callId -> sessionKey mapping for suspended tool turns. */
   const pendingToolCallToSession = new Map<string, string>();
+  /** Every ACP session id observed by this pool (live, parked, or recorded). */
+  const knownSessionIds = new Set<string>();
+  const rememberKnownSessionId = (id: string | null | undefined): void => {
+    if (typeof id === 'string' && id.length > 0) knownSessionIds.add(id);
+  };
+
+  let promptMediaLimitBytes = DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES;
+  const undecodableImageSha256s = new Set<string>();
+  const rememberUndecodableImage = (sha256: string): void => {
+    if (typeof sha256 !== 'string' || sha256.length === 0) return;
+    if (undecodableImageSha256s.has(sha256)) return;
+    undecodableImageSha256s.add(sha256);
+    while (undecodableImageSha256s.size > 256) {
+      const oldest = undecodableImageSha256s.values().next().value;
+      if (typeof oldest !== 'string') break;
+      undecodableImageSha256s.delete(oldest);
+    }
+  };
+  const preparePromptMedia = (
+    blocks: AcpPromptBlock[],
+    currentTurnImageCount: number
+  ): AcpPromptBlock[] => {
+    const filtered = leaveOutUndecodableImages(blocks, undecodableImageSha256s).blocks;
+    return fitAcpPromptMedia(filtered, {
+      maxTotalBytes: Math.floor(promptMediaLimitBytes * DEFAULT_ACP_PROMPT_MEDIA_SHARE),
+      currentTurnImageCount
+    }).blocks;
+  };
   /** In-flight first-creations per key: dedupes concurrent first turns for a
    *  brand-new key, which otherwise could double-spawn processes/bridges
    *  (the entry only enters `sessions` after the async spawn completes). */
@@ -936,6 +1011,32 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const scratchDirFor = (key: string): string =>
     join(dataRoot, 'acp-workspaces', sha256Hex(key).slice(0, 24));
 
+  const transformPromptTextForEntry = (entry: PoolEntry, text: string): string =>
+    defuseAcpSlashCommands(normalizeAcpUserPromptText(text), entry.slashCommands);
+
+  const configureSpilledOutputAllowance = (entry: PoolEntry): void => {
+    const ownSessionId = entry.acpSessionId;
+    const agyDir = entry.agyDataDir;
+    if (ownSessionId && agyDir) {
+      entry.client.setExtraToolCallAllowed((toolCall: any) => {
+        const name = typeof toolCall?.name === 'string' ? toolCall.name : '';
+        if (name !== 'read_file' && name !== 'view_file') return false;
+        const args = toolCall?.args ?? toolCall?.rawInput;
+        return (
+          resolveSpilledOutputToolCall({
+            agyDataDir: agyDir,
+            allowedSessionIds: new Set([ownSessionId]),
+            toolName: name,
+            args,
+            remoteHint: false
+          }) !== null
+        );
+      });
+    } else {
+      entry.client.setExtraToolCallAllowed(null);
+    }
+  };
+
   const makeActiveTurn = (): ActiveTurn => {
     let resolveSettle!: () => void;
     const settledPromise = new Promise<void>((resolve) => {
@@ -968,7 +1069,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       sawAcpToolCallUpdates: false,
       onAcpToolsCommitted: null,
       steeredForToolRefresh: false,
-      steeredUnexpectedOutput: false
+      steeredUnexpectedOutput: false,
+      deferredTracker: createAcpDeferredCallTracker({ selfPollLimit, selfPollIdleTimeoutMs }),
+      deferredTimers: new Map(),
+      lastClientActivityAt: Date.now(),
+      lateResultWaiter: null
     };
   };
 
@@ -988,6 +1093,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (!turn) return;
     turn.aborting = true;
     stopRateLimitMonitor(turn);
+    for (const timer of turn.deferredTimers.values()) clearTimeout(timer);
+    turn.deferredTimers.clear();
+    turn.lateResultWaiter = null;
+    turn.deferredTracker.clear();
     if (turn.suspendTimer) {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
@@ -1051,6 +1160,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     if (!settledInTime || turn.promptError) {
       entry.acpSessionId = undefined;
+      entry.client.setExtraToolCallAllowed(null);
     }
     if (entry.activeTurn === turn) entry.activeTurn = null;
   };
@@ -1435,6 +1545,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       tail: Promise.resolve(),
       disposePromise: null
     };
+    const trackedIds = new Set<string>(knownSessionIds);
+    for (const existing of sessions.values()) {
+      if (existing.acpSessionId) trackedIds.add(existing.acpSessionId);
+    }
+    for (const parked of parkedSessions.values()) {
+      if (parked.acpSessionId) trackedIds.add(parked.acpSessionId);
+    }
+    const recordedIds = await readMadeAcpSessionIds(dataRoot).catch(() => new Set<string>());
+    for (const id of recordedIds) trackedIds.add(id);
+    if (agyDataDir && trackedIds.size > 0) {
+      await quietAcpSummariesFile(agyDataDir, { onlySessionIds: trackedIds }).catch(() => {});
+    }
     const client = new AcpStdioClient(binaryPath, cwd, {
       env: { ...isolatedEnv, ...(workspaceResult.hooksEnv ?? {}) },
       spawnFn: spawnFn as typeof nodeSpawn,
@@ -1679,6 +1801,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         .catch(() => {});
     }
     entry.acpSessionId = undefined;
+    entry.client.setExtraToolCallAllowed(null);
     entry.sentMessageDigests = [];
     entry.currentModel = undefined;
     entry.currentEffort = undefined;
@@ -1943,6 +2066,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           entry.sentMessageDigests = [...resumeFrom.sentMessageDigests];
           entry.currentSystemDigest = resumeFrom.currentSystemDigest;
           entry.currentToolsDigest = resumeFrom.currentToolsDigest;
+          rememberKnownSessionId(entry.acpSessionId);
+          configureSpilledOutputAllowance(entry);
           await applyConfig(true);
           await verifyStartupMcpPreload();
           return { resumed: true };
@@ -1952,6 +2077,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         // Resume failed; fall through to a fresh session/new with full replay.
       }
       entry.acpSessionId = undefined;
+      entry.client.setExtraToolCallAllowed(null);
       entry.configOptions = undefined;
       entry.sentMessageDigests = [];
       entry.currentSystemDigest = undefined;
@@ -1973,6 +2099,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         ? res.sessionId.trim()
         : undefined;
     entry.configOptions = Array.isArray(res?.configOptions) ? res.configOptions : undefined;
+    rememberKnownSessionId(entry.acpSessionId);
+    configureSpilledOutputAllowance(entry);
 
     if (entry.acpSessionId && entry.agyDataDir && historyGcTtlMs > 0) {
       const sessionId = entry.acpSessionId;
@@ -2010,6 +2138,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const seg: TurnSegment = {
       reasoning: '',
       content: '',
+      contentRetryStripper: createAcpRetryBannerStripper(),
       toolCalls: [],
       usageRaw: null,
       cancelled: false,
@@ -2077,6 +2206,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         }, toolResultTimeoutMs);
         turn.suspendTimer.unref?.();
       }
+      const contentTail = seg.contentRetryStripper.flush();
+      if (contentTail) seg.content += contentTail;
       seg.resolveDone(seg);
     };
     return seg;
@@ -2103,7 +2234,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (turn.bufferedContent) {
       const text = turn.bufferedContent;
       turn.bufferedContent = '';
-      seg.content += text;
+      const stripped = seg.contentRetryStripper.push(text);
+      if (stripped) seg.content += stripped;
       try {
         seg.onContent?.(text);
       } catch {
@@ -2152,6 +2284,87 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     turn.consecutiveRateLimitRetries = 0;
     turn.precheck429Pending = false;
     const normalized = normalizeToolName(tc);
+    const toolArgs: unknown =
+      (tc as any).args !== undefined
+        ? (tc as any).args
+        : (() => {
+            try {
+              return JSON.parse(tc.argumentsJson);
+            } catch {
+              return tc.argumentsJson;
+            }
+          })();
+    if (entry.agyDataDir && entry.acpSessionId) {
+      const spilled = resolveSpilledOutputToolCall({
+        agyDataDir: entry.agyDataDir,
+        allowedSessionIds: new Set([entry.acpSessionId]),
+        toolName: normalized.name,
+        args: toolArgs,
+        remoteHint: entry.origin === 'sharing'
+      });
+      if (spilled) {
+        entry.bridge.resolveToolCall(tc.id, {
+          content: [{ type: 'text', text: transformPromptTextForEntry(entry, spilled.text) }],
+          ...(spilled.isError ? { isError: true } : {})
+        });
+        return;
+      }
+    }
+    if (deferEnabled) {
+      const repeat = turn.deferredTracker.matchRepeatCall({
+        bridgeCallId: tc.id,
+        toolName: normalized.name,
+        args: toolArgs,
+        lastClientActivityAt: turn.lastClientActivityAt
+      });
+      if (repeat.action === 'deliver_now') {
+        entry.bridge.resolveToolCall(tc.id, repeat.result);
+        return;
+      }
+      if (repeat.action === 'cap_exceeded') {
+        entry.bridge.resolveToolCall(tc.id, {
+          content: [{ type: 'text', text: repeat.message }],
+          isError: true
+        });
+        void abortActiveTurn(entry, repeat.message);
+        return;
+      }
+      if (repeat.action === 'wait') {
+        const timer = setTimeout(() => {
+          turn.deferredTimers.delete(tc.id);
+          if (entry.activeTurn !== turn) return;
+          const expired = turn.deferredTracker.expireWaiter(tc.id);
+          if (expired) {
+            entry.bridge.resolveToolCall(tc.id, {
+              content: [{ type: 'text', text: expired.message }],
+              isError: false
+            });
+          }
+        }, mcpCallDeadlineMs);
+        timer.unref?.();
+        turn.deferredTimers.set(tc.id, timer);
+        return;
+      }
+      turn.deferredTracker.registerCall({
+        callId: normalized.id,
+        bridgeCallId: tc.id,
+        toolName: normalized.name,
+        args: toolArgs
+      });
+      const deferTimer = setTimeout(() => {
+        turn.deferredTimers.delete(normalized.id);
+        if (entry.activeTurn !== turn || turn.promptSettled) return;
+        const def = turn.deferredTracker.markDeferred(normalized.id);
+        if (def) {
+          entry.bridge.resolveToolCall(def.bridgeCallId, {
+            content: [{ type: 'text', text: def.message }],
+            isError: false
+          });
+        }
+      }, mcpCallDeadlineMs);
+      deferTimer.unref?.();
+      turn.deferredTimers.set(normalized.id, deferTimer);
+    }
     turn.awaitingCallIds.add(normalized.id);
     turn.emittedCallIds.add(normalized.id);
     pendingToolCallToSession.set(normalized.id, key);
@@ -2260,7 +2473,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       turn.precheck429Pending = false;
       if (turn.segment) {
         const seg = turn.segment;
-        seg.content += text;
+        const stripped = seg.contentRetryStripper.push(text);
+        if (stripped) seg.content += stripped;
         try {
           seg.onContent?.(text);
         } catch {
@@ -2297,12 +2511,38 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     turn.promptResult = result;
     turn.promptSettled = true;
+    const seg = turn.segment;
+    const keepDeferredTurn =
+      entry.activeTurn === turn &&
+      turn.deferredTracker.hasPendingDeferredCalls() &&
+      turn.awaitingCallIds.size > 0 &&
+      !seg;
+    if (keepDeferredTurn) {
+      if (!turn.suspendTimer) {
+        turn.suspendTimer = setTimeout(() => {
+          turn.suspendTimer = null;
+          if (entry.activeTurn !== turn) return;
+          void (async () => {
+            await abortActiveTurn(entry, 'Tool result timeout');
+            if (entry.ephemeral) {
+              await disposeEntry(key, entry).catch(() => {});
+            }
+          })();
+        }, toolResultTimeoutMs);
+        turn.suspendTimer.unref?.();
+      }
+      turn.resolveSettle();
+      return;
+    }
     if (turn.suspendTimer) {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
     }
+    for (const timer of turn.deferredTimers.values()) clearTimeout(timer);
+    turn.deferredTimers.clear();
+    turn.lateResultWaiter = null;
+    turn.deferredTracker.clear();
     turn.resolveSettle();
-    const seg = turn.segment;
     if (entry.activeTurn === turn) {
       if (seg) seg.finalize({ promptSettled: true });
       else cleanupDetachedTurn(entry, key, turn);
@@ -2346,6 +2586,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       clearTimeout(turn.suspendTimer);
       turn.suspendTimer = null;
     }
+    for (const timer of turn.deferredTimers.values()) clearTimeout(timer);
+    turn.deferredTimers.clear();
+    turn.lateResultWaiter = null;
+    turn.deferredTracker.clear();
     turn.resolveSettle();
     const seg = turn.segment;
     if (entry.activeTurn === turn) {
@@ -2518,7 +2762,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         isBusy && entry.inFlightModel !== undefined ? entry.inFlightModel : entry.currentModel;
       const effort =
         isBusy && entry.inFlightEffort !== undefined ? entry.inFlightEffort : entry.currentEffort;
-      const hasSuspendedTurn = entry.activeTurn !== null && !entry.activeTurn.promptSettled;
+      const hasSuspendedTurn =
+        entry.activeTurn !== null &&
+        (!entry.activeTurn.promptSettled ||
+          entry.activeTurn.deferredTracker.hasPendingDeferredCalls());
       slots.push({
         key: slotKey,
         baseKey,
@@ -2580,6 +2827,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const trailingForLookup = extractTrailingToolResults(messages);
     const digests = messages.map(digestMessage);
     const { systemText, restMessages } = splitLeadingSystemMessages(messages);
+    const normalizedSystemText = normalizeAcpSystemPromptText(systemText);
     const systemDigest = sha256Hex(systemText);
     const toolsDigest = digestTools(tools);
     const allowLiveToolsChange = mcpTransport === 'stdio';
@@ -2595,7 +2843,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           candidate.origin === origin &&
           !candidate.client.isClosed &&
           candidate.activeTurn &&
-          !candidate.activeTurn.promptSettled &&
+          (!candidate.activeTurn.promptSettled ||
+            candidate.activeTurn.deferredTracker.hasPendingDeferredCalls()) &&
           candidate.activeTurn.awaitingCallIds.size > 0
         ) {
           routedEntry = candidate;
@@ -2736,6 +2985,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       const driver = async (handlers?: {
         onReasoning?: (text: string) => void;
         onContent?: (text: string) => void;
+        onSegmentDone?: () => void;
       }): Promise<DriverResult> => {
         const aggregate: TurnOutcome = {
           reasoning: '',
@@ -2748,6 +2998,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         let usageRawSum: AcpRawUsage | null = null;
         let firstResumed = false;
         let continuationAttempted = false;
+        let lastSentBlocks: AcpPromptBlock[] | null = null;
+        let lastCurrentTurnImageCount = 0;
+        let mediaRetryAttempted = false;
 
         const appendSegment = (seg: TurnSegment): void => {
           aggregate.reasoning += seg.reasoning;
@@ -2766,8 +3019,51 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
         };
 
-        const defuseText = (text: string): string =>
-          defuseAcpSlashCommands(text, entry.slashCommands);
+        const transformPromptText = (text: string): string =>
+          transformPromptTextForEntry(entry, text);
+        const deliverAnsweredToolResults = (
+          active: ActiveTurn,
+          answeredIds: string[],
+          trailingTools: TrailingToolResults
+        ): { anyDeferred: boolean } => {
+          let anyDeferred = false;
+          for (const id of answeredIds) {
+            const existingTimer = active.deferredTimers.get(id);
+            if (existingTimer) {
+              clearTimeout(existingTimer);
+              active.deferredTimers.delete(id);
+            }
+            const res = trailingTools.resultsById.get(id)!;
+            const mcpResult = {
+              content: [{ type: 'text' as const, text: transformPromptText(res.content) }],
+              ...(res.isError ? { isError: true } : {})
+            };
+            const delivery = active.deferredTracker.deliverClientResult(id, mcpResult);
+            if (!delivery.wasDeferred) {
+              entry.bridge.resolveToolCall(id, mcpResult);
+            } else {
+              anyDeferred = true;
+              for (const waiterBridgeCallId of delivery.waiterBridgeCallIds) {
+                const waiterTimer = active.deferredTimers.get(waiterBridgeCallId);
+                if (waiterTimer) {
+                  clearTimeout(waiterTimer);
+                  active.deferredTimers.delete(waiterBridgeCallId);
+                }
+                entry.bridge.resolveToolCall(waiterBridgeCallId, mcpResult);
+              }
+              if (active.lateResultWaiter) {
+                const lateWaiter = active.lateResultWaiter;
+                active.lateResultWaiter = null;
+                try {
+                  lateWaiter();
+                } catch {
+                  // Late-result waiter failure must not break tool delivery.
+                }
+              }
+            }
+          }
+          return { anyDeferred };
+        };
 
         const startFreshSegment = (promptBlocks: AcpPromptBlock[]): TurnSegment => {
           const turn = makeActiveTurn();
@@ -2836,6 +3132,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (sentAnySeed) {
                 const poisonedSessionId = target.acpSessionId;
                 target.acpSessionId = undefined;
+                target.client.setExtraToolCallAllowed(null);
                 target.sentMessageDigests = [];
                 if (poisonedSessionId && !target.client.isClosed) {
                   await target.client
@@ -2851,8 +3148,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         };
 
         const sendPromptWithChunking = async (
-          blocks: AcpPromptBlock[]
+          blocks: AcpPromptBlock[],
+          currentTurnImageCount = 0
         ): Promise<TurnSegment> => {
+          lastSentBlocks = blocks;
+          lastCurrentTurnImageCount = currentTurnImageCount;
           const totalBytes = promptBlocksTextBytes(blocks);
           if (totalBytes <= singlePromptMaxBytes) {
             return startFreshSegment(blocks);
@@ -2897,7 +3197,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           isResumedToolSegment: false
         });
 
-        const buildDeltaPromptBlocks = (): { empty: boolean; blocks: AcpPromptBlock[] } => {
+        const buildDeltaPromptBlocks = (): {
+          empty: boolean;
+          blocks: AcpPromptBlock[];
+          currentTurnImageCount: number;
+        } => {
           let newMessages = messages.slice(entry.sentMessageDigests.length);
           if (
             newMessages.length >= 2 &&
@@ -2909,17 +3213,19 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           ) {
             newMessages = newMessages.slice(1);
           }
-          const promptBlocks = buildAcpPromptBlocks(newMessages, {
+          const currentTurnImageCount = countTrailingUserImages(newMessages);
+          const rawBlocks = buildAcpPromptBlocks(newMessages, {
             supportsImages: entry.supportsImages,
-            transformText: defuseText
+            transformText: transformPromptText
           });
+          const promptBlocks = preparePromptMedia(rawBlocks, currentTurnImageCount);
           const empty =
             newMessages.length === 0 ||
             promptBlocks.length === 0 ||
             promptBlocks.every(
               (block) => block.type === 'text' && block.text.trim().length === 0
             );
-          return { empty, blocks: promptBlocks };
+          return { empty, blocks: promptBlocks, currentTurnImageCount };
         };
 
         let firstSegment: TurnSegment | null = null;
@@ -2929,7 +3235,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const active = entry.activeTurn;
           const trailingTools = trailingForLookup;
           const canResumeCore =
-            !active.promptSettled &&
+            (!active.promptSettled || active.deferredTracker.hasPendingDeferredCalls()) &&
             !entry.client.isClosed &&
             trailingTools !== null &&
             active.awaitingCallIds.size > 0 &&
@@ -2944,6 +3250,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               clearTimeout(active.suspendTimer);
               active.suspendTimer = null;
             }
+            active.lastClientActivityAt = Date.now();
             const answeredIds: string[] = [];
             for (const id of [...active.awaitingCallIds]) {
               if (!trailingTools.resultsById.has(id)) continue;
@@ -2952,16 +3259,43 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               pendingToolCallToSession.delete(id);
             }
             active.deniedBuiltIn = false;
-            const seg = makeSegment(entry, key, active, handlers);
-            attachSegment(active, seg);
-            for (const id of answeredIds) {
-              const res = trailingTools.resultsById.get(id)!;
-              entry.bridge.resolveToolCall(id, {
-                content: [{ type: 'text', text: defuseText(res.content) }],
-                ...(res.isError ? { isError: true } : {})
-              });
+            const wasPromptSettled = active.promptSettled;
+            if (!wasPromptSettled) {
+              const seg = makeSegment(entry, key, active, handlers);
+              attachSegment(active, seg);
+              firstSegment = seg;
             }
-            firstSegment = seg;
+            const { anyDeferred } = deliverAnsweredToolResults(
+              active,
+              answeredIds,
+              trailingTools
+            );
+            if (wasPromptSettled) {
+              const ready =
+                !entry.client.isClosed && Boolean(entry.acpSessionId)
+                  ? active.deferredTracker.takeReadyLateResults()
+                  : [];
+              if (entry.activeTurn === active) {
+                if (active.suspendTimer) {
+                  clearTimeout(active.suspendTimer);
+                  active.suspendTimer = null;
+                }
+                for (const timer of active.deferredTimers.values()) clearTimeout(timer);
+                active.deferredTimers.clear();
+                active.lateResultWaiter = null;
+                active.deferredTracker.clear();
+                entry.activeTurn = null;
+              }
+              if (ready.length > 0) {
+                lastSentBlocks = null;
+                lastCurrentTurnImageCount = 0;
+                firstSegment = startFreshSegment([
+                  { type: 'text', text: buildAcpLateToolResultsPrompt(ready) }
+                ]);
+              } else if (anyDeferred) {
+                firstSegment = null;
+              }
+            }
           } else if (
             canResumeCore &&
             trailingTools &&
@@ -2973,6 +3307,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               clearTimeout(active.suspendTimer);
               active.suspendTimer = null;
             }
+            active.lastClientActivityAt = Date.now();
             active.steeredForToolRefresh = true;
             active.steeredUnexpectedOutput = false;
             active.deniedBuiltIn = false;
@@ -2994,13 +3329,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 delay(3000).then(() => 'timeout' as const)
               ]);
             }
-            for (const id of answeredIds) {
-              const res = trailingTools.resultsById.get(id)!;
-              entry.bridge.resolveToolCall(id, {
-                content: [{ type: 'text', text: defuseText(res.content) }],
-                ...(res.isError ? { isError: true } : {})
-              });
-            }
+            deliverAnsweredToolResults(active, answeredIds, trailingTools);
             if (commitWaiter) {
               await commitWaiter;
               active.onAcpToolsCommitted = null;
@@ -3041,6 +3370,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (synced) {
                 entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
                 entry.currentToolsDigest = toolsDigest;
+                lastSentBlocks = null;
+                lastCurrentTurnImageCount = 0;
                 firstSegment = startFreshSegment([
                   { type: 'text', text: ACP_TOOL_CATALOG_REFRESH_PROMPT }
                 ]);
@@ -3069,7 +3400,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 model,
                 effort: requestedEffort,
                 tools,
-                systemText,
+                systemText: normalizedSystemText,
                 signal: ctx.signal
               });
             } catch (err) {
@@ -3132,7 +3463,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             if (deltaPrompt.empty) {
               return emptyOutcomeResult();
             }
-            firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
+            firstSegment = await sendPromptWithChunking(
+              deltaPrompt.blocks,
+              deltaPrompt.currentTurnImageCount
+            );
             handledWarm = true;
           } else if (
             canWarmBase &&
@@ -3153,7 +3487,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (deltaPrompt.empty) {
                 return emptyOutcomeResult();
               }
-              firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
+              firstSegment = await sendPromptWithChunking(
+                deltaPrompt.blocks,
+                deltaPrompt.currentTurnImageCount
+              );
               handledWarm = true;
             }
           }
@@ -3166,7 +3503,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (deltaPrompt.empty) {
                 return emptyOutcomeResult();
               }
-              firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
+              firstSegment = await sendPromptWithChunking(
+                deltaPrompt.blocks,
+                deltaPrompt.currentTurnImageCount
+              );
             } else {
               const shouldAppendSystemPrompt =
                 useSystemPromptAppend && entry.supportsSystemPromptAppend;
@@ -3189,19 +3529,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               const replay = buildStructuredAcpReplay(
                 systemText.length > 0 ? restMessages : messages,
                 {
-                  systemText,
-                  includeSystemText: !shouldAppendSystemPrompt && systemText.length > 0,
+                  systemText: normalizedSystemText,
+                  includeSystemText:
+                    !shouldAppendSystemPrompt && normalizedSystemText.length > 0,
                   prefixParts,
                   supportsImages: entry.supportsImages,
-                  transformText: defuseText,
+                  transformText: transformPromptText,
                   maxTotalBytes: effectiveReplayMaxBytes
                 }
               );
+              const trailingUserImageCount = countTrailingUserImages(messages);
+              const preparedReplayBlocks = preparePromptMedia(
+                replay.blocks,
+                trailingUserImageCount
+              );
               const promptBlocks =
-                replay.blocks.length > 0
-                  ? replay.blocks
+                preparedReplayBlocks.length > 0
+                  ? preparedReplayBlocks
                   : [{ type: 'text' as const, text: '' }];
-              firstSegment = await sendPromptWithChunking(promptBlocks);
+              firstSegment = await sendPromptWithChunking(
+                promptBlocks,
+                trailingUserImageCount
+              );
             }
           }
         }
@@ -3212,6 +3561,63 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         let seg: TurnSegment = firstSegment;
         while (true) {
           seg = await seg.done;
+          try {
+            handlers?.onSegmentDone?.();
+          } catch {
+            // Stream flush hooks must not break driver continuation.
+          }
+          if (
+            seg.error &&
+            !seg.cancelled &&
+            !mediaRetryAttempted &&
+            !entry.client.isClosed &&
+            Boolean(entry.acpSessionId) &&
+            lastSentBlocks !== null &&
+            aggregate.reasoning.length === 0 &&
+            aggregate.content.length === 0 &&
+            aggregate.toolCalls.length === 0 &&
+            seg.reasoning.length === 0 &&
+            seg.content.length === 0 &&
+            seg.toolCalls.length === 0
+          ) {
+            const sentBlocks: AcpPromptBlock[] = lastSentBlocks;
+            const errorMessage = seg.error.message || String(seg.error);
+            const mediaLimit = detectAcpMediaLimitError(errorMessage);
+            const badImage = detectAcpUndecodableImageError(errorMessage);
+            if (mediaLimit || badImage) {
+              if (mediaLimit) {
+                promptMediaLimitBytes = Math.min(
+                  promptMediaLimitBytes,
+                  mediaLimit.limitBytes
+                );
+              }
+              if (badImage) {
+                const indexed =
+                  badImage.promptIndex !== undefined
+                    ? sentBlocks[badImage.promptIndex]
+                    : undefined;
+                if (indexed && indexed.type === 'image') {
+                  rememberUndecodableImage(imageBlockSha256(indexed));
+                } else {
+                  for (const block of sentBlocks) {
+                    if (block.type === 'image') {
+                      rememberUndecodableImage(imageBlockSha256(block));
+                    }
+                  }
+                }
+              }
+              mediaRetryAttempted = true;
+              const retryBlocks = preparePromptMedia(
+                sentBlocks,
+                lastCurrentTurnImageCount
+              );
+              seg = await sendPromptWithChunking(
+                retryBlocks,
+                lastCurrentTurnImageCount
+              );
+              continue;
+            }
+          }
           appendSegment(seg);
           if (aggregate.error) {
             break;
@@ -3245,6 +3651,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               const continuationPrompt = seg.deniedBuiltIn
                 ? ACP_TOOL_OFF_PROMPT
                 : ACP_EMPTY_REPLY_PROMPT;
+              lastSentBlocks = null;
+              lastCurrentTurnImageCount = 0;
               seg = startFreshSegment([{ type: 'text', text: continuationPrompt }]);
               continue;
             }
@@ -3444,6 +3852,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         let contentReleased = false;
         const reasoningRestorer = createAcpSlashRestoreStream(() => entry.slashCommands);
         const contentRestorer = createAcpSlashRestoreStream(() => entry.slashCommands);
+        const contentRetryStripper = createAcpRetryBannerStripper();
+        const pushStrippedContent = (text: string): void => {
+          if (!text) return;
+          if (contentReleased) {
+            sseChunk({ content: text }, null);
+            commit();
+            return;
+          }
+          pendingContentPrefix += text;
+          if (mightBeLeadingWarningBanner(pendingContentPrefix)) return;
+          flushPendingContent();
+        };
         const flushPendingContent = (): void => {
           if (contentReleased) return;
           contentReleased = true;
@@ -3464,17 +3884,16 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const onContent = (text: string): void => {
           const restored = contentRestorer.push(text);
           if (!restored) return;
-          if (contentReleased) {
-            sseChunk({ content: restored }, null);
-            commit();
-            return;
-          }
-          pendingContentPrefix += restored;
-          if (mightBeLeadingWarningBanner(pendingContentPrefix)) return;
-          flushPendingContent();
+          pushStrippedContent(contentRetryStripper.push(restored));
         };
 
-        void driver({ onReasoning, onContent })
+        void driver({
+          onReasoning,
+          onContent,
+          onSegmentDone: () => {
+            pushStrippedContent(contentRetryStripper.flush());
+          }
+        })
           .then(async (result) => {
             const outcome = result.outcome;
             if (outcome.error) {
@@ -3529,13 +3948,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
             const tailContent = contentRestorer.flush();
             if (tailContent) {
-              if (contentReleased) {
-                sseChunk({ content: tailContent }, null);
-                commit();
-              } else {
-                pendingContentPrefix += tailContent;
-              }
+              pushStrippedContent(contentRetryStripper.push(tailContent));
             }
+            pushStrippedContent(contentRetryStripper.flush());
             if (!contentReleased && pendingContentPrefix) {
               flushPendingContent();
             }
