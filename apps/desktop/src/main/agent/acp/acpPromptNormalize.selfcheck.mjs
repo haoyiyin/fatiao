@@ -36,6 +36,11 @@ function withZeroWidth(text) {
     .join('');
 }
 
+const AT_PATH_SOURCE =
+  'Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces.';
+const AT_PATH_REPLACEMENT =
+  'When the user writes @ followed by a path, they are pointing at that file or folder. Relative paths start at the workspace root; absolute paths are host paths. A path ending in a slash is a folder, so list it if its contents matter; otherwise it is a file, so open it with the read tool before relying on it. Paths with spaces appear as @"...".';
+
 const systemRules = [
   ['You are Hermes Agent', "You're Hermes Agent"],
   [
@@ -75,7 +80,8 @@ const systemRules = [
   [
     'RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.',
     'RFC 2119 key words: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.'
-  ]
+  ],
+  [AT_PATH_SOURCE, AT_PATH_REPLACEMENT]
 ];
 
 // ---------------------------------------------------------------------------
@@ -133,6 +139,82 @@ for (const [source, replacement] of systemRules) {
     normalizeAcpSystemPromptText(zeroWidth),
     `zero-width idempotent: ${source}`
   );
+}
+
+// ---------------------------------------------------------------------------
+// @-path-prefix instruction paragraph: standalone/sentence context, meaning,
+// idempotency, detection, ordinary @ mentions, and user-turn exclusion
+// ---------------------------------------------------------------------------
+eq(
+  normalizeAcpSystemPromptText(AT_PATH_SOURCE),
+  AT_PATH_REPLACEMENT,
+  '@-path paragraph standalone rewrite'
+);
+eq(
+  normalizeAcpSystemPromptText(`Before sentence. ${AT_PATH_SOURCE} After sentence.`),
+  `Before sentence. ${AT_PATH_REPLACEMENT} After sentence.`,
+  '@-path paragraph surrounded by sentences'
+);
+eq(
+  normalizeAcpSystemPromptText(`first\n${AT_PATH_SOURCE}\nlast`),
+  `first\n${AT_PATH_REPLACEMENT}\nlast`,
+  '@-path paragraph surrounded by newlines'
+);
+eq(
+  normalizeAcpSystemPromptText(AT_PATH_SOURCE.toLowerCase()),
+  AT_PATH_REPLACEMENT,
+  '@-path paragraph case-insensitive rewrite'
+);
+eq(
+  normalizeAcpSystemPromptText(withZeroWidth(AT_PATH_SOURCE)),
+  AT_PATH_REPLACEMENT,
+  '@-path paragraph zero-width tolerant rewrite'
+);
+const normalizedAtPath = normalizeAcpSystemPromptText(AT_PATH_SOURCE);
+check(normalizedAtPath.includes('workspace root'), 'at-path rewrite preserves workspace root');
+check(normalizedAtPath.includes('read tool'), 'at-path rewrite preserves read tool');
+check(normalizedAtPath.includes('@"..."'), 'at-path rewrite preserves quoted-space syntax');
+eq(
+  normalizeAcpSystemPromptText(normalizedAtPath),
+  normalizedAtPath,
+  '@-path paragraph idempotent'
+);
+check(
+  hasUpstreamFalse429PromptLine(AT_PATH_SOURCE),
+  '@-path paragraph original triggers false-429 detection'
+);
+eq(
+  hasUpstreamFalse429PromptLine(normalizedAtPath),
+  false,
+  '@-path paragraph normalized output is clean'
+);
+eq(
+  normalizeAcpUserPromptText(AT_PATH_SOURCE),
+  AT_PATH_SOURCE,
+  '@-path paragraph is not rewritten in user prompt'
+);
+eq(
+  normalizeAcpUserPromptText(`user says:\n${AT_PATH_SOURCE}\ndone`),
+  `user says:\n${AT_PATH_SOURCE}\ndone`,
+  '@-path paragraph user context untouched'
+);
+const ordinaryAtMentions = [
+  'Use @src/index.ts when you mean that file.',
+  'Open @"my file.txt" to inspect it.',
+  '@ is just a symbol in this sentence.'
+];
+for (const text of ordinaryAtMentions) {
+  eq(
+    normalizeAcpSystemPromptText(text),
+    text,
+    `ordinary @ mention system prose untouched: ${text}`
+  );
+  eq(
+    normalizeAcpUserPromptText(text),
+    text,
+    `ordinary @ mention user prose untouched: ${text}`
+  );
+  eq(hasUpstreamFalse429PromptLine(text), false, `ordinary @ mention not flagged: ${text}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +455,7 @@ const nearMisses = [
   "You're an AI agent powered by DeepSeek Harness",
   'The browser gives no implicit DOM, route, or screenshot context.',
   'RFC 2119 key words: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.',
+  AT_PATH_REPLACEMENT,
   'This conversation is powered by an AI model.'
 ];
 for (const text of nearMisses) {

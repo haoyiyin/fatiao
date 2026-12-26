@@ -17,6 +17,9 @@ export type AcpBannerError = {
     | 'E_ACP_CONTENT_FILTER';
   message: string;
   retryable: boolean;
+  actionUrl?: string;
+  retryAfterSeconds?: number;
+  quotaScope?: 'individual' | 'third_party' | 'plan';
 };
 
 export const ACP_EMPTY_REPLY_PROMPT =
@@ -156,6 +159,310 @@ function bannerError(
   return { status, code, message, retryable };
 }
 
+export function extractVerificationUrl(text: string): string | undefined {
+  const input = typeof text === 'string' ? text : '';
+  if (!input) return undefined;
+  const candidates: string[] = [];
+  const re = /https:\/\/[^\s]+/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(input)) !== null) {
+    const raw = match[0].replace(/[.,;:!?)\]}>"']+$/g, '');
+    if (!/^https:\/\//i.test(raw)) continue;
+    let hostname: string;
+    try {
+      hostname = new URL(raw).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (hostname === 'support.google.com' || hostname.endsWith('.support.google.com')) {
+      continue;
+    }
+    candidates.push(raw);
+  }
+  if (candidates.length === 0) return undefined;
+  const priority =
+    /accounts\.google\.com|myaccount\.google\.com|one\.google\.com|console\.cloud\.google\.com|validation|verify|appeal|billing|credits/i;
+  return candidates.find((url) => priority.test(url)) ?? candidates[0];
+}
+
+const AGY_MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11
+};
+
+function parseClockTime(
+  hourRaw: number,
+  minute: number,
+  ampm?: string
+): { hour: number; minute: number } | undefined {
+  if (!Number.isInteger(hourRaw) || !Number.isInteger(minute) || minute < 0 || minute > 59) {
+    return undefined;
+  }
+  if (ampm) {
+    if (hourRaw < 1 || hourRaw > 12) return undefined;
+    const upper = ampm.toLowerCase();
+    let hour = hourRaw % 12;
+    if (upper === 'pm') hour += 12;
+    return { hour, minute };
+  }
+  if (hourRaw < 0 || hourRaw > 23) return undefined;
+  return { hour: hourRaw, minute };
+}
+
+function secondsUntil(targetMs: number, nowMs: number): number | undefined {
+  const diff = targetMs - nowMs;
+  if (!Number.isFinite(diff) || diff <= 0) return undefined;
+  return Math.max(1, Math.ceil(diff / 1000));
+}
+
+export function parseAgyResetSeconds(text: string, nowMs = Date.now()): number | undefined {
+  const input = typeof text === 'string' ? text : '';
+  if (!input) return undefined;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+
+  const durationUnit =
+    'milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d';
+  const relativeRe = new RegExp(
+    `\\bresets?(?:\\s+(?:in|after))?\\s+((?:\\d+(?:\\.\\d+)?\\s*(?:${durationUnit})(?![a-z])\\s*)+)`,
+    'i'
+  );
+  const relativeMatch = relativeRe.exec(input);
+  if (relativeMatch) {
+    const durationText = relativeMatch[1];
+    const tokenRe = new RegExp(
+      `(\\d+(?:\\.\\d+)?)\\s*(${durationUnit})(?![a-z])`,
+      'gi'
+    );
+    let totalMs = 0;
+    let tokens = 0;
+    let token: RegExpExecArray | null;
+    while ((token = tokenRe.exec(durationText)) !== null) {
+      const value = Number(token[1]);
+      const unit = token[2].toLowerCase();
+      if (!Number.isFinite(value)) return undefined;
+      let multiplier = 0;
+      if (unit === 'ms' || unit.startsWith('millisecond')) multiplier = 1;
+      else if (unit === 's' || unit.startsWith('sec')) multiplier = 1000;
+      else if (unit === 'm' || unit.startsWith('min')) multiplier = 60_000;
+      else if (unit === 'h' || unit.startsWith('hr') || unit.startsWith('hour')) {
+        multiplier = 3_600_000;
+      } else if (unit === 'd' || unit.startsWith('day')) multiplier = 86_400_000;
+      else return undefined;
+      totalMs += value * multiplier;
+      tokens++;
+    }
+    if (tokens > 0 && Number.isFinite(totalMs) && totalMs > 0) {
+      return Math.max(1, Math.ceil(totalMs / 1000));
+    }
+  }
+
+  const dateTimeRe =
+    /\bresets?\s+(?:at\s+)?([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:,|\bat\b)?\s*(\d{1,2}):(\d{2})(?:\s*([AaPp][Mm]))?/i;
+  const dateTimeMatch = dateTimeRe.exec(input);
+  if (dateTimeMatch) {
+    const monthIndex = AGY_MONTH_INDEX[dateTimeMatch[1].toLowerCase()];
+    if (monthIndex !== undefined) {
+      const day = Number(dateTimeMatch[2]);
+      const clock = parseClockTime(
+        Number(dateTimeMatch[3]),
+        Number(dateTimeMatch[4]),
+        dateTimeMatch[5]
+      );
+      if (clock) {
+        const base = new Date(now);
+        const year = base.getFullYear();
+        let target = new Date(year, monthIndex, day, clock.hour, clock.minute, 0, 0);
+        if (
+          target.getFullYear() !== year ||
+          target.getMonth() !== monthIndex ||
+          target.getDate() !== day
+        ) {
+          return undefined;
+        }
+        if (target.getTime() <= now) {
+          target = new Date(year + 1, monthIndex, day, clock.hour, clock.minute, 0, 0);
+          if (
+            target.getFullYear() !== year + 1 ||
+            target.getMonth() !== monthIndex ||
+            target.getDate() !== day
+          ) {
+            return undefined;
+          }
+        }
+        return secondsUntil(target.getTime(), now);
+      }
+    }
+  }
+
+  const timeOfDayRe = /\bresets?(?:\s+at)?\s+(\d{1,2}):(\d{2})(?:\s*([AaPp][Mm]))?/i;
+  const timeOfDayMatch = timeOfDayRe.exec(input);
+  if (timeOfDayMatch) {
+    const clock = parseClockTime(
+      Number(timeOfDayMatch[1]),
+      Number(timeOfDayMatch[2]),
+      timeOfDayMatch[3]
+    );
+    if (clock) {
+      const base = new Date(now);
+      let target = new Date(
+        base.getFullYear(),
+        base.getMonth(),
+        base.getDate(),
+        clock.hour,
+        clock.minute,
+        0,
+        0
+      );
+      if (target.getTime() <= now) {
+        target = new Date(
+          base.getFullYear(),
+          base.getMonth(),
+          base.getDate() + 1,
+          clock.hour,
+          clock.minute,
+          0,
+          0
+        );
+      }
+      return secondsUntil(target.getTime(), now);
+    }
+  }
+
+  return undefined;
+}
+
+const RENEWAL_CONTEXT_RE =
+  /\btoken refresh|\brefresh(?:ing)? (?:the )?(?:access |oauth )?token|keyringAuth|\bsaved token\b|oauth2\.googleapis\.com|\btoken source\b/i;
+const RENEWAL_STALL_RE =
+  /\bbad gateway\b|\bservice unavailable\b|\bgateway time-?out\b|\binternal server error\b|\b50[0-4]\b|\btimed out\b|\btimeout\b|\bdeadline exceeded\b|\bno such host\b|\bconnection (?:refused|reset)\b|\bnetwork is unreachable\b|\bEOF\b|\bproxyconnect\b|\btls handshake\b|\bskipping keyring auth\b/i;
+const RENEWAL_REFUSAL_RE = /\binvalid_grant\b|\b(?:invalid|unauthorized)_client\b|\brevoked\b/i;
+const RENEWAL_GLOG_PREFIX =
+  /^\s*[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]]+\]\s*/;
+
+export function isRenewalStalledDetail(text: string): boolean {
+  const input = typeof text === 'string' ? text : '';
+  if (!input) return false;
+  if (RENEWAL_REFUSAL_RE.test(input)) return false;
+  for (const line of input.split(/\r?\n/)) {
+    const detail = line.replace(RENEWAL_GLOG_PREFIX, '');
+    if (RENEWAL_CONTEXT_RE.test(detail) && RENEWAL_STALL_RE.test(detail)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function finalizeBannerMetadata(
+  banner: AcpBannerError,
+  normalized: string,
+  firstLine: string
+): AcpBannerError {
+  if (banner.status === 429) {
+    const resetSeconds = parseAgyResetSeconds(normalized);
+    if (typeof resetSeconds === 'number' && resetSeconds > 0) {
+      banner.retryAfterSeconds = resetSeconds;
+    }
+    const url = extractVerificationUrl(normalized);
+    if (url) banner.actionUrl = url;
+    if (/Individual quota reached/i.test(firstLine)) {
+      banner.quotaScope = 'individual';
+    } else if (/Third-party quota reached/i.test(firstLine)) {
+      banner.quotaScope = 'third_party';
+    } else if (
+      /(?:AI credits balance is too low|\d+-(?:hour|day|week|month)\s+(?:[A-Za-z-]+\s+){0,3}usage limit reached|reached your (?:[A-Za-z0-9.+_-]+\s+){0,6}(?:quota|usage) limit)/i.test(
+        firstLine
+      )
+    ) {
+      banner.quotaScope = 'plan';
+    }
+  } else if (banner.status === 403 && banner.code === 'E_ACP_AUTH_REQUIRED') {
+    const url = extractVerificationUrl(normalized);
+    if (url) banner.actionUrl = url;
+  }
+  return banner;
+}
+
+export function inferAcpModelLimits(
+  model: string,
+  env: NodeJS.ProcessEnv = process.env
+): { contextWindow: number; maxTokens: number } {
+  let name = typeof model === 'string' ? model.trim() : '';
+  const slash = name.lastIndexOf('/');
+  if (slash >= 0) name = name.slice(slash + 1);
+  name = name.toLowerCase();
+  let previous = '';
+  while (name && name !== previous) {
+    previous = name;
+    name = name
+      .replace(/\[1m\]$/i, '')
+      .replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, '')
+      .trim();
+  }
+
+  if (name === 'gemini-4-carbon') {
+    return { contextWindow: 1_048_576, maxTokens: 262_144 };
+  }
+  if (name === 'gemini-4-neon') {
+    const sourceEnv = env ?? {};
+    const key = Object.keys(sourceEnv).find(
+      (candidate) => candidate.toLowerCase() === 'agy_cli_auto_compact_override'
+    );
+    const explicitEmpty = key !== undefined && String(sourceEnv[key] ?? '').trim() === '';
+    return explicitEmpty
+      ? { contextWindow: 524_288, maxTokens: 65_536 }
+      : { contextWindow: 1_048_576, maxTokens: 65_536 };
+  }
+  if (name === 'gemini-3.1-flash-lite' || name.startsWith('gemini-3.1-flash-lite-')) {
+    return { contextWindow: 1_048_576, maxTokens: 65_535 };
+  }
+  if (
+    name.startsWith('gemini-4-argon') ||
+    name.startsWith('gemini-4-hydrogen') ||
+    name.startsWith('gemini-3.8-flash') ||
+    name.startsWith('gemini-3.5-flash') ||
+    name.startsWith('gemini-2.5-') ||
+    name.startsWith('gemini-3-') ||
+    /^orchestrator(?:\b|[-_(\s])/i.test(name)
+  ) {
+    return { contextWindow: 1_048_576, maxTokens: 65_536 };
+  }
+  if (/^claude-(?:opus|sonnet)-5[.-]5(?:$|[^0-9])/i.test(name)) {
+    return { contextWindow: 1_000_000, maxTokens: 64_000 };
+  }
+  if (/^claude-(?:opus|sonnet)-4[.-]6(?:$|[^0-9])/i.test(name)) {
+    return { contextWindow: 250_000, maxTokens: 64_000 };
+  }
+  if (/^gpt-oss-120b(?:$|[^a-z0-9])/.test(name)) {
+    return { contextWindow: 131_072, maxTokens: 32_768 };
+  }
+  if (name.startsWith('claude')) {
+    return { contextWindow: 200_000, maxTokens: 64_000 };
+  }
+  return { contextWindow: 1_048_576, maxTokens: 65_536 };
+}
+
 export function detectAgyWarningBanner(text: string): AcpBannerError | null {
   const normalized = String(text ?? '').replace(/\r\n/g, '\n').trim();
   if (!normalized || !normalized.startsWith('⚠')) return null;
@@ -191,17 +498,29 @@ export function detectAgyWarningBanner(text: string): AcpBannerError | null {
       firstLine
     )
   ) {
-    return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
+    return finalizeBannerMetadata(
+      bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true),
+      normalized,
+      firstLine
+    );
   }
   if (
     /^⚠\s+You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+\s+){0,6}(?:quota|usage) limit\b/i.test(
       firstLine
     )
   ) {
-    return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
+    return finalizeBannerMetadata(
+      bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true),
+      normalized,
+      firstLine
+    );
   }
   if (/^⚠\s+(?:PERMISSION_DENIED\b|This service has been disabled\b|Verification Required\b)/i.test(firstLine)) {
-    return bannerError(403, 'E_ACP_AUTH_REQUIRED', firstLine, false);
+    return finalizeBannerMetadata(
+      bannerError(403, 'E_ACP_AUTH_REQUIRED', firstLine, false),
+      normalized,
+      firstLine
+    );
   }
   if (/^⚠\s+Our servers are experiencing high traffic right now\b/i.test(firstLine)) {
     return bannerError(503, 'E_ACP_OVERLOADED', firstLine, true);
@@ -221,10 +540,18 @@ export function detectAgyWarningBanner(text: string): AcpBannerError | null {
       return bannerError(400, 'E_ACP_CONTENT_FILTER', firstLine, false);
     }
     if (statusCode === 429) {
-      return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
+      return finalizeBannerMetadata(
+        bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true),
+        normalized,
+        firstLine
+      );
     }
     if (statusCode === 401 || statusCode === 403) {
-      return bannerError(statusCode, 'E_ACP_AUTH_REQUIRED', firstLine, false);
+      return finalizeBannerMetadata(
+        bannerError(statusCode, 'E_ACP_AUTH_REQUIRED', firstLine, false),
+        normalized,
+        firstLine
+      );
     }
     if (statusCode === 503) {
       const overloaded = /\bno capacity available\b/i.test(detail);

@@ -21,11 +21,15 @@ import {
   createAcpRetryBannerStripper,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
+  extractVerificationUrl,
+  inferAcpModelLimits,
   isAgyContentSafetyLogLine,
+  isRenewalStalledDetail,
   isAgyNoCapacityLogLine,
   isAgyRateLimitRetryLogLine,
   isCatalogDegraded,
   mightBeLeadingWarningBanner,
+  parseAgyResetSeconds,
   resolveModelConfigSelection,
   resolveThoughtLevelValue
 } from './acpErrorBanner.ts';
@@ -466,6 +470,426 @@ try {
   );
   eq(detectAgyWarningBanner("⚠ You've reached your quota"), null);
   eq(detectAgyWarningBanner("⚠ You reached your quota limit"), null);
+
+  // -------------------------------------------------------------------------
+  // extractVerificationUrl: prioritize account/verification URLs, ignore
+  // generic support.google.com help links, strip trailing punctuation
+  // -------------------------------------------------------------------------
+  eq(
+    extractVerificationUrl(
+      'Learn more: https://support.google.com/faq\nVerify: https://accounts.google.com/verify?x=1.'
+    ),
+    'https://accounts.google.com/verify?x=1',
+    'prioritizes account URL and strips trailing punctuation'
+  );
+  eq(
+    extractVerificationUrl(
+      'See https://example.com/help then https://example.com/appeal.'
+    ),
+    'https://example.com/appeal',
+    'prioritizes appeal URL over earlier generic URL'
+  );
+  eq(
+    extractVerificationUrl('See https://example.com/help.'),
+    'https://example.com/help',
+    'returns first non-support URL'
+  );
+  eq(
+    extractVerificationUrl('Only help: https://support.google.com/accounts/answer/123'),
+    undefined,
+    'ignores support.google.com URLs'
+  );
+  eq(extractVerificationUrl('no links here'), undefined, 'no URL returns undefined');
+  eq(extractVerificationUrl(''), undefined, 'empty text returns undefined');
+  eq(
+    extractVerificationUrl("(https://example.com/path)"),
+    'https://example.com/path',
+    'strips trailing closing bracket'
+  );
+  eq(
+    extractVerificationUrl('"https://example.com/billing"'),
+    'https://example.com/billing',
+    'strips trailing quote'
+  );
+  eq(
+    extractVerificationUrl(
+      'https://example.com/a; https://console.cloud.google.com/validation'
+    ),
+    'https://console.cloud.google.com/validation',
+    'prioritizes console validation URL'
+  );
+  eq(
+    extractVerificationUrl('https://myaccount.google.com/security'),
+    'https://myaccount.google.com/security',
+    'matches myaccount priority'
+  );
+  eq(
+    extractVerificationUrl('https://one.google.com/storage'),
+    'https://one.google.com/storage',
+    'matches one.google.com priority'
+  );
+  eq(
+    extractVerificationUrl('https://example.com/credits'),
+    'https://example.com/credits',
+    'matches credits priority'
+  );
+
+  // -------------------------------------------------------------------------
+  // parseAgyResetSeconds: relative durations, time-of-day rollover,
+  // date+time rollover, and invalid inputs
+  // -------------------------------------------------------------------------
+  const resetNow = new Date(2025, 0, 15, 12, 0, 0, 0).getTime();
+  const diffSeconds = (target) =>
+    Math.max(1, Math.ceil((target.getTime() - resetNow) / 1000));
+  eq(parseAgyResetSeconds('Resets in 1h18m40s', resetNow), 4720, 'relative h/m/s');
+  eq(
+    parseAgyResetSeconds('Resets in 2d 3h 5m', resetNow),
+    2 * 86400 + 3 * 3600 + 5 * 60,
+    'relative d/h/m'
+  );
+  eq(parseAgyResetSeconds('Resets in 45s', resetNow), 45, 'relative seconds');
+  eq(
+    parseAgyResetSeconds('quota will reset after 45s', resetNow),
+    45,
+    'reset after seconds'
+  );
+  eq(parseAgyResetSeconds('reset in 12m30s', resetNow), 750, 'relative m/s');
+  eq(parseAgyResetSeconds('resets in 500ms', resetNow), 1, 'milliseconds clamp to 1s');
+  eq(
+    parseAgyResetSeconds('Resets 4:26 AM', resetNow),
+    diffSeconds(new Date(2025, 0, 16, 4, 26, 0, 0)),
+    'time-of-day already passed rolls to next day'
+  );
+  eq(
+    parseAgyResetSeconds('Resets at 11:30 PM', resetNow),
+    diffSeconds(new Date(2025, 0, 15, 23, 30, 0, 0)),
+    'time-of-day later today'
+  );
+  eq(
+    parseAgyResetSeconds('Resets at 14:15', resetNow),
+    diffSeconds(new Date(2025, 0, 15, 14, 15, 0, 0)),
+    '24-hour time-of-day'
+  );
+  eq(
+    parseAgyResetSeconds('Resets 12:00 PM', resetNow),
+    diffSeconds(new Date(2025, 0, 16, 12, 0, 0, 0)),
+    'time-of-day equal to now rolls forward a day'
+  );
+  eq(
+    parseAgyResetSeconds('Resets at 12:00 AM', resetNow),
+    diffSeconds(new Date(2025, 0, 16, 0, 0, 0, 0)),
+    'midnight handling'
+  );
+  eq(
+    parseAgyResetSeconds('Resets Dec 20 at 4:34 AM', resetNow),
+    diffSeconds(new Date(2025, 11, 20, 4, 34, 0, 0)),
+    'date+time later this year'
+  );
+  eq(
+    parseAgyResetSeconds('Resets Jan 5, 2:00 PM', resetNow),
+    diffSeconds(new Date(2026, 0, 5, 14, 0, 0, 0)),
+    'date+time already passed rolls to next year'
+  );
+  eq(parseAgyResetSeconds('', resetNow), undefined, 'empty reset text');
+  eq(parseAgyResetSeconds('Resets in soon', resetNow), undefined, 'unparseable duration');
+  eq(parseAgyResetSeconds('Resets in', resetNow), undefined, 'missing duration');
+  eq(parseAgyResetSeconds('Resets at 25:00', resetNow), undefined, 'invalid hour');
+  eq(parseAgyResetSeconds('Resets at 0:60', resetNow), undefined, 'invalid minute');
+  eq(
+    parseAgyResetSeconds('Resets Dec 20 at 13:00 PM', resetNow),
+    undefined,
+    'invalid 12-hour clock'
+  );
+  eq(
+    parseAgyResetSeconds('Resets Feb 30 at 4:00 AM', resetNow),
+    undefined,
+    'invalid calendar date'
+  );
+  eq(parseAgyResetSeconds('Nothing about latency', resetNow), undefined, 'no reset time');
+  eq(parseAgyResetSeconds('Resets in 1h', resetNow), 3600, 'single hour unit');
+
+  // -------------------------------------------------------------------------
+  // isRenewalStalledDetail: transient renewal stalls vs credential refusals
+  // -------------------------------------------------------------------------
+  eq(
+    isRenewalStalledDetail(
+      'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway'
+    ),
+    true,
+    'token refresh bad gateway is a stall'
+  );
+  eq(
+    isRenewalStalledDetail(
+      'W1226 10:00:00.123 99 auth.go:42] keyringAuth: timed out after 10s, skipping keyring auth'
+    ),
+    true,
+    'glog-prefixed keyring timeout is a stall'
+  );
+  eq(
+    isRenewalStalledDetail(
+      'refreshing access token: dial tcp: lookup oauth2.googleapis.com: no such host'
+    ),
+    true,
+    'refreshing access token DNS failure is a stall'
+  );
+  eq(
+    isRenewalStalledDetail(
+      'token refresh failed: invalid_grant (Token has been expired or revoked)'
+    ),
+    false,
+    'invalid_grant is a credential refusal'
+  );
+  eq(
+    isRenewalStalledDetail('token refresh failed: invalid_client'),
+    false,
+    'invalid_client is a credential refusal'
+  );
+  eq(
+    isRenewalStalledDetail('token refresh failed: unauthorized_client'),
+    false,
+    'unauthorized_client is a credential refusal'
+  );
+  eq(
+    isRenewalStalledDetail('saved token revoked while refreshing'),
+    false,
+    'revoked token is a credential refusal'
+  );
+  eq(isRenewalStalledDetail('HTTP 502 Bad Gateway'), false, 'no renewal context is not a stall');
+  eq(isRenewalStalledDetail(''), false, 'empty detail is not a stall');
+  eq(
+    isRenewalStalledDetail('token refresh started\nBad Gateway on upstream'),
+    false,
+    'renewal and stall must be on the same line'
+  );
+  eq(
+    isRenewalStalledDetail('token refresh failed: connection refused'),
+    true,
+    'connection refused with renewal context'
+  );
+  eq(
+    isRenewalStalledDetail('saved token refresh: connection reset by peer'),
+    true,
+    'saved token connection reset'
+  );
+  eq(
+    isRenewalStalledDetail('token source: proxyconnect tcp: tls handshake timeout'),
+    true,
+    'proxy/tls failure with renewal context'
+  );
+  eq(
+    isRenewalStalledDetail('I1226 10:00:00.123 99 auth.go:42] keyringAuth: unexpected EOF'),
+    true,
+    'keyring EOF is a stall'
+  );
+  eq(
+    isRenewalStalledDetail('keyringAuth: skipping keyring auth after deadline exceeded'),
+    true,
+    'skipping keyring auth is a stall'
+  );
+  eq(
+    isRenewalStalledDetail('token refresh failed: gateway timeout'),
+    true,
+    'gateway timeout with renewal context'
+  );
+  eq(
+    isRenewalStalledDetail('service unavailable during token refresh'),
+    true,
+    'service unavailable with renewal context'
+  );
+
+  // -------------------------------------------------------------------------
+  // detectAgyWarningBanner metadata: retryAfterSeconds, actionUrl, quotaScope,
+  // and strict absence when no optional metadata applies
+  // -------------------------------------------------------------------------
+  eq(
+    detectAgyWarningBanner('⚠ RESOURCE_EXHAUSTED: quota'),
+    {
+      status: 429,
+      code: 'E_ACP_RATE_LIMITED',
+      message: '⚠ RESOURCE_EXHAUSTED: quota',
+      retryable: true
+    },
+    'no optional metadata attached when absent'
+  );
+  eq(
+    detectAgyWarningBanner('⚠ PERMISSION_DENIED'),
+    {
+      status: 403,
+      code: 'E_ACP_AUTH_REQUIRED',
+      message: '⚠ PERMISSION_DENIED',
+      retryable: false
+    },
+    '403 banner without action URL has no optional metadata'
+  );
+  const individualBanner = detectAgyWarningBanner(
+    '⚠ Individual quota reached\nResets in 45s\nSubmit Appeal: https://example.com/appeal'
+  );
+  check(individualBanner, 'individual quota banner parses');
+  eq(individualBanner.status, 429);
+  eq(individualBanner.retryAfterSeconds, 45);
+  eq(individualBanner.actionUrl, 'https://example.com/appeal');
+  eq(individualBanner.quotaScope, 'individual');
+
+  const thirdPartyBanner = detectAgyWarningBanner(
+    '⚠ Third-party quota reached\nResets in 2d 3h 5m'
+  );
+  check(thirdPartyBanner, 'third-party quota banner parses');
+  eq(thirdPartyBanner.retryAfterSeconds, 2 * 86400 + 3 * 3600 + 5 * 60);
+  eq(thirdPartyBanner.quotaScope, 'third_party');
+  check(!('actionUrl' in thirdPartyBanner), 'third-party banner has no actionUrl');
+
+  const creditsBanner = detectAgyWarningBanner(
+    '⚠ Your AI credits balance is too low\nAdd AI credits: https://example.com/credits'
+  );
+  check(creditsBanner, 'credits banner parses');
+  eq(creditsBanner.actionUrl, 'https://example.com/credits');
+  eq(creditsBanner.quotaScope, 'plan');
+  check(!('retryAfterSeconds' in creditsBanner), 'credits banner has no retryAfterSeconds');
+
+  const usageLimitBanner = detectAgyWarningBanner('⚠ 5-hour Gemini usage limit reached');
+  check(usageLimitBanner, 'usage limit banner parses');
+  eq(usageLimitBanner.quotaScope, 'plan');
+  check(!('actionUrl' in usageLimitBanner), 'usage limit banner has no actionUrl');
+
+  const verificationBanner = detectAgyWarningBanner(
+    '⚠ Verification Required\nVerify your account: https://accounts.google.com/verify'
+  );
+  check(verificationBanner, 'verification banner parses');
+  eq(verificationBanner.status, 403);
+  eq(verificationBanner.actionUrl, 'https://accounts.google.com/verify');
+  check(!('quotaScope' in verificationBanner), '403 banner has no quotaScope');
+
+  const supportOnlyBanner = detectAgyWarningBanner(
+    '⚠ Individual quota reached\nLearn more: https://support.google.com/faq'
+  );
+  check(supportOnlyBanner, 'support-only banner parses');
+  check(!('actionUrl' in supportOnlyBanner), 'support.google.com URL is not an actionUrl');
+  eq(supportOnlyBanner.quotaScope, 'individual');
+
+  // -------------------------------------------------------------------------
+  // inferAcpModelLimits: per-family context/token limits and neon override
+  // -------------------------------------------------------------------------
+  const limitsDefault = { contextWindow: 1_048_576, maxTokens: 65_536 };
+  eq(
+    inferAcpModelLimits('gemini-4-carbon', {}),
+    { contextWindow: 1_048_576, maxTokens: 262_144 },
+    'carbon limits'
+  );
+  eq(
+    inferAcpModelLimits('provider/gemini-4-carbon[1m]-high', {}),
+    { contextWindow: 1_048_576, maxTokens: 262_144 },
+    'provider prefix, [1m], and effort suffix stripped'
+  );
+  eq(inferAcpModelLimits('gemini-4-neon', {}), limitsDefault, 'neon unset override');
+  eq(
+    inferAcpModelLimits('gemini-4-neon', { AGY_CLI_AUTO_COMPACT_OVERRIDE: '100%' }),
+    limitsDefault,
+    'neon non-empty override keeps full context'
+  );
+  eq(
+    inferAcpModelLimits('gemini-4-neon', {
+      agy_cli_auto_compact_override: '100%'
+    }),
+    limitsDefault,
+    'neon override key is case-insensitive'
+  );
+  eq(
+    inferAcpModelLimits('gemini-4-neon', { AGY_CLI_AUTO_COMPACT_OVERRIDE: '' }),
+    { contextWindow: 524_288, maxTokens: 65_536 },
+    'neon explicit empty override halves context'
+  );
+  eq(
+    inferAcpModelLimits('gemini-4-neon-medium', { agy_cli_auto_compact_override: '   ' }),
+    { contextWindow: 524_288, maxTokens: 65_536 },
+    'neon whitespace-only override is explicit empty'
+  );
+  eq(
+    inferAcpModelLimits('gemini-4-neon', { AGY_CLI_AUTO_COMPACT_OVERRIDE: '50%' }),
+    limitsDefault,
+    'neon other override keeps full context'
+  );
+
+  for (const model of [
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash',
+    'gemini-3-pro',
+    'gemini-3-flash',
+    'orchestrator',
+    'orchestrator-fast',
+    'orchestrator(x)',
+    'orchestrator_alpha',
+    'Orchestrator-high'
+  ]) {
+    eq(inferAcpModelLimits(model, {}), limitsDefault, `full-context family: ${model}`);
+  }
+  eq(
+    inferAcpModelLimits('gemini-3.1-flash-lite', {}),
+    { contextWindow: 1_048_576, maxTokens: 65_535 },
+    'flash-lite max tokens'
+  );
+  eq(
+    inferAcpModelLimits('gemini-3.1-flash-lite-high', {}),
+    { contextWindow: 1_048_576, maxTokens: 65_535 },
+    'flash-lite effort suffix stripped'
+  );
+  for (const model of [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'claude-opus-5.5',
+    'claude-sonnet-5.5',
+    'claude-opus-5-5-max',
+    'claude-sonnet-5.5[1m]'
+  ]) {
+    eq(
+      inferAcpModelLimits(model, {}),
+      { contextWindow: 1_000_000, maxTokens: 64_000 },
+      `claude 5.5 family: ${model}`
+    );
+  }
+  for (const model of [
+    'claude-opus-4-6',
+    'claude-sonnet-4-6',
+    'claude-opus-4.6',
+    'claude-sonnet-4.6',
+    'claude-opus-4-6-thinking',
+    'claude-sonnet-4.6-thinking',
+    'claude-opus-4-6-low'
+  ]) {
+    eq(
+      inferAcpModelLimits(model, {}),
+      { contextWindow: 250_000, maxTokens: 64_000 },
+      `claude 4.6 family: ${model}`
+    );
+  }
+  eq(
+    inferAcpModelLimits('gpt-oss-120b', {}),
+    { contextWindow: 131_072, maxTokens: 32_768 },
+    'gpt-oss-120b limits'
+  );
+  eq(
+    inferAcpModelLimits('claude-3-7-sonnet', {}),
+    { contextWindow: 200_000, maxTokens: 64_000 },
+    'other claude limits'
+  );
+  eq(
+    inferAcpModelLimits('claude-sonnet-4-5-high', {}),
+    { contextWindow: 200_000, maxTokens: 64_000 },
+    'other claude with suffix limits'
+  );
+  eq(
+    inferAcpModelLimits('gpt-4o', {}),
+    limitsDefault,
+    'fallback default limits'
+  );
+  eq(
+    inferAcpModelLimits('some-provider/unknown-model[1m]-max', {}),
+    limitsDefault,
+    'fallback default strips wrappers'
+  );
 
   // -------------------------------------------------------------------------
   // createAcpRetryBannerStripper: stream retry-noise stripping
