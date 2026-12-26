@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { resolveAgyBinary, ensureAgyInstalled, parseAgyVersionOutput, resolveAgyPlatformKey, isAllowedAgyDownloadUrl, managedAgyBinaryPath } from './agyInstaller.js';
 
 let total = 0;
@@ -314,6 +315,124 @@ await runTest('Reuse existing valid binary', async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+function makeFakeVersionSpawn(version, captured) {
+  return (cmd, args, opts) => {
+    captured.push({ cmd, args: args ? [...args] : [], env: opts?.env });
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    setTimeout(() => {
+      proc.stdout.emit('data', Buffer.from(`agy ${version}\n`));
+      proc.emit('close', 0);
+    }, 0);
+    return proc;
+  };
+}
+
+// Test 10: resolveAgyBinary --version defaults AGY_CLI_DISABLE_AUTO_UPDATE=true
+await runTest('resolveAgyBinary --version disables agy auto-updater by default', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const binaryPath = join(dataRoot, 'agy');
+  await writeFile(binaryPath, '#!/bin/sh\necho 1.5.30\n', { mode: 0o755 });
+  const originalDisable = process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+  delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+  try {
+    const captured = [];
+    const resolution = await resolveAgyBinary({
+      dataRoot,
+      agyPath: binaryPath,
+      minVersion: '1.5.0',
+      platform: 'linux',
+      env: { PATH: '' },
+      spawnFn: makeFakeVersionSpawn('1.5.30', captured),
+    });
+    assert.equal(resolution.path, binaryPath);
+    const versionCall = captured.find((c) => c.args[0] === '--version');
+    assert.ok(versionCall, 'expected --version spawn');
+    assert.equal(versionCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  } finally {
+    if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable;
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 11: resolveAgyBinary honors explicit override env
+await runTest('resolveAgyBinary --version honors explicit auto-update override', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const binaryPath = join(dataRoot, 'agy');
+  await writeFile(binaryPath, '#!/bin/sh\necho 1.5.30\n', { mode: 0o755 });
+  try {
+    const captured = [];
+    await resolveAgyBinary({
+      dataRoot,
+      agyPath: binaryPath,
+      minVersion: '1.5.0',
+      platform: 'linux',
+      env: { PATH: '', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' },
+      spawnFn: makeFakeVersionSpawn('1.5.30', captured),
+    });
+    const versionCall = captured.find((c) => c.args[0] === '--version');
+    assert.ok(versionCall, 'expected --version spawn');
+    assert.equal(versionCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, 'false');
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 12: ensureAgyInstalled post-install --version env default + override
+await runTest('ensureAgyInstalled post-install --version env default and override', async () => {
+  const mockVersion = '1.5.30';
+  const binContent = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = createHash('sha512').update(binContent).digest('hex');
+  let baseUrl = '';
+  const server = createServer((req, res) => {
+    if (req.url === '/manifests/linux_amd64.json') {
+      res.end(JSON.stringify({ version: mockVersion, url: `${baseUrl}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      res.end(binContent);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const originalDisable = process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+  const roots = [];
+  try {
+    for (const scenario of [
+      { label: 'default', env: { PATH: '' }, expected: 'true', envOverride: undefined },
+      { label: 'override', env: { PATH: '', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' }, expected: 'false', envOverride: 'false' },
+    ]) {
+      if (scenario.envOverride === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+      else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = scenario.envOverride;
+      const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+      roots.push(dataRoot);
+      const captured = [];
+      const destPath = managedAgyBinaryPath(dataRoot, 'linux');
+      const resolution = await ensureAgyInstalled({
+        dataRoot,
+        platform: 'linux',
+        arch: 'x64',
+        env: scenario.env,
+        manifestBaseUrl: baseUrl,
+        spawnFn: makeFakeVersionSpawn(mockVersion, captured),
+      });
+      assert.equal(resolution.source, 'managed', scenario.label);
+      const postInstall = captured.find((c) => c.cmd === destPath && c.args[0] === '--version');
+      assert.ok(postInstall, `${scenario.label}: expected post-install --version spawn at ${destPath}`);
+      assert.equal(postInstall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, scenario.label);
+    }
+  } finally {
+    if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable;
+    await new Promise((resolve) => server.close(resolve));
+    for (const root of roots) await rm(root, { recursive: true, force: true });
   }
 });
 

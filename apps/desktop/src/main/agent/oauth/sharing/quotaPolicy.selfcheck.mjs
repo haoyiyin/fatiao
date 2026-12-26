@@ -17,6 +17,8 @@ import {
   classifyUpstreamRejectionBody,
   evaluateSharingQuotaAvailability,
   isHardSharingPauseReason,
+  isStandbySharingPauseReason,
+  SHARING_AUTO_PAUSE_REASONS,
   sharingErrorPrefixForReason,
 } from './quotaPolicy.ts'
 
@@ -378,7 +380,18 @@ eq(NO_RESET_QUOTA_RETRY_MS, 30 * 60 * 1000, 'no-reset background recheck default
 eq(isHardSharingPauseReason('insufficient_balance'), true)
 eq(isHardSharingPauseReason('plan_expired'), true)
 eq(isHardSharingPauseReason('account_banned'), true)
-eq(isHardSharingPauseReason('quota_unavailable'), true)
+eq(isHardSharingPauseReason('quota_unavailable'), false, 'transient quota_unavailable is recoverable standby, not hard pause')
 eq(isHardSharingPauseReason('quota_exhausted'), false, 'quota_exhausted is recoverable standby, not hard pause')
+
+// ── recoverable standby classification across every reason ──
+for (const reason of SHARING_AUTO_PAUSE_REASONS) {
+  const standby = isStandbySharingPauseReason(reason)
+  eq(standby, !isHardSharingPauseReason(reason), `${reason} standby matches non-hard classification`)
+  if (reason === 'quota_exhausted' || reason === 'quota_unavailable') {
+    eq(standby, true, `${reason} is recoverable standby`)
+  } else {
+    eq(standby, false, `${reason} is not recoverable standby`)
+  }
+}
 
 console.log(`quotaPolicy.selfcheck: ${n} assertions passed`)

@@ -1191,5 +1191,95 @@ await test('antigravityAcp selfcheck: listModels fallback is marked via markFall
   }
 })
 
+await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater and honor explicit override', async () => {
+  const originalDisable = process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+  const makeFakeSpawn = (captured) => (_cmd, args, opts) => {
+    captured.push({ args: [...args], env: opts?.env })
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    proc.pid = 6001
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'acp' && args[1] === '--login') {
+        proc.stdout.emit('data', Buffer.from('https://accounts.google.com/o/oauth2/auth?x=1\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'acp' && args[1] === '--code') {
+        proc.stdout.emit('data', Buffer.from('token received\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'usage' && args[1] === '--json') {
+        const report = JSON.stringify({
+          status: 'SUCCESS',
+          command: {
+            name: 'usage',
+            data: { groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', remaining_fraction: 0.5, reset_time: '2026-12-07T05:00:00Z' }] }] },
+          },
+        })
+        proc.stdout.emit('data', Buffer.from(report))
+        proc.emit('close', 0)
+      } else if (args[0] === 'models') {
+        proc.stdout.emit('data', Buffer.from('gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('unexpected args\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+
+  try {
+    for (const scenario of [
+      { label: 'default', processValue: undefined, expected: 'true' },
+      { label: 'override', processValue: 'false', expected: 'false' },
+    ]) {
+      if (scenario.processValue === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+      else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = scenario.processValue
+
+      const captured = []
+      const adapter = createAntigravityAcpAdapter({
+        agyPath,
+        credentialStore: makeInMemStore(),
+        spawn: makeFakeSpawn(captured),
+        killTree: async () => {},
+      })
+      try {
+        await adapter.login({
+          dataRoot: TEST_TMPDIR,
+          signal: new AbortController().signal,
+          prompt: async () => 'https://localhost/cb?code=4%2Fenv_code&scope=x',
+          notify: () => {},
+        })
+        const loginCall = captured.find((c) => c.args[0] === 'acp' && c.args[1] === '--login')
+        assert.ok(loginCall, `${scenario.label}: expected acp --login spawn`)
+        assert.equal(loginCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, `${scenario.label}: login env`)
+
+        captured.length = 0
+        await adapter.readQuota(
+          { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+          { type: 'oauth', access: 'token' },
+        )
+        const usageCall = captured.find((c) => c.args[0] === 'usage' && c.args[1] === '--json')
+        assert.ok(usageCall, `${scenario.label}: expected usage --json spawn`)
+        assert.equal(usageCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, `${scenario.label}: readQuota env`)
+
+        captured.length = 0
+        await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+        const modelsCall = captured.find((c) => c.args[0] === 'models')
+        assert.ok(modelsCall, `${scenario.label}: expected models spawn`)
+        assert.equal(modelsCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, `${scenario.label}: listModels env`)
+      } finally {
+        await adapter.dispose().catch(() => {})
+      }
+    }
+  } finally {
+    if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

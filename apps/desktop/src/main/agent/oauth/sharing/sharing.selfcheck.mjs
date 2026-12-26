@@ -1163,6 +1163,13 @@ try {
             'broken-entry': 'not-an-object',
             'bad-reason': { reason: 'nope', pausedAt: '2026-01-01T00:00:00.000Z' },
             'bad-paused-at': { reason: 'quota_exhausted', pausedAt: 'bad', nextCheckAt: '2026-01-01T00:30:00.000Z' },
+            'minimax-oauth': {
+              reason: 'quota_unavailable',
+              pausedAt: '2026-01-01T00:00:00.000Z',
+              autoResumeAt: '2026-01-01T03:00:00.000Z',
+              nextCheckAt: '2026-01-01T00:05:00.000Z',
+              autoResumeEligible: true,
+            },
           },
         },
       }))
@@ -1181,6 +1188,11 @@ try {
       eq(sanitizedAutoPause?.['broken-entry'], undefined)
       eq(sanitizedAutoPause?.['bad-reason'], undefined)
       eq(sanitizedAutoPause?.['bad-paused-at'], undefined)
+      const minimax = sanitizedAutoPause?.['minimax-oauth']
+      eq(minimax?.reason, 'quota_unavailable')
+      eq(minimax?.nextCheckAt, '2026-01-01T00:05:00.000Z', 'quota_unavailable keeps valid nextCheckAt')
+      eq(minimax?.autoResumeEligible, true, 'quota_unavailable keeps autoResumeEligible')
+      eq(minimax?.autoResumeAt, undefined, 'quota_unavailable never carries autoResumeAt')
     } finally {
       rmSync(tmpAutoPause, { recursive: true, force: true })
       setSettingsDataRoot(tmp)
@@ -3188,6 +3200,7 @@ try {
       getQuotaSnapshot,
       refreshProviderQuota,
       noResetQuotaRetryMs: cfg.noResetQuotaRetryMs,
+      autoResumeRetryDelayMs: cfg.autoResumeRetryDelayMs,
       nowFn: () => nowBox.nowMs,
       backoffMs: [10, 20, 30],
       emitEvent: cfg.emitEvent ?? (() => {}),
@@ -4014,6 +4027,320 @@ try {
       ok(statusEmits.some((s) => s.providers.find((x) => x.providerId === 'google-antigravity-acp')?.state === 'on'), 'multi-pool recovery emits on status immediately')
       const stOn = await mgr.getStatus()
       eq(stOn.providers.find((x) => x.providerId === 'google-antigravity-acp')?.state, 'on', 'multi-pool recovery restores on status')
+    })
+    // ── quota_unavailable transient standby across remote config, scheduled retry, sync, and restart ──
+    const UNAVAIL_RETRY_MS = 90_000
+
+    // Remote desired_config during transient quota_unavailable keeps switch ON in cooling_down standby
+    // and recovers on the scheduled retry without waiting for a reset timestamp.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({ enabled: false, configVersion: 0, pausedProviders: {} }),
+      quota: new Map([['deepseek-oauth', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })]]),
+      autoResumeRetryDelayMs: UNAVAIL_RETRY_MS,
+    }, async ({ mgr, settingsBox, quotaMap, nowBox }) => {
+      const frames = []
+      mgr.ws = { readyState: 1, send: (raw) => frames.push(JSON.parse(raw)), close() {} }
+      mgr.wsOpened = true
+      mgr.startAutoResumeScheduler()
+      const syncIdx = qSyncBodies.length
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 1,
+        desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      }))
+      eq(settingsBox.current.enabled, true, 'remote enable succeeds during quota_unavailable')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false, 'quota_unavailable keeps provider switch ON')
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'quota_unavailable')
+      eq(rec?.autoResumeEligible, true, 'quota_unavailable standby is auto-resume eligible')
+      eq(rec?.nextCheckAt, new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(), 'quota_unavailable schedules retry nextCheckAt')
+      eq(rec?.autoResumeAt, undefined, 'quota_unavailable never invents autoResumeAt')
+      ok(mgr.autoResumeTimer !== null, 'remote quota_unavailable standby arms autoResumeTimer')
+      const st = await mgr.getStatus()
+      const p = st.providers.find((x) => x.providerId === 'deepseek-oauth')
+      eq(p?.paused, false)
+      eq(p?.state, 'cooling_down')
+      eq(p?.autoPauseReason, 'quota_unavailable')
+      eq(p?.autoResumeAt, undefined)
+      ok(qSyncBodies.length > syncIdx, 'remote quota_unavailable standby syncs status')
+      ok(!qSyncBodies.at(-1).models.some((m) => m.modelId === 'deepseek-v4'), 'quota_unavailable standby models excluded from sync')
+
+      nowBox.nowMs = Q_NOW + UNAVAIL_RETRY_MS + 1
+      quotaMap.set('deepseek-oauth', qBalance('deepseek-oauth', 5))
+      const syncIdx2 = qSyncBodies.length
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth'], undefined, 'scheduled retry clears quota_unavailable standby')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false)
+      eq(mgr.autoResumeTimer, null, 'recovered provider leaves no pending timer')
+      ok(qSyncBodies.length > syncIdx2, 'quota_unavailable recovery re-syncs provider')
+      ok(qSyncBodies.at(-1).models.some((m) => m.modelId === 'deepseek-v4'), 'recovered quota_unavailable provider models advertised')
+      ok(frames.some((f) => f.type === 'provider.event' && f.event_type === 'provider_resumed' && f.reason === 'quota_recovered' && f.meta?.adapter_id === 'deepseek-oauth'), 'quota_unavailable recovery emits provider_resumed')
+      const st2 = await mgr.getStatus()
+      const p2 = st2.providers.find((x) => x.providerId === 'deepseek-oauth')
+      eq(p2?.state, 'on')
+      eq(p2?.paused, false)
+      eq(p2?.autoPauseReason, undefined)
+    })
+
+    // Remote desired_config recovers a legacy hard-paused quota_unavailable entry when quota is healthy again.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': true },
+        providerAutoPause: {
+          'deepseek-oauth': { reason: 'quota_unavailable', pausedAt: new Date(Q_NOW - 60_000).toISOString(), autoResumeEligible: false },
+        },
+      }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.handlePlatformMessage(JSON.stringify({
+        type: 'platform.config',
+        config_version: 1,
+        desired_config: { enabled: true, pausedProviders: {}, excludedModels: {}, providerLimits: {} },
+      }))
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false, 'remote enable re-checks previous quota_unavailable pause')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth'], undefined, 'healthy quota clears previous quota_unavailable record')
+      const st = await mgr.getStatus()
+      const p = st.providers.find((x) => x.providerId === 'deepseek-oauth')
+      eq(p?.state, 'on')
+      eq(p?.paused, false)
+      eq(p?.autoPauseReason, undefined)
+    })
+
+    // A due quota_exhausted provider whose quota refresh returns an error snapshot stays ON in standby
+    // and recovers on a later retry; genuine terminal snapshots still hard-pause.
+    await withQManager({
+      providers: ['kimi-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'kimi-oauth': false },
+        providerAutoPause: {
+          'kimi-oauth': {
+            reason: 'quota_exhausted',
+            pausedAt: new Date(Q_NOW - 60_000).toISOString(),
+            nextCheckAt: new Date(Q_NOW).toISOString(),
+            autoResumeEligible: true,
+          },
+        },
+      }),
+      quota: new Map([['kimi-oauth', qSnap('kimi-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })]]),
+      autoResumeRetryDelayMs: UNAVAIL_RETRY_MS,
+    }, async ({ mgr, settingsBox, quotaMap, nowBox }) => {
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], false, 'error snapshot during due retry does not hard-pause')
+      const rec = settingsBox.current.providerAutoPause?.['kimi-oauth']
+      eq(rec?.reason, 'quota_exhausted', 'quota_exhausted reason preserved across transient fetch error')
+      eq(rec?.autoResumeEligible, true)
+      eq(rec?.nextCheckAt, new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(), 'transient fetch error reschedules nextCheckAt')
+      eq(rec?.autoResumeAt, undefined)
+      nowBox.nowMs = Q_NOW + UNAVAIL_RETRY_MS + 1
+      quotaMap.set('kimi-oauth', qUsed('kimi-oauth', 10, 100))
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth'], undefined, 'later healthy retry clears standby')
+      const st = await mgr.getStatus()
+      eq(st.providers.find((x) => x.providerId === 'kimi-oauth')?.state, 'on')
+    })
+
+    await withQManager({
+      providers: ['deepseek-oauth', 'kimi-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': false, 'kimi-oauth': false },
+        providerAutoPause: {
+          'deepseek-oauth': { reason: 'quota_exhausted', pausedAt: new Date(Q_NOW - 60_000).toISOString(), nextCheckAt: new Date(Q_NOW).toISOString(), autoResumeEligible: true },
+          'kimi-oauth': { reason: 'quota_exhausted', pausedAt: new Date(Q_NOW - 60_000).toISOString(), nextCheckAt: new Date(Q_NOW).toISOString(), autoResumeEligible: true },
+        },
+      }),
+      quota: new Map([
+        ['deepseek-oauth', qBalance('deepseek-oauth', 0)],
+        ['kimi-oauth', qSnap('kimi-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'expired' })],
+      ]),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.runDueAutoResumes()
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'insufficient_balance snapshot still hard-pauses')
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], true, 'plan_expired snapshot still hard-pauses')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.reason, 'insufficient_balance')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.autoResumeEligible, false)
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth']?.reason, 'plan_expired')
+      eq(settingsBox.current.providerAutoPause?.['kimi-oauth']?.autoResumeEligible, false)
+    })
+
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({ enabled: true, pausedProviders: { 'deepseek-oauth': false } }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+      callAdapter: async () => jsonBody({ error: { message: 'account_suspended' } }, 403),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.setEnabled(true)
+      await mgr.handlePlatformRequest(reqBody('deepseek-v4'))
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'account_banned rejection still hard-pauses')
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'account_banned')
+      eq(rec?.autoResumeEligible, false)
+    })
+
+    // Immediate recovery via an active healthy quota snapshot without waiting for nextCheckAt.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': false },
+        providerAutoPause: {
+          'deepseek-oauth': {
+            reason: 'quota_unavailable',
+            pausedAt: new Date(Q_NOW - 60_000).toISOString(),
+            autoResumeEligible: true,
+            nextCheckAt: new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(),
+          },
+        },
+      }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+    }, async ({ mgr, settingsBox }) => {
+      await mgr.fetchServerStatus(true)
+      const syncIdx = qSyncBodies.length
+      await mgr.handleQuotaSnapshotUpdated(qBalance('deepseek-oauth', 5))
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth'], undefined, 'active healthy snapshot clears quota_unavailable standby immediately')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false)
+      ok(qSyncBodies.length > syncIdx, 'immediate quota_unavailable recovery re-syncs provider')
+      ok(qSyncBodies.at(-1).models.some((m) => m.modelId === 'deepseek-v4'), 'immediate recovery advertises models')
+      const st = await mgr.getStatus()
+      eq(st.providers.find((x) => x.providerId === 'deepseek-oauth')?.state, 'on')
+    })
+
+    // setEnabled(true): one healthy + one quota_unavailable succeeds, keeping the unavailable switch ON in standby.
+    await withQManager({
+      providers: ['kimi-oauth', 'deepseek-oauth'],
+      settings: qSettings({ enabled: false, pausedProviders: {} }),
+      quota: new Map([
+        ['kimi-oauth', qUsed('kimi-oauth', 10, 100)],
+        ['deepseek-oauth', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })],
+      ]),
+      autoResumeRetryDelayMs: UNAVAIL_RETRY_MS,
+    }, async ({ mgr, settingsBox }) => {
+      mgr.startAutoResumeScheduler()
+      const syncIdx = qSyncBodies.length
+      const st = await mgr.setEnabled(true)
+      eq(st.enabled, true, 'master enable succeeds with one healthy provider')
+      eq(settingsBox.current.enabled, true)
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], false, 'healthy provider enabled')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false, 'quota_unavailable provider stays switch ON')
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'quota_unavailable')
+      eq(rec?.autoResumeEligible, true)
+      eq(rec?.nextCheckAt, new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString())
+      eq(rec?.autoResumeAt, undefined)
+      ok(mgr.autoResumeTimer !== null, 'setEnabled arms autoResumeTimer for quota_unavailable standby')
+      const p = st.providers.find((x) => x.providerId === 'deepseek-oauth')
+      eq(p?.state, 'cooling_down')
+      eq(p?.paused, false)
+      eq(p?.autoPauseReason, 'quota_unavailable')
+      ok(qSyncBodies.length > syncIdx, 'setEnabled syncs mixed availability')
+      ok(qSyncBodies.at(-1).models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'healthy provider model synced')
+      ok(!qSyncBodies.at(-1).models.some((m) => m.modelId === 'deepseek-v4'), 'quota_unavailable standby model excluded from sync')
+    })
+
+    // setEnabled(true) when ALL candidates are quota_unavailable still rejects and restores original switch states.
+    await withQManager({
+      providers: ['kimi-oauth', 'deepseek-oauth'],
+      settings: qSettings({ enabled: false, pausedProviders: { 'kimi-oauth': true, 'deepseek-oauth': false } }),
+      quota: new Map([
+        ['kimi-oauth', qSnap('kimi-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'unavailable' })],
+        ['deepseek-oauth', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })],
+      ]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setEnabled(true) } catch (e) { err = e }
+      ok(String(err?.message ?? err).includes('E_SHARING_NO_ELIGIBLE_QUOTA'), 'all quota_unavailable candidates reject with E_SHARING_NO_ELIGIBLE_QUOTA')
+      eq(settingsBox.current.enabled, false, 'all quota_unavailable candidates keep master disabled')
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], true, 'previously paused provider stays paused on failed enable')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false, 'previously unpaused provider is not flipped to paused')
+    })
+
+    await withQManager({
+      providers: ['kimi-oauth', 'deepseek-oauth'],
+      settings: qSettings({ enabled: false, pausedProviders: { 'kimi-oauth': true, 'deepseek-oauth': true } }),
+      quota: new Map([
+        ['kimi-oauth', qSnap('kimi-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'unavailable' })],
+        ['deepseek-oauth', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })],
+      ]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setEnabled(true) } catch (e) { err = e }
+      ok(String(err?.message ?? err).includes('E_SHARING_NO_ELIGIBLE_QUOTA'), 'all-paused quota_unavailable candidates reject enable')
+      eq(settingsBox.current.enabled, false)
+      eq(settingsBox.current.pausedProviders['kimi-oauth'], true, 'all-paused failed enable restores paused state')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'all-paused failed enable restores second paused state')
+    })
+
+    // Manual toggle ON during quota_unavailable remains fail-closed with E_SHARING_QUOTA_UNAVAILABLE.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({ enabled: true, pausedProviders: { 'deepseek-oauth': true } }),
+      quota: new Map([['deepseek-oauth', qSnap('deepseek-oauth', [{ id: 'w', name: 'W', used: 10, limit: 100 }], { status: 'error' })]]),
+    }, async ({ mgr, settingsBox }) => {
+      let err
+      try { await mgr.setProviderPaused('deepseek-oauth', false) } catch (e) { err = e }
+      ok(String(err?.message ?? err).includes('E_SHARING_QUOTA_UNAVAILABLE'), 'manual enable during quota_unavailable still rejects with E_SHARING_QUOTA_UNAVAILABLE')
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], true, 'manual quota_unavailable rejection keeps switch OFF')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.reason, 'quota_unavailable')
+      eq(settingsBox.current.providerAutoPause?.['deepseek-oauth']?.autoResumeEligible, false)
+    })
+
+    // Restart persistence: quota_unavailable standby survives reconcileAndConnect and arms autoResumeTimer.
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': false },
+        providerAutoPause: {
+          'deepseek-oauth': {
+            reason: 'quota_unavailable',
+            pausedAt: new Date(Q_NOW - 60_000).toISOString(),
+            autoResumeEligible: true,
+            nextCheckAt: new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(),
+          },
+        },
+      }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+      autoResumeRetryDelayMs: UNAVAIL_RETRY_MS,
+    }, async ({ mgr, settingsBox }) => {
+      mgr.startAutoResumeScheduler()
+      await mgr.reconcileAndConnect()
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'quota_unavailable', 'quota_unavailable standby survives restart')
+      eq(rec?.nextCheckAt, new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(), 'valid future nextCheckAt preserved across restart')
+      eq(rec?.autoResumeEligible, true)
+      eq(rec?.autoResumeAt, undefined)
+      eq(settingsBox.current.pausedProviders['deepseek-oauth'], false)
+      ok(mgr.autoResumeTimer !== null, 'restart arms autoResumeTimer for quota_unavailable standby')
+    })
+
+    await withQManager({
+      providers: ['deepseek-oauth'],
+      settings: qSettings({
+        enabled: true,
+        pausedProviders: { 'deepseek-oauth': false },
+        providerAutoPause: {
+          'deepseek-oauth': {
+            reason: 'quota_unavailable',
+            pausedAt: new Date(Q_NOW - 60_000).toISOString(),
+            autoResumeEligible: false,
+          },
+        },
+      }),
+      quota: new Map([['deepseek-oauth', qBalance('deepseek-oauth', 5)]]),
+      autoResumeRetryDelayMs: UNAVAIL_RETRY_MS,
+    }, async ({ mgr, settingsBox }) => {
+      mgr.startAutoResumeScheduler()
+      await mgr.reconcileAndConnect()
+      const rec = settingsBox.current.providerAutoPause?.['deepseek-oauth']
+      eq(rec?.reason, 'quota_unavailable')
+      eq(rec?.autoResumeEligible, true, 'restart upgrades eligibility for quota_unavailable standby')
+      eq(rec?.nextCheckAt, new Date(Q_NOW + UNAVAIL_RETRY_MS).toISOString(), 'missing nextCheckAt synthesized on restart')
+      eq(rec?.autoResumeAt, undefined)
+      ok(mgr.autoResumeTimer !== null)
     })
   } finally {
     for (const s of qSockets) { try { s.destroy() } catch {} }
