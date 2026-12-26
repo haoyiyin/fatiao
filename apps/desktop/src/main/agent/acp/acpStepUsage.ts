@@ -97,31 +97,25 @@ export function resolveAcpSessionDbPath(
 type WireField = {
   field: number;
   wire: number;
-  varint?: number;
+  varint?: bigint;
   bytes?: Uint8Array;
 };
 
-type VarintResult = { value: number; next: number };
+type VarintResult = { value: bigint; next: number };
 
 function readVarint(data: Uint8Array, offset: number): VarintResult | null {
-  let value = 0;
-  let shift = 0;
+  let value = 0n;
+  let shift = 0n;
   let pos = offset;
   for (let i = 0; i < 10; i++) {
     if (pos >= data.length) return null;
     const byte = data[pos++];
-    const low = byte & 0x7f;
-    if (shift <= 52) {
-      value += low * 2 ** shift;
-    } else if (low !== 0) {
-      // Values beyond JS' safe integer range are not valid token counts.
-      return null;
-    }
+    if (i === 9 && byte > 1) return null;
+    value |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) {
-      if (!Number.isFinite(value) || value > Number.MAX_SAFE_INTEGER) return null;
       return { value, next: pos };
     }
-    shift += 7;
+    shift += 7n;
   }
   return null;
 }
@@ -133,9 +127,10 @@ function parseMessage(data: Uint8Array): WireField[] | null {
     const tag = readVarint(data, pos);
     if (!tag) return null;
     pos = tag.next;
-    const field = Math.floor(tag.value / 8);
-    const wire = tag.value % 8;
-    if (!Number.isSafeInteger(field) || field <= 0) return null;
+    const fieldBig = tag.value >> 3n;
+    const wire = Number(tag.value & 7n);
+    if (fieldBig < 1n || fieldBig > 0x1fffffffn) return null;
+    const field = Number(fieldBig);
 
     if (wire === 0) {
       const v = readVarint(data, pos);
@@ -150,8 +145,8 @@ function parseMessage(data: Uint8Array): WireField[] | null {
       const len = readVarint(data, pos);
       if (!len) return null;
       pos = len.next;
-      const end = pos + len.value;
-      if (!Number.isSafeInteger(end) || end < pos || end > data.length) return null;
+      if (len.value > BigInt(data.length - pos)) return null;
+      const end = pos + Number(len.value);
       fields.push({ field, wire, bytes: data.subarray(pos, end) });
       pos = end;
     } else if (wire === 5) {
@@ -180,6 +175,12 @@ type UsageCounts = {
   thinking: number;
 };
 
+function toSafeCount(v: bigint | undefined): number | null {
+  const b = v ?? 0n;
+  if (b < 0n || b > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(b);
+}
+
 function decodeUsageMessage(bytes: Uint8Array): UsageCounts | null {
   const fields = parseMessage(bytes);
   if (!fields) return null;
@@ -189,7 +190,8 @@ function decodeUsageMessage(bytes: Uint8Array): UsageCounts | null {
       continue;
     }
     if (f.wire !== 0) return null;
-    const value = f.varint ?? 0;
+    const value = toSafeCount(f.varint);
+    if (value === null) return null;
     if (f.field === 2) counts.input = value;
     else if (f.field === 3) counts.output = value;
     else if (f.field === 4) counts.write = value;
@@ -246,7 +248,9 @@ function decodeContextFromChat(chatFields: readonly WireField[]): number | undef
   for (const f of level10Fields) {
     if (f.field !== 1) continue;
     if (f.wire !== 0) return null;
-    context = f.varint ?? 0;
+    const value = toSafeCount(f.varint);
+    if (value === null) return null;
+    context = value;
   }
   return context;
 }

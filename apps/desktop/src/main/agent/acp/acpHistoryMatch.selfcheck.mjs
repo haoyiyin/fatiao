@@ -520,6 +520,59 @@ const msg = ({ role = 'user', text = '', digest, toolCallIds, toolCallNames, too
   );
 }
 
+// Volatile system/developer text tolerance.
+{
+  const sysOld = msg({
+    role: 'system',
+    text: 'x-anthropic-billing-header: plan=max\nCurrent Date: 2026-12-26 10:00\nYou are a helpful coding assistant.',
+    digest: 'sys-old'
+  });
+  const sysNew = msg({
+    role: 'system',
+    text: 'x-anthropic-billing-header: plan=pro\nCurrent Date: 2026-12-26 10:05\nYou are a helpful coding assistant.',
+    digest: 'sys-new'
+  });
+  const sysTol = matchAcpHistoryPrefix([sysOld], [sysNew]);
+  eq(sysTol.kind, 'tolerant', 'volatile-only system header/clock change tolerated');
+  eq(sysTol.matchedCount, 1, 'volatile system match count');
+  check(String(sysTol.reason).includes('volatile_system_text'), 'volatile system reason reported');
+
+  const sysReal = msg({
+    role: 'system',
+    text: 'x-anthropic-billing-header: plan=pro\nCurrent Date: 2026-12-26 10:05\nYou are a strict SQL reviewer.',
+    digest: 'sys-real'
+  });
+  eq(
+    matchAcpHistoryPrefix([sysOld], [sysReal]),
+    { kind: null, matchedCount: 0 },
+    'non-volatile system instruction change rejected'
+  );
+
+  const devOld = msg({
+    role: 'developer',
+    text: 'Current Date: 2026-12-26 10:00\nAlways answer concisely.',
+    digest: 'dev-old'
+  });
+  const devNew = msg({
+    role: 'developer',
+    text: 'x-anthropic-billing-header: plan=pro\nCurrent Date: 2026-12-26 10:05\nAlways answer concisely.',
+    digest: 'dev-new'
+  });
+  eq(
+    matchAcpHistoryPrefix([devOld], [devNew]).kind,
+    'tolerant',
+    'volatile-only developer header/clock change tolerated'
+  );
+  eq(
+    matchAcpHistoryPrefix(
+      [devOld],
+      [msg({ role: 'developer', text: 'Always answer verbosely.', digest: 'dev-real' })]
+    ),
+    { kind: null, matchedCount: 0 },
+    'non-volatile developer instruction change rejected'
+  );
+}
+
 // Genuine edit / branch divergence.
 {
   const expected = [

@@ -368,6 +368,15 @@ function matchElementTolerantly(
     }
   }
 
+  if (expected.role === 'system' || expected.role === 'developer') {
+    if (
+      stripVolatileAcpSystemText(expected.text).trim() ===
+      stripVolatileAcpSystemText(incoming.text).trim()
+    ) {
+      return { ok: true, reason: 'volatile_system_text' };
+    }
+  }
+
   return { ok: false };
 }
 

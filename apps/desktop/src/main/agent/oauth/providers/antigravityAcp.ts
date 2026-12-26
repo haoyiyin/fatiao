@@ -604,7 +604,7 @@ export function createAntigravityAcpAdapter(opts?: {
       poolDataRoot = null
       resolvedBinary = null
       resolvedBinaryDataRoot = null
-      await dying?.disposeAll().catch(() => {})
+      await dying?.disposeAll({ parkForResume: true }).catch(() => {})
     },
   }
 }

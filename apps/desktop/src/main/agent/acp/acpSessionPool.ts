@@ -461,8 +461,13 @@ function digestMessage(msg: any): string {
   const toolCallId = typeof msg?.tool_call_id === 'string' ? msg.tool_call_id : '';
   const toolCalls = msg?.tool_calls ? JSON.stringify(msg.tool_calls) : '';
   const images = extractMessageImages(msg).map((img) => `${img.mimeType}:${img.sha256}`);
+  const rawContent = messageToText(msg);
+  const content =
+    role === 'system' || role === 'developer'
+      ? stripVolatileAcpSystemText(rawContent)
+      : rawContent;
   return sha256Hex(
-    JSON.stringify({ role, name, toolCallId, toolCalls, content: messageToText(msg), images })
+    JSON.stringify({ role, name, toolCallId, toolCalls, content, images })
   );
 }
 
@@ -1472,7 +1477,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const disposeEntry = async (
     key: string,
     entry: PoolEntry,
-    disposeOpts?: { skipTailWait?: boolean; parkForResume?: boolean }
+    disposeOpts?: { skipTailWait?: boolean; parkForResume?: boolean; parkActiveTurn?: boolean }
   ): Promise<void> => {
     if (entry.disposePromise) {
       await entry.disposePromise;
@@ -1486,7 +1491,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       Boolean(entry.acpSessionId) &&
       entry.supportsSessionResume &&
       entry.sentMessageDigests.length > 0 &&
-      !entry.activeTurn;
+      (disposeOpts?.parkActiveTurn === true || !entry.activeTurn);
+    const hadActiveTurn = Boolean(entry.activeTurn);
     entry.disposePromise = (async (): Promise<void> => {
       entry.turnHandler = null;
       if (sessions.get(key) === entry) sessions.delete(key);
@@ -1545,7 +1551,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           parkedAt: Date.now()
         };
         parkedSessions.set(key, parkedRecord);
-        upserts.set(key, toPersistedParked(key, parkedRecord));
+        upserts.set(key, toPersistedParked(key, parkedRecord, hadActiveTurn));
         syncParkedDisk({ upserts, deletes });
         // Keep the workspace directory on disk so `agy` can reuse its prompt cache on resume.
         await rm(entry.logFilePath, { force: true }).catch(() => {});
@@ -3940,6 +3946,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           break;
         }
 
+        let sqliteUpdatedContext = false;
         if (!aggregate.error && entry.agyDataDir && entry.acpSessionId) {
           const dbPath = resolveAcpSessionDbPath(entry.agyDataDir, entry.acpSessionId);
           if (dbPath) {
@@ -3960,7 +3967,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               if (batch && batch.steps.length > 0) {
                 const summed = sumAcpStepUsage(batch.steps);
                 const lastStep = batch.steps[batch.steps.length - 1];
-                entry.usageCursor = { source: batch.source, idx: lastStep.idx };
+                entry.usageCursor =
+                  batch.source === 'gen_metadata'
+                    ? {
+                        source: batch.source,
+                        idx: lastStep.idx,
+                        generationIdx: Math.max(
+                          lastStep.idx,
+                          turnUsageStartCursor?.generationIdx ?? -1
+                        )
+                      }
+                    : { source: batch.source, idx: lastStep.idx };
                 let lastContext = 0;
                 for (const step of batch.steps) {
                   if (typeof step.context === 'number' && step.context > 0) {
@@ -3969,9 +3986,13 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 }
                 if (lastContext > 0) {
                   entry.lastContextTokens = lastContext;
+                  sqliteUpdatedContext = true;
                 } else {
                   const fallbackContext = lastStep.input + lastStep.read + lastStep.write;
-                  if (fallbackContext > 0) entry.lastContextTokens = fallbackContext;
+                  if (fallbackContext > 0) {
+                    entry.lastContextTokens = fallbackContext;
+                    sqliteUpdatedContext = true;
+                  }
                 }
                 if (
                   summed.uncachedInput +
@@ -3983,6 +4004,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                 ) {
                   usageRawSum = summed;
                 }
+              } else if (aggregate.cancelled) {
+                const refreshed = readAcpUsageCursor(dbPath);
+                if (refreshed) entry.usageCursor = refreshed;
               }
             }
           }
@@ -3990,6 +4014,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         aggregate.usageRaw = usageRawSum;
         aggregate.usage = usageRawSum ? formatRawUsage(usageRawSum) : null;
         if (
+          !sqliteUpdatedContext &&
           aggregate.usage &&
           typeof aggregate.usage.prompt_tokens === 'number' &&
           aggregate.usage.prompt_tokens > 0
@@ -4440,7 +4465,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       if (disposeAllOpts?.parkForResume === true) {
         await Promise.all(
           [...sessions.entries()].map(([k, e]) =>
-            disposeEntry(k, e, { parkForResume: true })
+            disposeEntry(k, e, { parkForResume: true, parkActiveTurn: true })
           )
         );
         return;

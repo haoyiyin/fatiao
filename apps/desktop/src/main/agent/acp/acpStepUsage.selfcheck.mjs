@@ -71,10 +71,28 @@ function contextMessage(context) {
   const inner = fieldVarint(1, context);
   return fieldBytes(10, inner);
 }
-function generationMessage(u, context) {
+const NEG_ONE_VARINT = Buffer.from([
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01
+]);
+function contextMessageWithParentIdx(context) {
+  // Real agy 1.6.1 sends `chat.field9.field2 = -1` (10-byte two's-complement
+  // varint = 18446744073709551615n) alongside field10.field1 context.
+  return Buffer.concat([
+    Buffer.concat([encodeVarint((2 << 3) | 0), NEG_ONE_VARINT]),
+    fieldBytes(10, fieldVarint(1, context))
+  ]);
+}
+function generationMessage(u, context, siblingNegOne = false) {
   const chatParts = [];
   if (u) chatParts.push(fieldBytes(4, usageMessage(u)));
-  if (context !== undefined) chatParts.push(fieldBytes(9, contextMessage(context)));
+  if (context !== undefined) {
+    chatParts.push(
+      fieldBytes(
+        9,
+        siblingNegOne ? contextMessageWithParentIdx(context) : contextMessage(context)
+      )
+    );
+  }
   return fieldBytes(1, Buffer.concat(chatParts));
 }
 
@@ -112,6 +130,11 @@ try {
     decodeAcpGenerationUsage(generationMessage(sampleUsage, 777)),
     { ...sampleUsage, context: 777 },
     'decodeAcpGenerationUsage decodes usage + context path 1/4 and 1/9/10/1'
+  );
+  eq(
+    decodeAcpGenerationUsage(generationMessage(sampleUsage, 888, true)),
+    { ...sampleUsage, context: 888 },
+    'decodeAcpGenerationUsage accepts 64-bit -1 sibling varint in field9.field2'
   );
   const pendingDecoded = decodeAcpGenerationUsage(generationMessage(null, 500));
   eq(
@@ -224,6 +247,38 @@ try {
     'all-zero usage row is pending, not billed'
   );
   db.close();
+
+  // -------------------------------------------------------------------------
+  // 3b. Real agy 1.6.1 row: chat.field9.field2 = -1 (64-bit varint) alongside
+  // valid field10.field1 context and chat.field4 usage must decode and bill.
+  // -------------------------------------------------------------------------
+  const negOneDbPath = join(tmpRoot, 'neg-one.db');
+  db = new DatabaseSync(negOneDbPath);
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+  db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+    0,
+    generationMessage(
+      { input: 1000, output: 100, write: 0, read: 500, thinking: 40 },
+      1500,
+      true
+    )
+  );
+  db.close();
+  eq(
+    readAcpUsageCursor(negOneDbPath),
+    { source: 'gen_metadata', idx: 0, generationIdx: 0 },
+    'cursor reads real agy row with -1 sibling varint'
+  );
+  eq(
+    readAcpUsageAfter(negOneDbPath, { source: null, idx: -1, generationIdx: -1 }),
+    {
+      source: 'gen_metadata',
+      steps: [
+        { idx: 0, input: 1000, output: 100, write: 0, read: 500, thinking: 40, context: 1500 }
+      ]
+    },
+    'readAcpUsageAfter decodes real agy row with -1 sibling varint and context'
+  );
 
   // -------------------------------------------------------------------------
   // 4. steps-only legacy DB (step_type=15, status=3 only)
