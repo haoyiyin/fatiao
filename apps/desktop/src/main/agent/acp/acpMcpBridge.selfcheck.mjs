@@ -14,6 +14,9 @@
  * callback, and default --include-default-customizations=false spawn args.
  */
 import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AcpStdioClient } from './acpClient.ts';
 import {
@@ -879,6 +882,122 @@ async function testSpawnArgs() {
 }
 
 // ---------------------------------------------------------------------------
+async function testGeminiDirTempIsolationAndStderrTail() {
+  section('7b. geminiDir args, isolated temp dirs, stderr tail capture');
+  const spawnCalls = [];
+  const spawnFn = (_cmd, args, opts) => {
+    spawnCalls.push({ args, opts });
+    return makeFakeChild();
+  };
+  const baseTmp = mkdtempSync(join(tmpdir(), 'fatiao-acp-tmp-'));
+  try {
+    const c1 = new AcpStdioClient(process.execPath, HERE_DIR(), {
+      spawnFn,
+      env: { PATH: process.env.PATH ?? '' },
+      geminiDir: '/tmp/gw-free-gemini',
+      tempDirBase: baseTmp
+    });
+    check(
+      'geminiDir appends --gemini-dir <dir> to default args',
+      JSON.stringify(spawnCalls[0]?.args) ===
+        JSON.stringify([
+          'acp',
+          '--stdio',
+          '--disable-telemetry',
+          '--include-default-customizations=false',
+          '--gemini-dir',
+          '/tmp/gw-free-gemini'
+        ]),
+      JSON.stringify(spawnCalls[0]?.args)
+    );
+    const env1 = spawnCalls[0]?.opts?.env ?? {};
+    const dir1 = env1.TMPDIR;
+    check(
+      'default isolateTempDir injects TMPDIR/TEMP/TMP',
+      typeof dir1 === 'string' &&
+        dir1.length > 0 &&
+        env1.TEMP === dir1 &&
+        env1.TMP === dir1 &&
+        dir1.startsWith(baseTmp),
+      JSON.stringify({ TMPDIR: env1.TMPDIR, TEMP: env1.TEMP, TMP: env1.TMP })
+    );
+    check('isolated temp dir exists on disk during run', Boolean(dir1) && existsSync(dir1));
+
+    const c2 = new AcpStdioClient(process.execPath, HERE_DIR(), {
+      spawnFn,
+      env: { PATH: process.env.PATH ?? '' },
+      geminiDir: '   ',
+      tempDirBase: baseTmp
+    });
+    const args2 = spawnCalls[1]?.args ?? [];
+    check(
+      'empty/whitespace geminiDir keeps default args unchanged',
+      JSON.stringify(args2) ===
+        JSON.stringify([
+          'acp',
+          '--stdio',
+          '--disable-telemetry',
+          '--include-default-customizations=false'
+        ]),
+      JSON.stringify(args2)
+    );
+    const env2 = spawnCalls[1]?.opts?.env ?? {};
+    const dir2 = env2.TMPDIR;
+    check(
+      'concurrent clients get distinct isolated temp dirs',
+      typeof dir1 === 'string' && typeof dir2 === 'string' && dir1 !== dir2,
+      `${dir1} vs ${dir2}`
+    );
+
+    const c3 = new AcpStdioClient(process.execPath, HERE_DIR(), {
+      spawnFn,
+      env: { PATH: process.env.PATH ?? '' },
+      geminiDir: '/tmp/ignored-when-override',
+      argsOverride: ['custom-override'],
+      isolateTempDir: false
+    });
+    check(
+      'argsOverride still wins when geminiDir is set',
+      JSON.stringify(spawnCalls[2]?.args) === JSON.stringify(['custom-override']),
+      JSON.stringify(spawnCalls[2]?.args)
+    );
+    const env3 = spawnCalls[2]?.opts?.env ?? {};
+    check(
+      'isolateTempDir:false does not inject temp overrides',
+      env3.TMPDIR === undefined && env3.TEMP === undefined && env3.TMP === undefined,
+      JSON.stringify({ TMPDIR: env3.TMPDIR, TEMP: env3.TEMP, TMP: env3.TMP })
+    );
+
+    c1.proc.stderr.emit('data', Buffer.from('glog line 1\n'));
+    c1.proc.stderr.emit('data', Buffer.from('X'.repeat(20000)));
+    c1.proc.stderr.emit('data', Buffer.from('TAIL_MARKER'));
+    const tail = c1.getRecentStderr();
+    check(
+      'getRecentStderr captures bounded stderr tail',
+      tail.endsWith('TAIL_MARKER') && tail.length <= 8192 && tail.length > 0,
+      `len=${tail.length}`
+    );
+
+    c1.proc.exitCode = 0;
+    c1.proc.emit('exit', 0, '');
+    await c1.exited;
+    const removedOnExit = await waitFor(() => !existsSync(dir1), 2000, 10);
+    check('isolated temp dir removed on child exit', removedOnExit, String(dir1));
+
+    c2.proc.exitCode = 0;
+    c2.proc.emit('exit', 0, '');
+    await c2.exited;
+    await c2.close().catch(() => {});
+    check('isolated temp dir removed after close', !existsSync(dir2), String(dir2));
+
+    await c3.close().catch(() => {});
+    await c1.close().catch(() => {});
+  } finally {
+    rmSync(baseTmp, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
 async function testHardenedSchemasAndSlashRestore() {
   section('8. Hardened tools/list schemas + slash-joiner restore in tools/call');
   const bridge = await startAcpMcpBridge();
@@ -1374,6 +1493,7 @@ async function main() {
   await testDefaultImmediateMode();
   await testClientPermissionGate();
   await testSpawnArgs();
+  await testGeminiDirTempIsolationAndStderrTail();
   await testHardenedSchemasAndSlashRestore();
   await testInitializeCapabilitiesAndProtocolEcho();
   await testEventsEndpointAuthAndMethods();

@@ -6,6 +6,7 @@
  */
 
 import type { OAuthModelDef } from '../types.js'
+import { extractVerificationUrl, inferAcpModelLimits, isRenewalStalledDetail } from '../../acp/acpErrorBanner.js'
 
 export const MIN_AGY_VERSION = '1.5.19' as const
 export const DEFAULT_MIN_AGY_VERSION = MIN_AGY_VERSION
@@ -63,7 +64,7 @@ export function stripGlogLines(raw: string): string {
 }
 
 export type AgyErrorClass = {
-  kind: 'LICENSE_REFUSED' | 'ACCOUNT_DISABLED_REFUSED' | 'VALIDATION_REQUIRED' | 'AUTH_REQUIRED' | 'UNKNOWN'
+  kind: 'LICENSE_REFUSED' | 'ACCOUNT_DISABLED_REFUSED' | 'VALIDATION_REQUIRED' | 'RENEWAL_STALLED' | 'AUTH_REQUIRED' | 'UNKNOWN'
   message: string
   actionUrl?: string
 }
@@ -85,19 +86,25 @@ export function classifyAgyError(text: string): AgyErrorClass {
     }
   }
 
-  const validationMatch = text.match(/validation_required|validation required/i)
+  const validationMatch = text.match(/validation_required|validation required|verification required/i)
   if (validationMatch) {
+    let actionUrl: string | undefined
     const urlMatch = text.match(/(https:\/\/[^\s"'<>]+)/)
     if (urlMatch && !urlMatch[1].includes('support.google.com')) {
-      return {
-        kind: 'VALIDATION_REQUIRED',
-        message: 'Validation required before use.',
-        actionUrl: urlMatch[1],
-      }
+      actionUrl = urlMatch[1]
     }
+    if (!actionUrl) actionUrl = extractVerificationUrl(text)
     return {
       kind: 'VALIDATION_REQUIRED',
       message: 'Validation required before use.',
+      actionUrl,
+    }
+  }
+
+  if (isRenewalStalledDetail(text)) {
+    return {
+      kind: 'RENEWAL_STALLED',
+      message: 'Antigravity OAuth renewal temporarily stalled (proxy/network/keyring). Retry shortly.',
       actionUrl: undefined,
     }
   }
@@ -352,14 +359,6 @@ function finitePositive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-function inferModelLimits(hint: string): { contextWindow: number; maxTokens: number } {
-  const lower = hint.toLowerCase()
-  if (lower.includes('gemini')) return { contextWindow: 1_000_000, maxTokens: 65_536 }
-  if (lower.includes('claude')) return { contextWindow: 200_000, maxTokens: 64_000 }
-  if (lower.includes('gpt')) return { contextWindow: 131_072, maxTokens: 32_768 }
-  return { contextWindow: 200_000, maxTokens: 65_536 }
-}
-
 function extractJsonModelList(data: unknown): unknown[] | null {
   if (Array.isArray(data)) return data
   if (!data || typeof data !== 'object') return null
@@ -388,7 +387,7 @@ function modelFromJsonItem(item: unknown): OAuthModelDef | null {
   const id = stringField(record, ['slug', 'id'])
   if (!id) return null
   const name = stringField(record, ['display_name', 'displayName', 'name']) ?? id
-  const limits = inferModelLimits(`${id} ${name}`)
+  const limits = inferAcpModelLimits(id, process.env)
   const contextWindow =
     finitePositive(record.context_window ?? record.contextWindow) ?? limits.contextWindow
   const maxTokens = finitePositive(record.max_tokens ?? record.maxTokens) ?? limits.maxTokens
@@ -412,7 +411,7 @@ function modelFromColumnarLine(line: string): OAuthModelDef | null {
   if (!name) return null
   if (!/^[a-z0-9][a-z0-9._:-]{1,120}$/i.test(id)) return null
   if (!/[0-9.\-]/.test(id)) return null
-  const limits = inferModelLimits(`${id} ${name}`)
+  const limits = inferAcpModelLimits(id, process.env)
   return {
     id,
     name,

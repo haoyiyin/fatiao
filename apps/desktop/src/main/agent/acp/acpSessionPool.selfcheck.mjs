@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createAcpSessionPool, extractFatiaoSessionKey, buildPromptText, TOOL_HISTORY_REPLAY_INSTRUCTION, ACP_TOOL_CATALOG_REFRESH_PROMPT } from './acpSessionPool.ts';
+import { createAcpSessionPool, extractFatiaoSessionKey, buildPromptText, inferModelWindowTokens, TOOL_HISTORY_REPLAY_INSTRUCTION, ACP_TOOL_CATALOG_REFRESH_PROMPT } from './acpSessionPool.ts';
 import { AcpStdioClient, buildIsolatedAcpEnv } from './acpClient.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1333,6 +1333,32 @@ async function testEnvAndKey() {
     const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' });
     return e.AGY_CLI_DISABLE_AUTO_UPDATE === 'false';
   })());
+  check(
+    'defaults AGY_CLI_AUTO_COMPACT_OVERRIDE=100%',
+    env.AGY_CLI_AUTO_COMPACT_OVERRIDE === '100%',
+    String(env.AGY_CLI_AUTO_COMPACT_OVERRIDE)
+  );
+  check('explicit non-empty AGY_CLI_AUTO_COMPACT_OVERRIDE preserved', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_AUTO_COMPACT_OVERRIDE: '80%' });
+    return e.AGY_CLI_AUTO_COMPACT_OVERRIDE === '80%';
+  })());
+  check('case-insensitive AGY_CLI_AUTO_COMPACT_OVERRIDE override preserved', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', agy_cli_auto_compact_override: '80%' });
+    return e.AGY_CLI_AUTO_COMPACT_OVERRIDE === '80%';
+  })());
+  check('explicit empty AGY_CLI_AUTO_COMPACT_OVERRIDE leaves key unset (no 100% default)', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_AUTO_COMPACT_OVERRIDE: '' });
+    return !('AGY_CLI_AUTO_COMPACT_OVERRIDE' in e);
+  })());
+  check('whitespace AGY_CLI_AUTO_COMPACT_OVERRIDE leaves key unset', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_AUTO_COMPACT_OVERRIDE: '   ' });
+    return !('AGY_CLI_AUTO_COMPACT_OVERRIDE' in e);
+  })());
+  check('inferModelWindowTokens claude-sonnet-5-5 -> 1_000_000', inferModelWindowTokens('claude-sonnet-5-5') === 1_000_000, String(inferModelWindowTokens('claude-sonnet-5-5')));
+  check('inferModelWindowTokens claude-sonnet-4-6 -> 250_000', inferModelWindowTokens('claude-sonnet-4-6') === 250_000, String(inferModelWindowTokens('claude-sonnet-4-6')));
+  check('inferModelWindowTokens gpt-oss-120b -> 131_072', inferModelWindowTokens('gpt-oss-120b') === 131_072, String(inferModelWindowTokens('gpt-oss-120b')));
+  check('inferModelWindowTokens gemini-4-neon -> 1_048_576', inferModelWindowTokens('gemini-4-neon') === 1_048_576, String(inferModelWindowTokens('gemini-4-neon')));
+  check('inferModelWindowTokens explicit override wins', inferModelWindowTokens('claude-sonnet-5-5', 12345.9) === 12345, String(inferModelWindowTokens('claude-sonnet-5-5', 12345.9)));
 
   const h1 = extractFatiaoSessionKey({ 'x-fatiao-session-id': 'sess-1' });
   check('x-fatiao-session-id wins', h1.key === 'sess-1' && h1.ephemeral === false);

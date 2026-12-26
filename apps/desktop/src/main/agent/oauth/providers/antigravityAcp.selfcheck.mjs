@@ -16,6 +16,7 @@ import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, parseAnt
 import { createAntigravityAcpAdapter } from './antigravityAcp.ts'
 import { isFallbackModelList } from './shared.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
+import { clearDeadAgySignIns, isAgySignInDead, markAgySignInDead } from '../../acp/acpRuntimeDirs.js'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -30,6 +31,9 @@ let failed = 0
 const TEST_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-antigravity-'))
 const agyPath = path.join(TEST_TMPDIR, 'agy')
 fs.writeFileSync(agyPath, '#!/bin/sh\n')
+const ISOLATED_HOME = path.join(TEST_TMPDIR, 'isolated-home')
+fs.mkdirSync(ISOLATED_HOME, { recursive: true })
+const missingSignInReader = async () => ({ state: 'missing' })
 
 function cleanup() {
   try {
@@ -258,10 +262,18 @@ test('parseAntigravityModelsOutput: columnar text output', () => {
   assert.strictEqual(models[0].api, 'openai-completions')
   assert.strictEqual(models[0].reasoning, true)
   assert.deepStrictEqual(models[0].input, ['text', 'image'])
-  assert.strictEqual(models[0].contextWindow, 1_000_000)
+  assert.strictEqual(models[0].contextWindow, 1_048_576)
   assert.strictEqual(models[0].maxTokens, 65_536)
-  assert.strictEqual(models[1].contextWindow, 200_000)
+  assert.strictEqual(models[1].contextWindow, 1_000_000)
   assert.strictEqual(models[1].maxTokens, 64_000)
+  const extra = parseAntigravityModelsOutput([
+    'claude-sonnet-4-6  Claude Sonnet 4.6',
+    'gemini-4-carbon-high  Gemini 4 Carbon (High)',
+    'gpt-oss-120b  GPT OSS 120B',
+  ].join('\n'))
+  assert.strictEqual(extra.find((m) => m.id === 'claude-sonnet-4-6')?.contextWindow, 250_000)
+  assert.strictEqual(extra.find((m) => m.id === 'gemini-4-carbon-high')?.maxTokens, 262_144)
+  assert.strictEqual(extra.find((m) => m.id === 'gpt-oss-120b')?.contextWindow, 131_072)
 })
 
 test('parseAntigravityModelsOutput: JSON shapes', () => {
@@ -284,7 +296,7 @@ test('parseAntigravityModelsOutput: JSON shapes', () => {
 
   const directArray = parseAntigravityModelsOutput(JSON.stringify([{ id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5' }]))
   assert.strictEqual(directArray.length, 1)
-  assert.strictEqual(directArray[0].contextWindow, 200_000)
+  assert.strictEqual(directArray[0].contextWindow, 1_000_000)
 
   const wrappedModels = parseAntigravityModelsOutput(JSON.stringify({ models: [{ slug: 'gemini-2.5-pro' }] }))
   assert.strictEqual(wrappedModels.length, 1)
@@ -416,6 +428,8 @@ await test('antigravityAcp selfcheck: ensureAgyBinaryInternal checks PATH entrie
 
     const adapter = createAntigravityAcpAdapter({
       agyPath: undefined, // Don't use hardcoded path, rely on PATH scanning
+      homeDir: ISOLATED_HOME,
+      signInReader: missingSignInReader,
       spawn: fakeSpawnForVersion,
       killTree: async () => {}
     })
@@ -480,7 +494,7 @@ await test('antigravityAcp selfcheck: readQuota returns expired (not a JSON pars
       }, 5)
       return proc
     }
-    return createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+    return createAntigravityAcpAdapter({ agyPath, homeDir: ISOLATED_HOME, signInReader: missingSignInReader, spawn: fakeSpawn, killTree: async () => {} })
   }
   const adapter = makeAdapter(signInMsg)
   try {
@@ -544,7 +558,7 @@ await test('antigravityAcp selfcheck: readQuota invokes usage --json', async () 
     }, 5)
     return proc
   }
-  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  const adapter = createAntigravityAcpAdapter({ agyPath, homeDir: ISOLATED_HOME, signInReader: missingSignInReader, spawn: fakeSpawn, killTree: async () => {} })
   try {
     const snap = await adapter.readQuota(
       { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
@@ -586,7 +600,7 @@ await test('antigravityAcp selfcheck: readQuota falls back to -p /usage --output
     }, 5)
     return proc
   }
-  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  const adapter = createAntigravityAcpAdapter({ agyPath, homeDir: ISOLATED_HOME, signInReader: missingSignInReader, spawn: fakeSpawn, killTree: async () => {} })
   try {
     const snap = await adapter.readQuota(
       { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
@@ -615,7 +629,7 @@ await test('antigravityAcp selfcheck: listModels uses dynamic agy models output'
       if (args[0] === '--version') {
         proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
         proc.emit('close', 0)
-      } else if (args[0] === 'models') {
+      } else if (args.length >= 3 && args[args.length - 3] === '--settings' && args[args.length - 2] === '{"modelProvider":""}' && args[args.length - 1] === 'models') {
         proc.stdout.emit('data', Buffer.from('gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\nclaude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n'))
         proc.emit('close', 0)
       } else {
@@ -625,12 +639,13 @@ await test('antigravityAcp selfcheck: listModels uses dynamic agy models output'
     }, 5)
     return proc
   }
-  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  const adapter = createAntigravityAcpAdapter({ agyPath, homeDir: ISOLATED_HOME, spawn: fakeSpawn, killTree: async () => {} })
   try {
     const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
     assert.deepStrictEqual(models.map((m) => m.id), ['gemini-4-neon-xhigh', 'claude-sonnet-5-5-medium'])
     assert.ok(models.every((m) => m.api === 'openai-completions' && m.reasoning === true))
-    assert.ok(calls.some((a) => a[0] === 'models'), `expected agy models call, got ${JSON.stringify(calls)}`)
+    assert.ok(calls.some((a) => a.length === 3 && a[0] === '--settings' && a[1] === '{"modelProvider":""}' && a[2] === 'models'), `expected agy --settings models call, got ${JSON.stringify(calls)}`)
+    assert.ok(!calls.some((a) => a.length === 1 && a[0] === 'models'), 'supported binary must not need plain models fallback')
   } finally {
     await adapter.dispose()
   }
@@ -1220,7 +1235,7 @@ await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater an
         })
         proc.stdout.emit('data', Buffer.from(report))
         proc.emit('close', 0)
-      } else if (args[0] === 'models') {
+      } else if (args[args.length - 1] === 'models') {
         proc.stdout.emit('data', Buffer.from('gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\n'))
         proc.emit('close', 0)
       } else {
@@ -1242,6 +1257,8 @@ await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater an
       const captured = []
       const adapter = createAntigravityAcpAdapter({
         agyPath,
+        homeDir: ISOLATED_HOME,
+        signInReader: missingSignInReader,
         credentialStore: makeInMemStore(),
         spawn: makeFakeSpawn(captured),
         killTree: async () => {},
@@ -1268,8 +1285,9 @@ await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater an
 
         captured.length = 0
         await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
-        const modelsCall = captured.find((c) => c.args[0] === 'models')
+        const modelsCall = captured.find((c) => c.args[c.args.length - 1] === 'models')
         assert.ok(modelsCall, `${scenario.label}: expected models spawn`)
+        assert.ok(modelsCall.args.includes('--settings'), `${scenario.label}: listModels must pass --settings before models`)
         assert.equal(modelsCall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, `${scenario.label}: listModels env`)
       } finally {
         await adapter.dispose().catch(() => {})
@@ -1278,6 +1296,471 @@ await test('antigravityAcp selfcheck: agy spawns default-disable auto-updater an
   } finally {
     if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
     else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable
+  }
+})
+
+
+// === Wave-2B: background quota guard, dirs, renewal stall, temp isolation, updater/freshen ===
+const USAGE_REPORT_JSON = JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          buckets: [{ id: 'gemini-5h', remaining_fraction: 0.5, reset_time: '2026-12-07T05:00:00Z' }],
+        },
+      ],
+    },
+  },
+})
+const MODELS_TEXT = 'gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\n'
+
+function makeFakeProc() {
+  const proc = new EventEmitter()
+  proc.stdout = new EventEmitter()
+  proc.stderr = new EventEmitter()
+  proc.kill = () => {}
+  return proc
+}
+
+function makeReportSpawn({ captures = [], onSpawn = null, report = USAGE_REPORT_JSON, models = MODELS_TEXT } = {}) {
+  return (_cmd, args, opts = {}) => {
+    const proc = makeFakeProc()
+    captures.push({ args: [...args], env: opts?.env })
+    if (onSpawn) onSpawn({ args, opts, proc })
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.emit('close', 0)
+      } else if (args[args.length - 2] === 'usage' && args[args.length - 1] === '--json') {
+        proc.stdout.emit('data', Buffer.from(report))
+        proc.emit('close', 0)
+      } else if (args[args.length - 1] === 'models') {
+        proc.stdout.emit('data', Buffer.from(models))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from(`unexpected args: ${args.join(' ')}\n`))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+}
+
+const presentSignIn = (fp, overrides = {}) => ({
+  state: 'present',
+  fp,
+  canRenew: true,
+  expiresAt: Date.now() + 3600_000,
+  expired: false,
+  nearExpiry: false,
+  renewDue: false,
+  unified: false,
+  ...overrides,
+})
+
+await test('antigravityAcp: listModels falls back to plain models when older agy rejects --settings', async () => {
+  const calls = []
+  const fakeSpawn = (_cmd, args) => {
+    calls.push([...args])
+    const proc = makeFakeProc()
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.emit('close', 0)
+      } else if (args.includes('--settings')) {
+        proc.stderr.emit('data', Buffer.from('Error: flags provided but not defined: -settings\n'))
+        proc.emit('close', 1)
+      } else if (args.length === 1 && args[0] === 'models') {
+        proc.stdout.emit('data', Buffer.from('claude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('unexpected args\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    spawn: fakeSpawn,
+    killTree: async () => {},
+  })
+  try {
+    const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.deepStrictEqual(models.map((m) => m.id), ['claude-sonnet-5-5-medium'])
+    assert.ok(calls.some((a) => a.includes('--settings')), 'first attempt must use --settings')
+    assert.ok(calls.some((a) => a.length === 1 && a[0] === 'models'), 'older agy must fall back to plain models')
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: background readQuota skips agy spawn for missing/expired/dead sign-in', async () => {
+  clearDeadAgySignIns()
+  markAgySignInDead('bg-dead-fp')
+  const scenarios = [
+    ['missing', async () => ({ state: 'missing' })],
+    [
+      'expired',
+      async () =>
+        presentSignIn('bg-expired-fp', {
+          canRenew: false,
+          expiresAt: Date.now() - 1000,
+          expired: true,
+        }),
+    ],
+    ['dead', async () => presentSignIn('bg-dead-fp')],
+  ]
+  try {
+    for (const [label, signInReader] of scenarios) {
+      const captures = []
+      const adapter = createAntigravityAcpAdapter({
+        agyPath,
+        homeDir: ISOLATED_HOME,
+        signInReader,
+        spawn: makeReportSpawn({ captures }),
+        killTree: async () => {},
+      })
+      try {
+        const snap = await adapter.readQuota(
+          { dataRoot: TEST_TMPDIR, signal: new AbortController().signal, background: true },
+          { type: 'oauth', access: 'token' },
+        )
+        assert.strictEqual(snap.status, 'expired', `${label}: expected expired, got ${snap.status}`)
+        assert.deepStrictEqual(snap.windows, [], `${label}: no windows`)
+        assert.strictEqual(snap.source, 'unavailable', `${label}: unavailable source`)
+        assert.strictEqual(captures.length, 0, `${label}: must not spawn agy, got ${JSON.stringify(captures)}`)
+      } finally {
+        await adapter.dispose()
+      }
+    }
+  } finally {
+    clearDeadAgySignIns()
+  }
+})
+
+await test('antigravityAcp: background nearExpiry defers renewal with zero spawns; manual refresh spawns', async () => {
+  const signIn = presentSignIn('near-expiry-fp', { nearExpiry: true })
+  const captures = []
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    signInReader: async () => signIn,
+    spawn: makeReportSpawn({ captures }),
+    killTree: async () => {},
+  })
+  try {
+    const bg = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal, background: true },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(bg.status, 'error')
+    assert.strictEqual(bg.stale, true)
+    assert.deepStrictEqual(bg.windows, [])
+    assert.strictEqual(captures.length, 0, 'background nearExpiry must not spawn agy')
+
+    const manual = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(manual.status, 'ok', `manual refresh should succeed, got ${manual.status}: ${manual.error}`)
+    assert.ok(captures.some((c) => c.args.includes('usage')), 'manual refresh must spawn agy usage')
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: readQuota uses usageOnlyDir only when sign-in is not due for renewal', async () => {
+  const usageHome = path.join(TEST_TMPDIR, 'usage-only-home')
+  fs.mkdirSync(path.join(usageHome, '.gemini', 'antigravity-cli'), { recursive: true })
+  fs.writeFileSync(path.join(usageHome, '.gemini', 'antigravity-cli', 'settings.json'), '{}\n')
+  let signIn = presentSignIn('usage-only-fp', { renewDue: false })
+  const captures = []
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: usageHome,
+    signInReader: async () => signIn,
+    spawn: makeReportSpawn({ captures }),
+    killTree: async () => {},
+  })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok', `expected ok, got ${snap.status}: ${snap.error}`)
+    const usageCall = captures.map((c) => c.args).find((a) => a.includes('usage'))
+    assert.ok(usageCall, `expected usage call, got ${JSON.stringify(captures.map((c) => c.args))}`)
+    assert.strictEqual(usageCall[0], '--gemini_dir')
+    assert.ok(usageCall[1] && usageCall[1].includes('acp-usage-dir'), `expected usage-only dir, got ${usageCall[1]}`)
+    assert.deepStrictEqual(usageCall.slice(2), ['usage', '--json'])
+
+    signIn = presentSignIn('usage-only-fp', { renewDue: true })
+    captures.length = 0
+    const snap2 = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap2.status, 'ok')
+    const usageCall2 = captures.map((c) => c.args).find((a) => a.includes('usage'))
+    assert.deepStrictEqual(usageCall2, ['usage', '--json'], 'renewDue must skip usageOnlyDir')
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: gateway enabled passes gateway-free --gemini_dir before usage and models', async () => {
+  const gatewayHome = path.join(TEST_TMPDIR, 'gateway-home')
+  fs.mkdirSync(path.join(gatewayHome, '.gemini', 'config'), { recursive: true })
+  fs.writeFileSync(
+    path.join(gatewayHome, '.gemini', 'config', 'config.json'),
+    JSON.stringify({ gateway: { enabled: true }, models: ['blocked'] }),
+  )
+  const captures = []
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: gatewayHome,
+    signInReader: async () => ({ state: 'unknown' }),
+    spawn: makeReportSpawn({ captures }),
+    killTree: async () => {},
+  })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok', `expected ok, got ${snap.status}: ${snap.error}`)
+    const usageCall = captures.map((c) => c.args).find((a) => a.includes('usage'))
+    assert.ok(usageCall, `expected usage call, got ${JSON.stringify(captures.map((c) => c.args))}`)
+    assert.strictEqual(usageCall[0], '--gemini_dir')
+    assert.ok(usageCall[1] && usageCall[1].includes('acp-gemini-own'), `expected gateway-free dir, got ${usageCall[1]}`)
+    assert.deepStrictEqual(usageCall.slice(2), ['usage', '--json'])
+
+    captures.length = 0
+    const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.deepStrictEqual(models.map((m) => m.id), ['gemini-4-neon-xhigh'])
+    const modelsCall = captures.map((c) => c.args).find((a) => a[a.length - 1] === 'models')
+    assert.ok(modelsCall, `expected models call, got ${JSON.stringify(captures.map((c) => c.args))}`)
+    assert.strictEqual(modelsCall[0], '--gemini_dir')
+    assert.ok(modelsCall[1] && modelsCall[1].includes('acp-gemini-own'))
+    assert.deepStrictEqual(modelsCall.slice(2), ['--settings', '{"modelProvider":""}', 'models'])
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: AUTH_REQUIRED marks sign-in dead so later background poll skips agy', async () => {
+  clearDeadAgySignIns()
+  const fp = 'auth-required-dead-fp'
+  const signIn = presentSignIn(fp)
+  const captures = []
+  const fakeSpawn = (_cmd, args) => {
+    captures.push([...args])
+    const proc = makeFakeProc()
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    signInReader: async () => signIn,
+    spawn: fakeSpawn,
+    killTree: async () => {},
+  })
+  try {
+    const first = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(first.status, 'expired')
+    assert.strictEqual(isAgySignInDead(fp), true, 'AUTH_REQUIRED must mark the present sign-in dead')
+    const callsAfterFirst = captures.length
+    assert.ok(callsAfterFirst > 0, 'first manual read spawned agy')
+
+    const second = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal, background: true },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(second.status, 'expired')
+    assert.strictEqual(captures.length, callsAfterFirst, 'subsequent background poll must not spawn agy')
+  } finally {
+    clearDeadAgySignIns()
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: RENEWAL_STALLED returns stale error (not expired) and keeps sign-in alive', async () => {
+  clearDeadAgySignIns()
+  const fp = 'renewal-stalled-fp'
+  const signIn = presentSignIn(fp)
+  const captures = []
+  const fakeSpawn = (_cmd, args) => {
+    captures.push([...args])
+    const proc = makeFakeProc()
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.37\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('refreshing oauth token: 502 Bad Gateway\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    signInReader: async () => signIn,
+    spawn: fakeSpawn,
+    killTree: async () => {},
+  })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'error', `expected error, got ${snap.status}`)
+    assert.strictEqual(snap.stale, true, 'renewal stall must be stale')
+    assert.notStrictEqual(snap.status, 'expired')
+    assert.deepStrictEqual(snap.windows, [])
+    assert.ok(snap.error?.includes('stalled'), `got: ${snap.error}`)
+    assert.strictEqual(isAgySignInDead(fp), false, 'renewal stall must not mark sign-in dead')
+
+    const callsAfterFirst = captures.length
+    const bg = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal, background: true },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(bg.status, 'error')
+    assert.strictEqual(bg.stale, true)
+    assert.ok(captures.length > callsAfterFirst, 'background poll must still spawn agy when sign-in is alive')
+  } finally {
+    clearDeadAgySignIns()
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: runAgyCommand isolates TMPDIR/TEMP/TMP and removes temp dir after completion', async () => {
+  let capturedEnv = null
+  let tempExistedAtSpawn = false
+  const captures = []
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    signInReader: missingSignInReader,
+    spawn: makeReportSpawn({
+      captures,
+      onSpawn: ({ args, opts }) => {
+        if (!args.includes('usage')) return
+        capturedEnv = opts?.env
+        tempExistedAtSpawn = Boolean(capturedEnv?.TMPDIR && fs.existsSync(capturedEnv.TMPDIR))
+      },
+    }),
+    killTree: async () => {},
+  })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok')
+    assert.ok(capturedEnv, 'usage spawn must capture env')
+    assert.ok(capturedEnv.TMPDIR, 'TMPDIR must be set')
+    assert.strictEqual(capturedEnv.TEMP, capturedEnv.TMPDIR, 'TEMP must match TMPDIR')
+    assert.strictEqual(capturedEnv.TMP, capturedEnv.TMPDIR, 'TMP must match TMPDIR')
+    assert.ok(capturedEnv.TMPDIR.includes('acp-rt-tmp'), `isolated temp root expected, got ${capturedEnv.TMPDIR}`)
+    assert.strictEqual(tempExistedAtSpawn, true, 'temp dir must exist during spawn')
+    assert.strictEqual(fs.existsSync(capturedEnv.TMPDIR), false, 'temp dir must be removed after command completes')
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp: outdated system binary triggers freshen (agy update) before managed install', async () => {
+  const sysBin = path.join(TEST_TMPDIR, 'sys-bin')
+  const sysHome = path.join(TEST_TMPDIR, 'sys-home')
+  const freshenRoot = path.join(TEST_TMPDIR, 'freshen-root')
+  fs.mkdirSync(sysBin, { recursive: true })
+  fs.mkdirSync(sysHome, { recursive: true })
+  fs.mkdirSync(freshenRoot, { recursive: true })
+  const systemPath = path.join(sysBin, process.platform === 'win32' ? 'agy.exe' : 'agy')
+  fs.writeFileSync(systemPath, '#!/bin/sh\n')
+  if (process.platform !== 'win32') fs.chmodSync(systemPath, 0o755)
+
+  const originalPath = process.env.PATH
+  const originalHome = process.env.HOME
+  const originalDisable = process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+  let sysVersion = '1.0.0'
+  const calls = []
+  let fetchCalled = false
+  const fakeSpawn = (cmd, args) => {
+    calls.push({ cmd, args: [...args] })
+    const proc = makeFakeProc()
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        const version = cmd === systemPath ? sysVersion : '1.5.37'
+        proc.stdout.emit('data', Buffer.from(`agy ${version}\n`))
+        proc.emit('close', 0)
+      } else if (args[0] === 'update') {
+        if (cmd === systemPath) sysVersion = '1.5.37'
+        proc.stdout.emit('data', Buffer.from('updated\n'))
+        proc.emit('close', 0)
+      } else if (args.includes('usage')) {
+        proc.stdout.emit('data', Buffer.from(USAGE_REPORT_JSON))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from(`unexpected args: ${args.join(' ')}\n`))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({
+    dataRoot: freshenRoot,
+    homeDir: ISOLATED_HOME,
+    signInReader: missingSignInReader,
+    spawn: fakeSpawn,
+    fetchFn: async () => {
+      fetchCalled = true
+      throw new Error('managed download must not run after successful freshen')
+    },
+    killTree: async () => {},
+  })
+  try {
+    process.env.PATH = sysBin
+    process.env.HOME = sysHome
+    delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+    const snap = await adapter.readQuota(
+      { dataRoot: freshenRoot, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok', `expected ok after freshen, got ${snap.status}: ${snap.error}`)
+    assert.ok(
+      calls.some((c) => c.cmd === systemPath && c.args[0] === 'update'),
+      `outdated system binary must run agy update, got ${JSON.stringify(calls)}`,
+    )
+    assert.strictEqual(fetchCalled, false, 'successful freshen must not fall back to managed download')
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable
+    await adapter.dispose()
   }
 })
 

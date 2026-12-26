@@ -18,6 +18,12 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { ACP_MCP_SERVER_NAME } from './acpMcpBridge.js';
+import {
+  allocateAgyTempDir,
+  isProcessAlive,
+  removeAgyTempDir,
+  sweepStaleAgyTempDirs
+} from './acpRuntimeDirs.js';
 
 export type AcpSessionUpdateHandler = (params: any) => void;
 
@@ -30,6 +36,11 @@ export type AcpStdioClientOptions = {
   /** When false (default), pass `--include-default-customizations=false` to agy. */
   includeDefaultCustomizations?: boolean;
   logFilePath?: string;
+  /** When non-empty, append `--gemini-dir <dir>` to the default args. */
+  geminiDir?: string;
+  /** Isolate TMPDIR/TEMP/TMP per child process (default true). */
+  isolateTempDir?: boolean;
+  tempDirBase?: string;
   onPermissionDenied?: (toolCall: any) => void;
   isExtraToolCallAllowed?: (toolCall: any) => boolean;
   onSessionUpdate?: AcpSessionUpdateHandler;
@@ -72,6 +83,7 @@ const ENV_ALLOWLIST: readonly string[] = [
 ];
 
 export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+export const AGY_AUTO_COMPACT_OVERRIDE_ENV = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
 
 /**
  * Default-disable the `agy` background self-updater unless the caller/host
@@ -111,6 +123,20 @@ export function buildIsolatedAcpEnv(baseEnv?: NodeJS.ProcessEnv): Record<string,
   if (typeof disableAutoUpdate !== 'string' || disableAutoUpdate.trim().length === 0) {
     env[AGY_DISABLE_AUTO_UPDATE_ENV] = 'true';
   }
+  const autoCompactKey = Object.keys(source).find(
+    (k) => k.toUpperCase() === AGY_AUTO_COMPACT_OVERRIDE_ENV
+  );
+  if (autoCompactKey === undefined) {
+    env[AGY_AUTO_COMPACT_OVERRIDE_ENV] = '100%';
+  } else {
+    const value = source[autoCompactKey];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      env[AGY_AUTO_COMPACT_OVERRIDE_ENV] = value;
+    } else {
+      delete env[AGY_AUTO_COMPACT_OVERRIDE_ENV];
+      if (autoCompactKey !== AGY_AUTO_COMPACT_OVERRIDE_ENV) delete env[autoCompactKey];
+    }
+  }
   return env;
 }
 
@@ -125,15 +151,6 @@ function delayRef(ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -173,17 +190,27 @@ export async function killProcessTree(pid: number): Promise<void> {
     }
   };
 
-  if (!isAlive(pid)) return;
+  if (!isProcessAlive(pid)) return;
   signalTree('SIGTERM');
   const deadline = Date.now() + 2000;
   while (Date.now() < deadline) {
-    if (!isAlive(pid)) return;
+    if (!isProcessAlive(pid)) return;
     await delay(100);
   }
   signalTree('SIGKILL');
-  for (let i = 0; i < 10 && isAlive(pid); i += 1) {
+  for (let i = 0; i < 10 && isProcessAlive(pid); i += 1) {
     await delay(100);
   }
+}
+
+const sweptTempBases = new Set<string>();
+const STDERR_TAIL_MAX_CHARS = 8192;
+
+function ensureTempSweepOnce(baseTmpDir?: string): void {
+  const key = baseTmpDir ?? '';
+  if (sweptTempBases.has(key)) return;
+  sweptTempBases.add(key);
+  void sweepStaleAgyTempDirs(baseTmpDir).catch(() => {});
 }
 
 type PendingRequest = {
@@ -216,6 +243,9 @@ export class AcpStdioClient {
   private closed = false;
   private buffer = '';
   private closePromise: Promise<void> | null = null;
+  private stderrTail = '';
+  private isolatedTempDir: string | null = null;
+  private tempDirRemovals = new Set<Promise<void>>();
 
   /** Current session/update sink. Assigned by the pool per turn. */
   onSessionUpdate: AcpSessionUpdateHandler;
@@ -236,9 +266,27 @@ export class AcpStdioClient {
     if (typeof opts.logFilePath === 'string' && opts.logFilePath.trim().length > 0) {
       defaultArgs.push('--log-file', opts.logFilePath.trim());
     }
+    if (typeof opts.geminiDir === 'string' && opts.geminiDir.trim().length > 0) {
+      defaultArgs.push('--gemini-dir', opts.geminiDir.trim());
+    }
+    const baseChildEnv = opts.env ? withAgyAutoUpdateDisabled(opts.env) : buildIsolatedAcpEnv();
+    let childEnv: NodeJS.ProcessEnv = baseChildEnv;
+    if (opts.isolateTempDir !== false) {
+      ensureTempSweepOnce(opts.tempDirBase);
+      const isolatedDir = allocateAgyTempDir(opts.tempDirBase);
+      if (isolatedDir) {
+        this.isolatedTempDir = isolatedDir;
+        childEnv = {
+          ...baseChildEnv,
+          TMPDIR: isolatedDir,
+          TEMP: isolatedDir,
+          TMP: isolatedDir
+        };
+      }
+    }
     this.proc = spawnFn(binaryPath, opts.argsOverride ?? defaultArgs, {
       cwd,
-      env: opts.env ? withAgyAutoUpdateDisabled(opts.env) : buildIsolatedAcpEnv(),
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32'
@@ -255,11 +303,18 @@ export class AcpStdioClient {
     });
 
     this.proc.stdout?.on('data', (chunk: Buffer) => this.handleStdout(chunk));
-    this.proc.stderr?.on('data', () => {
-      // Drain glog noise so the pipe never blocks the child.
+    this.proc.stderr?.on('data', (chunk: Buffer) => {
+      // Drain glog noise so the pipe never blocks the child; retain a bounded tail.
+      const text = chunk.toString('utf8');
+      this.stderrTail += text;
+      if (this.stderrTail.length > STDERR_TAIL_MAX_CHARS) {
+        this.stderrTail = this.stderrTail.slice(-STDERR_TAIL_MAX_CHARS);
+      }
     });
     const markDead = (): void => {
       this.closed = true;
+      const dir = this.takeIsolatedTempDir();
+      if (dir) this.scheduleTempDirRemoval(dir);
       this.settleAllPending(new Error('ACP process exited'));
     };
     this.proc.on('exit', markDead);
@@ -271,6 +326,26 @@ export class AcpStdioClient {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Most recent ~8 KiB of stderr text emitted by the child (glog diagnostics). */
+  getRecentStderr(): string {
+    return this.stderrTail;
+  }
+
+  private takeIsolatedTempDir(): string | null {
+    const dir = this.isolatedTempDir;
+    this.isolatedTempDir = null;
+    return dir;
+  }
+
+  private scheduleTempDirRemoval(dir: string): Promise<void> {
+    const removal = removeAgyTempDir(dir).catch(() => {});
+    this.tempDirRemovals.add(removal);
+    void removal.finally(() => {
+      this.tempDirRemovals.delete(removal);
+    });
+    return removal;
   }
 
   /** Replace the allowlist of client tool names accepted via wrapped call_mcp_tool. */
@@ -579,6 +654,11 @@ export class AcpStdioClient {
         await Promise.race([this.exited, delayRef(1000)]);
       }
       this.settleAllPending(new Error('ACP client closed'));
+      const dir = this.takeIsolatedTempDir();
+      if (dir) this.scheduleTempDirRemoval(dir);
+      if (this.tempDirRemovals.size > 0) {
+        await Promise.all([...this.tempDirRemovals]).catch(() => {});
+      }
     })();
     return this.closePromise;
   }

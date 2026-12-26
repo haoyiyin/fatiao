@@ -7,15 +7,31 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { MIN_AGY_VERSION, getMinAgyVersion, setMinAgyVersion, ANTIGRAVITY_FALLBACK_MODELS, classifyAgyError, parseAntigravityModelsOutput, parseAntigravityUsageReport } from './antigravityUsage.js'
 export { getMinAgyVersion, setMinAgyVersion } from './antigravityUsage.js'
-import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
-import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
+import { ensureAgyInstalled, freshenAgyBinary, resolveAgyBinary, startManagedAgyUpdater } from '../../acp/agyInstaller.js'
+import type { AgyBinaryResolution, AgyInstallStage, ManagedAgyUpdaterHandle } from '../../acp/agyInstaller.js'
 import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
 import { withAgyAutoUpdateDisabled } from '../../acp/acpClient.js'
 import { readMadeAcpSessionIds } from '../../acp/acpHistoryGc.js'
 import { quietAcpSummariesFile } from '../../acp/acpQuietSummaries.js'
 import { resolveAgyDataDir } from '../../acp/acpWorkspace.js'
+import {
+  allocateAgyTempDir,
+  clearDeadAgySignIns,
+  clearStoredSignInCache,
+  evaluateBackgroundQuotaSignIn,
+  isAppGatewayEnabled,
+  isProcessAlive,
+  markAgySignInDead,
+  prepareGatewayFreeGeminiDir,
+  prepareUsageOnlyGeminiDir,
+  readStoredAgySignIn,
+  removeAgyTempDir,
+  sweepStaleAgyTempDirs,
+} from '../../acp/acpRuntimeDirs.js'
 import type { AcpSessionPool } from '../../acp/acpSessionPool.js'
 import type {
   OAuthAdapterContext,
@@ -47,6 +63,13 @@ export function createAntigravityAcpAdapter(opts?: {
   autoInstall?: boolean
   fetchFn?: typeof fetch
   manifestBaseUrl?: string
+  /** Test/home seam for `~/.gemini` and stored sign-in lookup. */
+  homeDir?: string
+  signInReader?: typeof readStoredAgySignIn
+  /** Defaults to true when no explicit agyPath and autoInstall is not false. */
+  enableManagedUpdater?: boolean
+  updateInitialDelayMs?: number
+  updateIntervalMs?: number
   /** Forwarded to the ACP pool (fake-agy selfcheck seam). */
   argsOverride?: string[]
   maxProcesses?: number
@@ -56,6 +79,8 @@ export function createAntigravityAcpAdapter(opts?: {
   const customSpawn = opts?.spawn
   const customKillTree = opts?.killTree
   const agyPath = opts?.agyPath
+  const signInReader = opts?.signInReader ?? readStoredAgySignIn
+  const effectiveHomeDir = opts?.homeDir ?? homedir()
 
   // Per-adapter state (never module-level: a second adapter instance in the
   // same process - e.g. a selfcheck fake - must not share this binary/pool).
@@ -64,8 +89,37 @@ export function createAntigravityAcpAdapter(opts?: {
   let pool: AcpSessionPool | null = null
   let poolBinaryPath: string | null = null
   let poolDataRoot: string | null = null
+  let updaterHandle: ManagedAgyUpdaterHandle | null = null
+  let updaterKey: string | null = null
 
   const getStore = () => credentialStore ?? getOAuthCredentialStore()
+
+  function ensureManagedUpdaterStarted(dataRoot: string, bin: AgyBinaryResolution): void {
+    if (bin.source !== 'managed') return
+    if (agyPath) return
+    if (opts?.autoInstall === false) return
+    if (opts?.enableManagedUpdater === false) return
+    const key = `${dataRoot}\u0000${bin.path}`
+    if (updaterHandle && updaterKey === key) return
+    updaterHandle?.stop()
+    updaterKey = key
+    updaterHandle = startManagedAgyUpdater({
+      dataRoot,
+      activeBinaryPath: bin.path,
+      fetchFn: opts?.fetchFn,
+      manifestBaseUrl: opts?.manifestBaseUrl,
+      spawnFn: opts?.spawn,
+      minVersion: getMinAgyVersion(),
+      initialDelayMs: opts?.updateInitialDelayMs,
+      intervalMs: opts?.updateIntervalMs,
+      onResult: (res) => {
+        if (res.status === 'updated') {
+          resolvedBinary = { path: res.path, version: res.toVersion, source: 'managed' }
+          resolvedBinaryDataRoot = dataRoot
+        }
+      },
+    })
+  }
 
   /**
    * Resolve the runtime data root lazily (never freeze `'.'` at import time).
@@ -139,6 +193,7 @@ export function createAntigravityAcpAdapter(opts?: {
     if (resolved) {
       resolvedBinary = resolved
       resolvedBinaryDataRoot = dataRoot
+      ensureManagedUpdaterStarted(dataRoot, resolved)
       return resolved.path
     }
 
@@ -149,19 +204,37 @@ export function createAntigravityAcpAdapter(opts?: {
       throw new Error(`agy binary >= ${getMinAgyVersion()} not found in PATH or common locations`)
     }
 
-    const installed = await ensureAgyInstalled({
+    const onProgress = (stage: AgyInstallStage, message: string): void => {
+      if (onNotify) onNotify(formatInstallProgress(stage, message))
+    }
+    const outdated = await resolveAgyBinary({
       dataRoot,
       spawnFn: opts?.spawn,
-      fetchFn: opts?.fetchFn,
-      manifestBaseUrl: opts?.manifestBaseUrl,
-      minVersion: getMinAgyVersion(),
+      minVersion: '0.0.0',
       signal,
-      onProgress: (stage, message) => {
-        if (onNotify) onNotify(formatInstallProgress(stage, message))
-      },
     })
+    const installed = outdated
+      ? await freshenAgyBinary(outdated, {
+          dataRoot,
+          spawnFn: opts?.spawn,
+          fetchFn: opts?.fetchFn,
+          manifestBaseUrl: opts?.manifestBaseUrl,
+          minVersion: getMinAgyVersion(),
+          signal,
+          onProgress,
+        })
+      : await ensureAgyInstalled({
+          dataRoot,
+          spawnFn: opts?.spawn,
+          fetchFn: opts?.fetchFn,
+          manifestBaseUrl: opts?.manifestBaseUrl,
+          minVersion: getMinAgyVersion(),
+          signal,
+          onProgress,
+        })
     resolvedBinary = installed
     resolvedBinaryDataRoot = dataRoot
+    ensureManagedUpdaterStarted(dataRoot, installed)
     return installed.path
   }
 
@@ -177,6 +250,7 @@ export function createAntigravityAcpAdapter(opts?: {
       spawnFn: opts?.spawn,
       killTreeFn: customKillTree ?? killTreeDefault,
       argsOverride: opts?.argsOverride,
+      homeDir: effectiveHomeDir,
     })
     poolBinaryPath = binaryPath
     poolDataRoot = dataRoot
@@ -471,6 +545,8 @@ export function createAntigravityAcpAdapter(opts?: {
         }
 
         await storeConnectionMetadata(store, dataRoot, { authMode: 'acp' })
+        clearDeadAgySignIns()
+        clearStoredSignInCache()
       } finally {
         if (urlTimeout) clearTimeout(urlTimeout)
         if (exchangeTimeout) clearTimeout(exchangeTimeout)
@@ -499,12 +575,17 @@ export function createAntigravityAcpAdapter(opts?: {
     async logout(ctx: OAuthAdapterContext): Promise<void> {
       resolveDataRoot(ctx)
       cancelPendingLogin()
+      updaterHandle?.stop()
+      updaterHandle = null
+      updaterKey = null
       const dying = pool
       pool = null
       poolBinaryPath = null
       poolDataRoot = null
       resolvedBinary = null
       resolvedBinaryDataRoot = null
+      clearDeadAgySignIns()
+      clearStoredSignInCache()
       await dying?.disposeAll().catch(() => {})
       const store = getStore()
       await store?.delete('google-antigravity-acp')
@@ -528,30 +609,128 @@ export function createAntigravityAcpAdapter(opts?: {
       const store = getStore()
       const effectiveCred = cred ?? await store?.read('google-antigravity-acp')
       if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
+
+      const signIn = await signInReader({
+        homeDir: effectiveHomeDir,
+        agyDataDir: resolveAgyDataDir(process.env) ?? undefined,
+      })
+      if (ctx.background === true) {
+        const verdict = evaluateBackgroundQuotaSignIn(signIn)
+        if (verdict.action === 'skip_expired') {
+          return {
+            providerId: 'google-antigravity-acp',
+            status: 'expired',
+            windows: [],
+            source: 'unavailable',
+            error: 'Antigravity sign-in missing or expired. Sign in again to refresh quota.',
+            readAt: new Date().toISOString(),
+          }
+        }
+        if (verdict.action === 'defer_renewal') {
+          return {
+            providerId: 'google-antigravity-acp',
+            status: 'error',
+            stale: true,
+            windows: [],
+            source: 'unavailable',
+            error: 'Antigravity sign-in is due for renewal. Refresh quota manually or start a chat to renew.',
+            readAt: new Date().toISOString(),
+          }
+        }
+      }
+
       const binaryPath = await ensureAgyBinary(dataRoot, ctx.signal)
       await quietAgySummariesBeforeCommand(dataRoot)
 
-      const fallbackArgs = ['-p', '/usage', '--output-format', 'json']
-      let output: AgyCommandOutput
+      const sourceGeminiDir = join(effectiveHomeDir, '.gemini')
+      const gwEnabled = isAppGatewayEnabled(effectiveHomeDir)
+      const baseGeminiDir = gwEnabled
+        ? (prepareGatewayFreeGeminiDir(sourceGeminiDir, dataRoot) ?? sourceGeminiDir)
+        : sourceGeminiDir
+      const usageAllowed =
+        existsSync(join(baseGeminiDir, 'antigravity-cli')) &&
+        !(signIn.state === 'present' && signIn.renewDue)
+      const usageDir = usageAllowed ? prepareUsageOnlyGeminiDir(baseGeminiDir, dataRoot) : null
+      const targetGeminiDir = usageDir ?? (gwEnabled && baseGeminiDir !== sourceGeminiDir ? baseGeminiDir : null)
+      const dirPrefix = targetGeminiDir ? ['--gemini_dir', targetGeminiDir] : []
+
+      let output: AgyCommandOutput | null = null
+      let combinedText = ''
+      let primaryFailed = false
       try {
-        output = await runAgyCommand(binaryPath, ['usage', '--json'], ctx.signal, customSpawn, 45_000, 1_048_576)
+        output = await runAgyCommand(binaryPath, [...dirPrefix, 'usage', '--json'], ctx.signal, customSpawn, 45_000, 1_048_576)
+        combinedText = [...output.stdout, ...output.stderr].join('\n')
+        if (isUnknownUsageCommandError(combinedText)) primaryFailed = true
       } catch (err) {
         if (ctx.signal?.aborted) throw err
-        output = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
-      }
-      let text = output.stdout.join('\n')
-      let combinedText = [...output.stdout, ...output.stderr].join('\n')
-      if (isUnknownUsageCommandError(combinedText)) {
-        const fallbackOutput = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
-        text = fallbackOutput.stdout.join('\n')
-        combinedText = [...fallbackOutput.stdout, ...fallbackOutput.stderr].join('\n')
+        primaryFailed = true
       }
 
+      if (primaryFailed) {
+        const fallbackCandidates: string[][] = []
+        if (dirPrefix.length > 0) {
+          if (gwEnabled) {
+            fallbackCandidates.push([...dirPrefix, '-p', '/usage', '--output-format', 'json'])
+            fallbackCandidates.push(['-p', '/usage', '--output-format', 'json'])
+          } else {
+            fallbackCandidates.push(['usage', '--json'])
+            fallbackCandidates.push([...dirPrefix, '-p', '/usage', '--output-format', 'json'])
+            fallbackCandidates.push(['-p', '/usage', '--output-format', 'json'])
+          }
+        } else {
+          fallbackCandidates.push(['-p', '/usage', '--output-format', 'json'])
+        }
+        let lastError: unknown
+        for (const candidate of fallbackCandidates) {
+          let candidateOutput: AgyCommandOutput
+          try {
+            candidateOutput = await runAgyCommand(binaryPath, candidate, ctx.signal, customSpawn, 45_000, 1_048_576)
+          } catch (err) {
+            if (ctx.signal?.aborted) throw err
+            lastError = err
+            continue
+          }
+          const candidateText = [...candidateOutput.stdout, ...candidateOutput.stderr].join('\n')
+          output = candidateOutput
+          combinedText = candidateText
+          if (isUnknownUsageCommandError(candidateText)) {
+            continue
+          }
+          lastError = undefined
+          break
+        }
+        if (!output && lastError) throw lastError
+      }
+
+      const stdoutText = output?.stdout.join('\n') ?? ''
       const errClass = classifyAgyError(combinedText)
+      if (errClass.kind === 'AUTH_REQUIRED') {
+        if (signIn.state === 'present') markAgySignInDead(signIn.fp)
+        return {
+          providerId: 'google-antigravity-acp',
+          status: 'expired',
+          windows: [],
+          source: 'unavailable',
+          error: errClass.message,
+          actionUrl: errClass.actionUrl,
+          readAt: new Date().toISOString(),
+        }
+      }
+      if (errClass.kind === 'RENEWAL_STALLED') {
+        return {
+          providerId: 'google-antigravity-acp',
+          status: 'error',
+          stale: true,
+          windows: [],
+          source: 'unavailable',
+          error: errClass.message,
+          readAt: new Date().toISOString(),
+        }
+      }
       if (errClass.kind !== 'UNKNOWN') {
         return {
           providerId: 'google-antigravity-acp',
-          status: errClass.kind === 'AUTH_REQUIRED' ? 'expired' : 'error',
+          status: 'error',
           windows: [],
           source: 'unavailable',
           error: errClass.message,
@@ -560,7 +739,7 @@ export function createAntigravityAcpAdapter(opts?: {
         }
       }
 
-      return parseAntigravityUsageReport(text)
+      return parseAntigravityUsageReport(stdoutText)
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
@@ -582,10 +761,51 @@ export function createAntigravityAcpAdapter(opts?: {
     async listModels(ctx?: OAuthAdapterContext, _cred?: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       try {
         const dataRoot = resolveDataRoot(ctx)
+        if (ctx?.background === true) {
+          const signIn = await signInReader({
+            homeDir: effectiveHomeDir,
+            agyDataDir: resolveAgyDataDir(process.env) ?? undefined,
+          })
+          const verdict = evaluateBackgroundQuotaSignIn(signIn)
+          if (verdict.action !== 'allow') {
+            return markFallbackModelList([...ANTIGRAVITY_FALLBACK_MODELS])
+          }
+        }
         const binaryPath = await ensureAgyBinary(dataRoot, ctx?.signal)
         await quietAgySummariesBeforeCommand(dataRoot)
-        const output = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 25_000, 524_288)
-        const parsed = parseAntigravityModelsOutput(output.stdout.join('\n'))
+        const prefixArgs: string[] = []
+        if (isAppGatewayEnabled(effectiveHomeDir)) {
+          const gwDir = prepareGatewayFreeGeminiDir(join(effectiveHomeDir, '.gemini'), dataRoot)
+          if (gwDir) prefixArgs.push('--gemini_dir', gwDir)
+        }
+        prefixArgs.push('--settings', '{"modelProvider":""}')
+
+        let parsed: OAuthModelDef[] = []
+        let usePlainModelsFallback = false
+        try {
+          const output = await runAgyCommand(
+            binaryPath,
+            [...prefixArgs, 'models'],
+            ctx?.signal,
+            customSpawn,
+            25_000,
+            524_288,
+          )
+          const combined = [...output.stdout, ...output.stderr].join('\n')
+          if (isUnknownUsageCommandError(combined)) {
+            usePlainModelsFallback = true
+          } else {
+            parsed = parseAntigravityModelsOutput(output.stdout.join('\n'))
+            if (parsed.length === 0) usePlainModelsFallback = true
+          }
+        } catch (err) {
+          if (ctx?.signal?.aborted) throw err
+          usePlainModelsFallback = true
+        }
+        if (usePlainModelsFallback) {
+          const fallbackOutput = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 25_000, 524_288)
+          parsed = parseAntigravityModelsOutput(fallbackOutput.stdout.join('\n'))
+        }
         if (parsed.length > 0) return parsed
       } catch {
         // agy missing or model listing failed: fall back to the bundled catalog.
@@ -599,6 +819,9 @@ export function createAntigravityAcpAdapter(opts?: {
 
     async dispose(): Promise<void> {
       cancelPendingLogin()
+      updaterHandle?.stop()
+      updaterHandle = null
+      updaterKey = null
       const dying = pool
       pool = null
       poolBinaryPath = null
@@ -611,7 +834,7 @@ export function createAntigravityAcpAdapter(opts?: {
 }
 
 function isUnknownUsageCommandError(text: string): boolean {
-  return /unknown\s+(?:sub)?command|unknown\s+(?:shorthand\s+)?flag|flag provided but not defined|unrecognized\s+(?:flag|command|subcommand|option)|invalid\s+flag|no such\s+(?:command|subcommand)|unknown option/i.test(
+  return /unknown\s+(?:sub)?command|unknown\s+(?:shorthand\s+)?flag|flags? provided but not defined|unrecognized\s+(?:flag|command|subcommand|option)|invalid\s+flag|no such\s+(?:command|subcommand)|unknown option/i.test(
     text,
   )
 }
@@ -628,6 +851,8 @@ type AgyCommandOutput = {
   stderr: string[]
 }
 
+let staleAgyTempSweepStarted = false
+
 async function runAgyCommand(
   binaryPath: string,
   args: string[],
@@ -636,79 +861,88 @@ async function runAgyCommand(
   timeoutMs = 30_000,
   maxBytes = 10_000_000,
 ): Promise<AgyCommandOutput> {
-  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withAgyAutoUpdateDisabled(process.env) })
-  let stdoutChunks: Buffer[] = []
-  let stderrChunks: Buffer[] = []
-  let stdoutBytes = 0
-  let stderrBytes = 0
-  let timedOut = false
-  let cleanupDone = false
+  if (!staleAgyTempSweepStarted) {
+    staleAgyTempSweepStarted = true
+    void sweepStaleAgyTempDirs().catch(() => {})
+  }
+  const tempDir = allocateAgyTempDir()
+  const baseEnv = withAgyAutoUpdateDisabled(process.env)
+  const env = tempDir
+    ? { ...baseEnv, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir }
+    : baseEnv
+  try {
+    const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env })
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let timedOut = false
+    let cleanupDone = false
 
-  const timeoutId = setTimeout(() => {
-    timedOut = true
-    try { proc.kill('SIGTERM') } catch {}
-  }, timeoutMs)
+    const timeoutId = setTimeout(() => {
+      timedOut = true
+      try { proc.kill('SIGTERM') } catch {}
+    }, timeoutMs)
 
-  proc.stdout.on('data', (chunk: Buffer) => {
-    if (stdoutBytes >= maxBytes) return
-    const room = maxBytes - stdoutBytes
-    const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
-    stdoutChunks.push(piece)
-    stdoutBytes += piece.length
-  })
+    proc.stdout.on('data', (chunk: Buffer) => {
+      if (stdoutBytes >= maxBytes) return
+      const room = maxBytes - stdoutBytes
+      const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
+      stdoutChunks.push(piece)
+      stdoutBytes += piece.length
+    })
 
-  proc.stderr.on('data', (chunk: Buffer) => {
-    if (stderrBytes >= maxBytes) return
-    const room = maxBytes - stderrBytes
-    const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
-    stderrChunks.push(piece)
-    stderrBytes += piece.length
-  })
+    proc.stderr.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= maxBytes) return
+      const room = maxBytes - stderrBytes
+      const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
+      stderrChunks.push(piece)
+      stderrBytes += piece.length
+    })
 
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      if (cleanupDone) return
-      cleanup()
-      reject(new Error('agy command aborted'))
-    }
-    const cleanup = () => {
-      if (cleanupDone) return
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        if (cleanupDone) return
+        cleanup()
+        reject(new Error('agy command aborted'))
+      }
+      const cleanup = () => {
+        if (cleanupDone) return
+        cleanupDone = true
+        clearTimeout(timeoutId)
+        signal?.removeEventListener('abort', onAbort)
+        try { proc.kill('SIGTERM') } catch {}
+      }
+
+      proc.on('error', (err: Error) => {
+        if (cleanupDone) return
+        cleanup()
+        reject(new Error(sanitizeOAuthError(`agy command error: ${err.message}`)))
+      })
+
+      proc.on('close', (_code: number | null) => {
+        if (cleanupDone) return
+        cleanup()
+        if (timedOut) reject(new Error('agy command timed out'))
+        else resolve()
+      })
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+
+    if (!cleanupDone) {
       cleanupDone = true
-      clearTimeout(timeoutId)
-      signal?.removeEventListener('abort', onAbort)
       try { proc.kill('SIGTERM') } catch {}
     }
 
-    proc.on('error', (err: Error) => {
-      if (cleanupDone) return
-      cleanup()
-      reject(new Error(sanitizeOAuthError(`agy command error: ${err.message}`)))
-    })
+    const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+    const stderr = Buffer.concat(stderrChunks).toString('utf8')
 
-
-
-    proc.on('close', (_code: number | null) => {
-      if (cleanupDone) return
-      cleanup()
-      if (timedOut) reject(new Error('agy command timed out'))
-      else resolve()
-    })
-
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-
-  if (!cleanupDone) {
-    cleanupDone = true
-    try { proc.kill('SIGTERM') } catch {}
+    return { stdout: stdout.split('\n'), stderr: stderr.split('\n') }
+  } finally {
+    await removeAgyTempDir(tempDir).catch(() => {})
   }
-
-  const stdout = Buffer.concat(stdoutChunks).toString('utf8')
-  const stderr = Buffer.concat(stderrChunks).toString('utf8')
-
-  return { stdout: stdout.split('\n'), stderr: stderr.split('\n') }
 }
-
-
 
 function extractAuthorizationCode(input: string): string {
   const trimmed = input.trim()
@@ -803,14 +1037,7 @@ function killTreeDefault(pid: number): Promise<void> {
         .catch(() => resolve())
       return
     }
-    const isAlive = (): boolean => {
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
+    const isAlive = (): boolean => isProcessAlive(pid)
     const signalTree = (signal: NodeJS.Signals): void => {
       try {
         process.kill(-pid, signal)

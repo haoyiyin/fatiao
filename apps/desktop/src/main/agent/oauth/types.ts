@@ -121,6 +121,8 @@ export type WorkerOAuthBridge = {
 export type OAuthAdapterContext = {
   dataRoot: string
   signal?: AbortSignal
+  /** True for automatic background polls (quota/model refresh); adapters should avoid interactive prompts or browser launches. */
+  background?: boolean
 }
 
 export type OAuthLoginPrompt = {

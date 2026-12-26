@@ -15,8 +15,9 @@
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { chmod, mkdir, open as openFile, readFile, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AcpStdioClient, buildIsolatedAcpEnv, killProcessTree } from './acpClient.js';
 import {
@@ -37,14 +38,22 @@ import {
   createAcpRetryBannerStripper,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
+  extractVerificationUrl,
+  inferAcpModelLimits,
   isCatalogDegraded,
+  isRenewalStalledDetail,
   mightBeLeadingWarningBanner,
+  parseAgyResetSeconds,
   resolveModelConfigSelection,
   resolveThoughtLevelValue,
   type AcpBannerError,
   type AcpConfigOption,
   type AcpRetryBannerStripper
 } from './acpErrorBanner.js';
+import {
+  isAppGatewayEnabled,
+  prepareGatewayFreeGeminiDir
+} from './acpRuntimeDirs.js';
 import {
   DEFAULT_ACP_SLASH_COMMANDS,
   createAcpSlashRestoreStream,
@@ -180,6 +189,14 @@ export type AcpPoolOptions = {
   startupMcpMaxRetries?: number;
   /** Executable used to launch the generated stdio relay script (test seam). */
   mcpRelayExecPath?: string;
+  /** Home directory used for gateway config detection (defaults to os.homedir()). */
+  homeDir?: string;
+  /** Tiered SQLite usage poll budget for same-generation flush races (default 75ms). */
+  stepUsageSameGenWaitMs?: number;
+  /** Tiered SQLite usage poll budget for fresh-generation writes (default 1000ms). */
+  stepUsageFreshGenWaitMs?: number;
+  /** Poll interval while waiting for SQLite usage rows (default 25ms). */
+  stepUsagePollIntervalMs?: number;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -479,8 +496,72 @@ export function inferModelWindowTokens(model: string, override?: number): number
   if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return Math.floor(override);
   }
-  if (/claude/i.test(model)) return 200_000;
-  return 1_048_576;
+  return inferAcpModelLimits(model, process.env).contextWindow;
+}
+
+const PERMANENT_AUTH_REFUSAL_RE =
+  /\binvalid_grant\b|\btoken has been revoked\b|\blicense_refused\b|#3501\b|\baccount_disabled\b|\btos disabled\b|\bverification required\b|\bpermission_denied\b|\bthis service has been disabled\b/i;
+
+function hasPermanentAuthRefusal(text: string): boolean {
+  return PERMANENT_AUTH_REFUSAL_RE.test(String(text ?? ''));
+}
+
+export function isRetryableAuthOrRenewalFailure(params: {
+  error?: Error;
+  banner?: AcpBannerError | null;
+  contextText: string;
+}): boolean {
+  const { error, banner } = params;
+  const contextText = params.contextText ?? '';
+  const combined = [banner?.message, error?.message, contextText]
+    .filter(Boolean)
+    .join('\n');
+  if (hasPermanentAuthRefusal(combined)) return false;
+  if (banner) {
+    if (banner.status === 403) return false;
+    if (banner.status === 401 && banner.code === 'E_ACP_AUTH_REQUIRED') return true;
+    if (banner.status === 401) return true;
+    const bannerContext = [banner.message, contextText].filter(Boolean).join('\n');
+    return isRenewalStalledDetail(bannerContext);
+  }
+  if (error) {
+    const explicitStatus = (error as { status?: unknown }).status;
+    if (explicitStatus === 403) return false;
+    const rpcCode = (error as { code?: unknown }).code;
+    const errorContext = [error.message, contextText].filter(Boolean).join('\n');
+    if (explicitStatus === 401) return true;
+    if (rpcCode === 'E_ACP_AUTH_REQUIRED') return true;
+    if (rpcCode === 'E_OAUTH_EXPIRED') return true;
+    if (isRenewalStalledDetail(errorContext)) return true;
+    const lower = errorContext.toLowerCase();
+    if (
+      /\b401\b|unauth|authentication|auth required|not logged in|please sign in|login required|credential expired/.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readFileTailSync(filePath: string, maxBytes: number): string {
+  try {
+    const info = statSync(filePath);
+    if (!info.isFile() || info.size <= 0) return '';
+    const start = Math.max(0, info.size - maxBytes);
+    const length = info.size - start;
+    const fd = openSync(filePath, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      const bytesRead = readSync(fd, buffer, 0, length, start);
+      return buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
 }
 
 function countTrailingUserImages(messages: any[]): number {
@@ -963,6 +1044,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     startupMcpVerifyTimeoutMs = 6_000,
     startupMcpMaxRetries = 2,
     mcpRelayExecPath = process.execPath,
+    stepUsageSameGenWaitMs = 75,
+    stepUsageFreshGenWaitMs = 1000,
+    stepUsagePollIntervalMs = 25,
     onUpdate
   } = opts;
   const toolResultTimeoutMs = rawToolResultTimeoutMs ?? selfPollIdleTimeoutMs;
@@ -1700,12 +1784,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       acpLogsDir,
       `${sha256Hex(key).slice(0, 24)}-${randomUUID().slice(0, 8)}.log`
     );
+    const effectiveHomeDir = opts.homeDir ?? homedir();
     const isolatedEnv = buildIsolatedAcpEnv();
     const agyDataDir = resolveAgyDataDir(isolatedEnv);
     const geminiDir = agyDataDir ? dirname(agyDataDir) : undefined;
+    let gatewayFreeGeminiDir: string | null = null;
+    if (isAppGatewayEnabled(effectiveHomeDir)) {
+      gatewayFreeGeminiDir = prepareGatewayFreeGeminiDir(
+        join(effectiveHomeDir, '.gemini'),
+        dataRoot
+      );
+    }
     const workspaceResult = await writeAcpWorkspaceFiles(cwd, {
       serverName: ACP_MCP_SERVER_NAME,
-      geminiDir
+      geminiDir: gatewayFreeGeminiDir ?? geminiDir
     });
     const mcpRelayPath =
       mcpTransport === 'stdio' ? await writeAcpMcpStdioRelayScript(cwd) : undefined;
@@ -1764,6 +1856,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       killTreeFn,
       argsOverride,
       logFilePath,
+      ...(gatewayFreeGeminiDir ? { geminiDir: gatewayFreeGeminiDir } : {}),
       onPermissionDenied: () => {
         if (entry.activeTurn) entry.activeTurn.deniedBuiltIn = true;
       },
@@ -1827,6 +1920,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       systemDigest: string;
       toolsDigest: string;
       allowLiveToolsChange?: boolean;
+      skipParkedResume?: boolean;
     },
     inFlightMeta?: {
       baseKey: string;
@@ -1866,7 +1960,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         parkedAt: parked.parkedAt
       });
     }
-    const matchedKey = resumeProbe
+    const matchedKey = resumeProbe && !resumeProbe.skipParkedResume
       ? selectParkedResumeCandidate(
           parkedList,
           {
@@ -2875,7 +2969,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       });
   };
 
-  const jsonError = (status: number, code: string, message: string): Response => {
+  const jsonError = (
+    status: number,
+    code: string,
+    message: string,
+    meta?: { actionUrl?: string; retryAfterSeconds?: number; quotaScope?: string }
+  ): Response => {
     let resolvedStatus = status;
     let type = 'invalid_request_error';
     if (code === 'E_ACP_CONTENT_FILTER') {
@@ -2890,18 +2989,61 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     } else if (code === 'E_ACP_AUTH_REQUIRED') {
       resolvedStatus = status === 403 ? 403 : 401;
       type = 'authentication_error';
+    } else if (code === 'E_ACP_UNAVAILABLE') {
+      resolvedStatus = 503;
+      type = 'server_error';
     }
-    return new Response(JSON.stringify({ error: { message, type, code } }), {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (
+      typeof meta?.retryAfterSeconds === 'number' &&
+      Number.isFinite(meta.retryAfterSeconds) &&
+      meta.retryAfterSeconds > 0
+    ) {
+      headers['Retry-After'] = String(Math.ceil(meta.retryAfterSeconds));
+    }
+    const errorBody: Record<string, unknown> = { message, type, code };
+    if (meta?.actionUrl !== undefined) errorBody.actionUrl = meta.actionUrl;
+    if (meta?.retryAfterSeconds !== undefined) {
+      errorBody.retryAfterSeconds = meta.retryAfterSeconds;
+    }
+    if (meta?.quotaScope !== undefined) errorBody.quotaScope = meta.quotaScope;
+    return new Response(JSON.stringify({ error: errorBody }), {
       status: resolvedStatus,
-      headers: { 'content-type': 'application/json' }
+      headers
     });
   };
 
-  const promptErrorResponse = (error: Error): Response => {
+  const readErrorContextTail = (entry: PoolEntry | undefined): string => {
+    if (!entry) return '';
+    const stderr = entry.client?.getRecentStderr?.() ?? '';
+    const logTail = entry.logFilePath ? readFileTailSync(entry.logFilePath, 4096) : '';
+    return [stderr, logTail].filter(Boolean).join('\n');
+  };
+
+  const bannerErrorResponse = (banner: AcpBannerError, bannerContext: string): Response => {
+    let status = banner.status;
+    let code = banner.code;
+    if (banner.status === 401 && isRenewalStalledDetail(bannerContext)) {
+      status = 503;
+      code = 'E_ACP_UNAVAILABLE';
+    }
+    return jsonError(status, code, banner.message, {
+      actionUrl: banner.actionUrl ?? extractVerificationUrl(bannerContext),
+      retryAfterSeconds: banner.retryAfterSeconds ?? parseAgyResetSeconds(bannerContext),
+      quotaScope: banner.quotaScope
+    });
+  };
+
+  const promptErrorResponse = (error: Error, contextText = ''): Response => {
     const message = (error.message || String(error)).slice(0, 400);
-    const lower = message.toLowerCase();
+    const combined = [error.message, contextText].filter(Boolean).join('\n');
+    const lower = combined.toLowerCase();
     const rpcCode = (error as { code?: unknown }).code;
     const explicitStatus = (error as { status?: unknown }).status;
+    const renewalStalled =
+      explicitStatus !== 403 &&
+      !hasPermanentAuthRefusal(combined) &&
+      isRenewalStalledDetail(combined);
     let status = 502;
     let code = 'E_ACP_UPSTREAM_ERROR';
     if (rpcCode === 'E_ACP_MCP_UNLISTED') {
@@ -2910,6 +3052,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     } else if (rpcCode === 'E_ACP_CONTENT_FILTER') {
       status = 400;
       code = 'E_ACP_CONTENT_FILTER';
+    } else if (renewalStalled) {
+      status = 503;
+      code = 'E_ACP_UNAVAILABLE';
+    } else if (
+      explicitStatus !== 401 &&
+      /verification required|permission_denied|this service has been disabled|license_refused|account_disabled|tos disabled/i.test(
+        combined
+      )
+    ) {
+      status = 403;
+      code = 'E_ACP_AUTH_REQUIRED';
     } else if (rpcCode === 'E_ACP_OVERLOADED') {
       status = 503;
       code = 'E_ACP_OVERLOADED';
@@ -2933,7 +3086,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       code = 'E_ACP_AUTH_REQUIRED';
     } else if (
       rpcCode === 'E_OAUTH_EXPIRED' ||
-      /\b401\b|unauthor|authentication|auth required|not logged in|please sign in|login required|credential expired/.test(lower)
+      /\b401\b|unauth|authentication|auth required|not logged in|please sign in|login required|credential expired/.test(lower)
     ) {
       status = 401;
       code = 'E_ACP_AUTH_REQUIRED';
@@ -2953,7 +3106,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       status = 503;
       code = 'E_ACP_UNAVAILABLE';
     }
-    return jsonError(status, code, message);
+    const actionUrl =
+      (error as { actionUrl?: string }).actionUrl ?? extractVerificationUrl(combined);
+    const retryAfterSeconds =
+      (error as { retryAfterSeconds?: number }).retryAfterSeconds ??
+      parseAgyResetSeconds(combined);
+    const quotaScope = (error as { quotaScope?: string }).quotaScope;
+    return jsonError(status, code, message, {
+      actionUrl,
+      retryAfterSeconds,
+      quotaScope
+    });
   };
 
   const buildFamilySlots = (
@@ -3065,6 +3228,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const toolsDigest = digestTools(tools);
     const allowLiveToolsChange = mcpTransport === 'stdio';
 
+    const executeRequest = async (
+      authRetried: boolean,
+      skipParkedResume: boolean
+    ): Promise<Response> => {
+    key = extracted.key;
+    ephemeral = extracted.ephemeral;
     let routedEntry: PoolEntry | undefined;
     if (trailingForLookup) {
       for (const callId of trailingForLookup.ids) {
@@ -3134,7 +3303,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             digests,
             systemDigest,
             toolsDigest,
-            allowLiveToolsChange
+            allowLiveToolsChange,
+            skipParkedResume
           },
           inFlightMeta
         );
@@ -3201,6 +3371,23 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         if (entry.ephemeral && !cleanupOpts?.keepSuspended) {
           await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
         }
+      };
+
+      const retryAuthFailure = async (failure: {
+        error?: Error;
+        banner?: AcpBannerError | null;
+        contextText: string;
+      }): Promise<Response | null> => {
+        if (authRetried || ctx.signal.aborted) return null;
+        if (!isRetryableAuthOrRenewalFailure(failure)) return null;
+        const failingEntry = entry;
+        const failingKey = key;
+        await disposeEntry(failingKey, failingEntry, {
+          skipTailWait: true,
+          parkForResume: false
+        }).catch(() => {});
+        await cleanup().catch(() => {});
+        return executeRequest(true, true);
       };
 
       const completionId = `chatcmpl-${randomUUID()}`;
@@ -3684,7 +3871,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   digests,
                   systemDigest,
                   toolsDigest,
-                  allowLiveToolsChange
+                  allowLiveToolsChange,
+                  skipParkedResume
                 },
                 {
                   baseKey,
@@ -3912,7 +4100,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
           const banner = detectAgyWarningBanner(aggregate.content);
           if (banner) {
-            await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
             return {
               outcome: aggregate,
               banner,
@@ -3958,9 +4145,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               };
               let batch = readAcpUsageAfter(dbPath, startCursor);
               if ((!batch || batch.pending || batch.steps.length === 0) && !aggregate.cancelled) {
-                for (let attempt = 0; attempt < 2; attempt += 1) {
+                let budgetMs: number;
+                if (startCursor.source === 'gen_metadata' && batch?.pending !== true) {
+                  budgetMs = stepUsageSameGenWaitMs;
+                } else if (
+                  firstResumed &&
+                  aggregate.toolCalls.length > 0 &&
+                  !batch?.pending
+                ) {
+                  budgetMs = stepUsageSameGenWaitMs;
+                } else {
+                  budgetMs = stepUsageFreshGenWaitMs;
+                }
+                const pollIntervalMs = Math.max(1, stepUsagePollIntervalMs);
+                const deadline = Date.now() + Math.max(0, budgetMs);
+                while (!ctx.signal.aborted && Date.now() < deadline) {
                   if (batch && !batch.pending && batch.steps.length > 0) break;
-                  await new Promise((r) => setTimeout(r, 25));
+                  const remaining = deadline - Date.now();
+                  if (remaining <= 0) break;
+                  await new Promise((resolve) =>
+                    setTimeout(resolve, Math.min(pollIntervalMs, remaining))
+                  );
+                  if (ctx.signal.aborted) break;
                   batch = readAcpUsageAfter(dbPath, startCursor);
                 }
               }
@@ -4252,10 +4458,23 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             const outcome = result.outcome;
             if (outcome.error) {
               streamFinished = true;
+              const contextTail = readErrorContextTail(entry);
+              if (!resolved) {
+                const retryResponse = await retryAuthFailure({
+                  error: outcome.error,
+                  contextText: contextTail
+                });
+                if (retryResponse) {
+                  resolved = true;
+                  closeUnfinished();
+                  resolveResponse(retryResponse);
+                  return;
+                }
+              }
               await cleanup();
               if (!resolved) {
                 resolved = true;
-                resolveResponse(promptErrorResponse(outcome.error));
+                resolveResponse(promptErrorResponse(outcome.error, contextTail));
                 return;
               }
               closeUnfinished();
@@ -4263,16 +4482,27 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             }
             if (result.banner) {
               streamFinished = true;
+              const contextTail = readErrorContextTail(entry);
+              const bannerContext = [result.banner.message, contextTail]
+                .filter(Boolean)
+                .join('\n');
+              if (!resolved) {
+                const retryResponse = await retryAuthFailure({
+                  banner: result.banner,
+                  contextText: contextTail
+                });
+                if (retryResponse) {
+                  resolved = true;
+                  closeUnfinished();
+                  resolveResponse(retryResponse);
+                  return;
+                }
+              }
+              await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
               await cleanup();
               if (!resolved) {
                 resolved = true;
-                resolveResponse(
-                  jsonError(
-                    result.banner.status,
-                    result.banner.code,
-                    result.banner.message
-                  )
-                );
+                resolveResponse(bannerErrorResponse(result.banner, bannerContext));
                 return;
               }
               closeUnfinished();
@@ -4373,12 +4603,24 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           })
           .catch(async (err: unknown) => {
             streamFinished = true;
+            const contextTail = readErrorContextTail(entry);
+            const errorObj = err instanceof Error ? err : new Error(String(err));
+            if (!resolved) {
+              const retryResponse = await retryAuthFailure({
+                error: errorObj,
+                contextText: contextTail
+              });
+              if (retryResponse) {
+                resolved = true;
+                closeUnfinished();
+                resolveResponse(retryResponse);
+                return;
+              }
+            }
             await cleanup().catch(() => {});
             if (!resolved) {
               resolved = true;
-              resolveResponse(
-                promptErrorResponse(err instanceof Error ? err : new Error(String(err)))
-              );
+              resolveResponse(promptErrorResponse(errorObj, contextTail));
               return;
             }
             closeUnfinished();
@@ -4392,12 +4634,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const result = await driver();
           const outcome = result.outcome;
           if (outcome.error) {
+            const contextTail = readErrorContextTail(entry);
+            const retryResponse = await retryAuthFailure({
+              error: outcome.error,
+              contextText: contextTail
+            });
+            if (retryResponse) return retryResponse;
             await cleanup();
-            return promptErrorResponse(outcome.error);
+            return promptErrorResponse(outcome.error, contextTail);
           }
           if (result.banner) {
+            const contextTail = readErrorContextTail(entry);
+            const retryResponse = await retryAuthFailure({
+              banner: result.banner,
+              contextText: contextTail
+            });
+            if (retryResponse) return retryResponse;
+            const bannerContext = [result.banner.message, contextTail]
+              .filter(Boolean)
+              .join('\n');
+            await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
             await cleanup();
-            return jsonError(result.banner.status, result.banner.code, result.banner.message);
+            return bannerErrorResponse(result.banner, bannerContext);
           }
           if (result.emptyError) {
             await cleanup();
@@ -4437,21 +4695,37 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           await cleanup({ keepSuspended });
           return response;
         } catch (err) {
+          const contextTail = readErrorContextTail(entry);
+          const errorObj = err instanceof Error ? err : new Error(String(err));
+          const retryResponse = await retryAuthFailure({
+            error: errorObj,
+            contextText: contextTail
+          });
+          if (retryResponse) return retryResponse;
           await cleanup().catch(() => {});
-          return promptErrorResponse(err instanceof Error ? err : new Error(String(err)));
+          return promptErrorResponse(errorObj, contextTail);
         }
       };
 
       try {
         return wantsStream ? streamTurn() : await runNonStream();
       } catch (err) {
+        const contextTail = readErrorContextTail(entry);
+        const errorObj = err instanceof Error ? err : new Error(String(err));
+        const retryResponse = await retryAuthFailure({
+          error: errorObj,
+          contextText: contextTail
+        });
+        if (retryResponse) return retryResponse;
         await cleanup().catch(() => {});
-        return promptErrorResponse(err instanceof Error ? err : new Error(String(err)));
+        return promptErrorResponse(errorObj, contextTail);
       }
     };
 
     await previousTail;
     return run();
+    };
+    return executeRequest(false, false);
   };
 
   return {
