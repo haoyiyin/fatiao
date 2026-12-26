@@ -399,6 +399,66 @@ export const CHATGPT_PROBE_MAX_ATTEMPTS = 3
 
 export const CHATGPT_PROBE_FLAGSHIP_MODELS = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-5.4', 'gpt-5.3-codex'] as const
 
+export type ChatgptDowngradePolicy = {
+  enabled: boolean
+  flagshipModels: string[]
+  autoProbeIntervalMs: number
+  manualProbeCooldownMs: number
+  maxAttempts: number
+}
+
+export const DEFAULT_CHATGPT_DOWNGRADE_POLICY: Readonly<ChatgptDowngradePolicy> = Object.freeze({
+  enabled: true,
+  flagshipModels: [...CHATGPT_PROBE_FLAGSHIP_MODELS],
+  autoProbeIntervalMs: CHATGPT_AUTO_PROBE_INTERVAL_MS,
+  manualProbeCooldownMs: CHATGPT_PROBE_COOLDOWN_MS,
+  maxAttempts: CHATGPT_PROBE_MAX_ATTEMPTS,
+})
+
+let _chatgptDowngradePolicy: ChatgptDowngradePolicy = {
+  ...DEFAULT_CHATGPT_DOWNGRADE_POLICY,
+  flagshipModels: [...DEFAULT_CHATGPT_DOWNGRADE_POLICY.flagshipModels],
+}
+
+function validateDowngradeModelList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new Error('ChatGPT downgrade flagshipModels must be an array')
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') throw new Error('ChatGPT downgrade flagship model must be a string')
+    const trimmed = item.trim()
+    if (!trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Invalid ChatGPT downgrade flagship model id')
+    if (!out.includes(trimmed)) out.push(trimmed)
+  }
+  if (out.length === 0) throw new Error('ChatGPT downgrade flagshipModels must not be empty')
+  return out
+}
+
+function validatePositiveInt(field: string, value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) throw new Error(`ChatGPT downgrade ${field} must be a positive integer`)
+  return n
+}
+
+export function setChatgptDowngradePolicy(update: Partial<ChatgptDowngradePolicy>): void {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) {
+    throw new Error('ChatGPT downgrade policy must be an object')
+  }
+  const next: ChatgptDowngradePolicy = { ..._chatgptDowngradePolicy, flagshipModels: [..._chatgptDowngradePolicy.flagshipModels] }
+  if (update.enabled !== undefined) {
+    if (typeof update.enabled !== 'boolean') throw new Error('ChatGPT downgrade enabled must be a boolean')
+    next.enabled = update.enabled
+  }
+  if (update.flagshipModels !== undefined) next.flagshipModels = validateDowngradeModelList(update.flagshipModels)
+  if (update.autoProbeIntervalMs !== undefined) next.autoProbeIntervalMs = validatePositiveInt('autoProbeIntervalMs', update.autoProbeIntervalMs)
+  if (update.manualProbeCooldownMs !== undefined) next.manualProbeCooldownMs = validatePositiveInt('manualProbeCooldownMs', update.manualProbeCooldownMs)
+  if (update.maxAttempts !== undefined) next.maxAttempts = validatePositiveInt('maxAttempts', update.maxAttempts)
+  _chatgptDowngradePolicy = next
+}
+
+export function getChatgptDowngradePolicy(): ChatgptDowngradePolicy {
+  return { ..._chatgptDowngradePolicy, flagshipModels: [..._chatgptDowngradePolicy.flagshipModels] }
+}
+
 export const CHATGPT_CANDY_PROBE_PROMPT = [
   '不使用任何外部工具回答以下问题：',
   '',
@@ -458,7 +518,7 @@ export async function runChatgptDowngradeProbe(opts: {
 }): Promise<ChatgptProbeResult> {
   const now = opts.nowMs ?? (() => Date.now())
   const requestedModel = opts.requestedModel
-  const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? CHATGPT_PROBE_MAX_ATTEMPTS))
+  const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? getChatgptDowngradePolicy().maxAttempts))
   const retryDelayMs = opts.retryDelayMs ?? 1000
   const bodyObj = {
     model: requestedModel,

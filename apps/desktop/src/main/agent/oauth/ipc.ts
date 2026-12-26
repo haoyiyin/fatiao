@@ -42,6 +42,7 @@ import {
   sharingCreateGiftCard,
   sharingDeleteGiftCard,
   fatiaoAiRedeemGiftCard,
+  getRuntimePolicyStatus,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -90,6 +91,16 @@ const loginControllers = new Map<string, AbortController>()
 export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): void {
   const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean =>
     isTrustedSenderForEvent(e, getMainWindow)
+  // ── modelAuth:getRuntimePolicyStatus ──
+  ipcMain.handle('modelAuth:getRuntimePolicyStatus', async (e): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      return success(getRuntimePolicyStatus())
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
   // ── modelAuth:listOAuthProviders ──
   ipcMain.handle('modelAuth:listOAuthProviders', async (e): Promise<Result<{ providers: OAuthProviderStatus[] }>> => {
     if (!checkSender(e)) return failure('Untrusted sender')

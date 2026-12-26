@@ -15,6 +15,7 @@
  */
 import type { NativeApi, SharableModelMapping } from './types'
 import type { OAuthModelDef } from '../types'
+import { getActiveDesktopRuntimePolicy } from '../runtimePolicy'
 
 export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'chatgpt-api',
@@ -131,8 +132,17 @@ export function matchSharableModels(
   adapterModels: readonly (OAuthModelDef | { id: string; api?: string; cost?: { input?: number; output?: number } })[],
   sharableModels: readonly (SharableCatalogEntry | string)[],
   adapterDefaultApi?: string,
+  modelAliases?: Record<string, string>,
 ): SharableModelMapping[] {
   if (!isEligibleProviderId(adapterId)) return []
+  let aliases: Record<string, string> | undefined = modelAliases
+  if (!aliases) {
+    try {
+      aliases = getActiveDesktopRuntimePolicy().modelRules.modelAliases?.[adapterId]
+    } catch {
+      aliases = undefined
+    }
+  }
   const catalog = new Map<string, SharableCatalogEntry>()
   for (const raw of sharableModels ?? []) {
     const entry: SharableCatalogEntry = typeof raw === 'string' ? { id: raw } : raw
@@ -153,6 +163,14 @@ export function matchSharableModels(
     }
     const upstreamKey = canonicalModelKey(upstreamId)
     let hit = catalog.get(upstreamKey)
+    if (!hit && aliases) {
+      const aliasTarget =
+        (typeof aliases[upstreamId] === 'string' ? aliases[upstreamId] : undefined) ??
+        (upstreamKey && typeof aliases[upstreamKey] === 'string' ? aliases[upstreamKey] : undefined)
+      if (aliasTarget && aliasTarget.trim() !== '') {
+        hit = catalog.get(canonicalModelKey(aliasTarget)) ?? catalog.get(aliasTarget.trim())
+      }
+    }
     if (!hit && adapterId === 'kimi-oauth' && upstreamKey && !upstreamKey.startsWith('kimi-')) {
       // Kimi Code reports native ids without the `kimi-` prefix while the
       // sharable catalog advertises `kimi-*`; only add the prefix on a miss.
@@ -211,13 +229,20 @@ export function matchSharableModels(
 
 /** Convenience: match many adapters. Input rows: {adapterId, models, defaultApi?}. */
 export function matchAllSharableModels(
-  adapters: readonly { id: string; defaultApi?: string; models: readonly OAuthModelDef[] }[],
+  adapters: readonly {
+    id: string
+    defaultApi?: string
+    models: readonly OAuthModelDef[]
+    modelAliases?: Record<string, string>
+  }[],
   sharableModels: readonly (SharableCatalogEntry | string)[],
+  modelAliasesByProvider?: Record<string, Record<string, string>>,
 ): SharableModelMapping[] {
   const out: SharableModelMapping[] = []
   for (const a of adapters) {
     if (!isEligibleProviderId(a.id)) continue
-    out.push(...matchSharableModels(a.id, a.models, sharableModels, a.defaultApi))
+    const aliases = a.modelAliases ?? modelAliasesByProvider?.[a.id]
+    out.push(...matchSharableModels(a.id, a.models, sharableModels, a.defaultApi, aliases))
   }
   return out
 }

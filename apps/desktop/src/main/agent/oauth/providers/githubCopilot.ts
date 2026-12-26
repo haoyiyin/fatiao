@@ -8,6 +8,59 @@ import { singleFlightRefresh } from './shared'
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 const COPILOT_LIST_MODELS_TIMEOUT_MS = 12_000
 
+export type GithubCopilotProtocolConfig = {
+  clientVersion: string
+  editorVersion: string
+  pluginVersion: string
+  apiVersion: string
+}
+
+export const GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG: Readonly<GithubCopilotProtocolConfig> = Object.freeze({
+  clientVersion: '0.35.0',
+  editorVersion: 'vscode/1.107.0',
+  pluginVersion: 'copilot-chat/0.35.0',
+  apiVersion: '2026-06-01',
+})
+
+let _copilotProtocolConfig: GithubCopilotProtocolConfig = { ...GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG }
+
+function validateCopilotProtocolValue(field: string, value: unknown): string {
+  if (typeof value !== 'string') throw new Error(`GitHub Copilot ${field} must be a string`)
+  const trimmed = value.trim()
+  if (!trimmed) throw new Error(`GitHub Copilot ${field} must not be empty`)
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error(`GitHub Copilot ${field} must not contain whitespace or control characters`)
+  if (trimmed.length > 64) throw new Error(`GitHub Copilot ${field} is too long`)
+  return trimmed
+}
+
+export function setGithubCopilotProtocolConfig(update: Partial<GithubCopilotProtocolConfig>): void {
+  if (!update || typeof update !== 'object') throw new Error('GitHub Copilot protocol config must be an object')
+  const next: GithubCopilotProtocolConfig = { ..._copilotProtocolConfig }
+  if (update.clientVersion !== undefined) next.clientVersion = validateCopilotProtocolValue('clientVersion', update.clientVersion)
+  if (update.editorVersion !== undefined) next.editorVersion = validateCopilotProtocolValue('editorVersion', update.editorVersion)
+  if (update.pluginVersion !== undefined) next.pluginVersion = validateCopilotProtocolValue('pluginVersion', update.pluginVersion)
+  if (update.apiVersion !== undefined) next.apiVersion = validateCopilotProtocolValue('apiVersion', update.apiVersion)
+  _copilotProtocolConfig = next
+}
+
+export function getGithubCopilotProtocolConfig(): GithubCopilotProtocolConfig {
+  return { ..._copilotProtocolConfig }
+}
+
+function copilotUserAgent(): string {
+  return `GitHubCopilotChat/${getGithubCopilotProtocolConfig().clientVersion}`
+}
+
+export function copilotEditorHeaders(): Record<string, string> {
+  const cfg = getGithubCopilotProtocolConfig()
+  return {
+    'User-Agent': `GitHubCopilotChat/${cfg.clientVersion}`,
+    'Editor-Version': cfg.editorVersion.includes('/') ? cfg.editorVersion : `vscode/${cfg.editorVersion}`,
+    'Editor-Plugin-Version': cfg.pluginVersion.includes('/') ? cfg.pluginVersion : `copilot-chat/${cfg.pluginVersion}`,
+    'Copilot-Integration-Id': 'vscode-chat',
+  }
+}
+
 /** Default reasoning levels for Copilot reasoning models when discovery omits the list. */
 export const COPILOT_DEFAULT_THINKING_LEVEL_MAP = Object.freeze({
   minimal: 'minimal',
@@ -69,7 +122,7 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
         try {
             res = await fetch(`${oauthHost}/login/oauth/access_token`, {
                 method: 'POST',
-                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'GitHubCopilotChat/0.35.0' },
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': copilotUserAgent() },
                 body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }),
                 signal,
             });
@@ -103,7 +156,7 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
             if (data.access_token) {
                 const accessToken = data.access_token;
                 const tokenRes = await fetch(`${apiHost}/copilot_internal/v2/token`, {
-                    headers: { 'Accept': 'application/json', 'Authorization': `Bearer ${accessToken}`, 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                    headers: { 'Accept': 'application/json', 'Authorization': `Bearer ${accessToken}`, ...copilotEditorHeaders() }
                 });
                 if (!tokenRes.ok) {
                     if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token exchange failed');
@@ -250,7 +303,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 }
 
                 const tokenRes = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/v2/token`, {
-                    headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                    headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', ...copilotEditorHeaders() }
                 }, sharedSignal);
                 if (!tokenRes.ok) {
                     if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed')
@@ -294,7 +347,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             }
 
             const res = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/user`, {
-                headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', ...copilotEditorHeaders() }
             }, ctx.signal);
             if (!res.ok) {
                 if (res.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot quota fetch unauthorized')
@@ -353,10 +406,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const headers: Record<string, string> = {
                 ...filteredHeaders,
                 Authorization: `Bearer ${access}`,
-                'User-Agent': 'GitHubCopilotChat/0.35.0',
-                'Editor-Version': 'vscode/1.107.0',
-                'Editor-Plugin-Version': 'copilot-chat/0.35.0',
-                'Copilot-Integration-Id': 'vscode-chat'
+                ...copilotEditorHeaders()
             };
             const res = await fetch(path, { method: req.method, headers, body: bodyBytes, signal: ctx.signal });
             await ctx.onResponse(res);
@@ -386,11 +436,8 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 headers: {
                     Authorization: `Bearer ${c.access}`,
                     'Accept': 'application/json',
-                    'User-Agent': 'GitHubCopilotChat/0.35.0',
-                    'Editor-Version': 'vscode/1.107.0',
-                    'Editor-Plugin-Version': 'copilot-chat/0.35.0',
-                    'Copilot-Integration-Id': 'vscode-chat',
-                    'X-GitHub-Api-Version': '2026-06-01'
+                    ...copilotEditorHeaders(),
+                    'X-GitHub-Api-Version': getGithubCopilotProtocolConfig().apiVersion
                 }
             }, ctx.signal, COPILOT_LIST_MODELS_TIMEOUT_MS)
 

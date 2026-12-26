@@ -27,6 +27,22 @@ import { randomUUID } from 'node:crypto'
 const DEFAULT_HOST = 'https://auth.kimi.com' as const
 const DEFAULT_CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
 
+export const KIMI_DEFAULT_CLIENT_VERSION = '1.0.0'
+
+let _kimiClientVersion = KIMI_DEFAULT_CLIENT_VERSION
+
+export function setKimiClientVersion(version: string): void {
+  if (typeof version !== 'string') throw new Error('Kimi client version must be a string')
+  const trimmed = version.trim()
+  if (!trimmed) throw new Error('Kimi client version must not be empty')
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Kimi client version must not contain whitespace or control characters')
+  _kimiClientVersion = trimmed
+}
+
+export function getKimiClientVersion(): string {
+  return _kimiClientVersion
+}
+
 const AUTH_HOSTS = {
   'mainland-cn': 'https://auth.kimi.com',
   global: 'https://auth.kimi.ai',
@@ -100,12 +116,12 @@ export function createKimiOAuthAdapter(opts?: {
   function kimiCommonHeaders(dataRoot?: string): Record<string, string> {
     return {
       'X-Msh-Platform': 'kimi_cli',
-      'X-Msh-Version': '1.0.0',
+      'X-Msh-Version': getKimiClientVersion(),
       'X-Msh-Device-Name': sanitizeAscii(os.hostname()),
       'X-Msh-Device-Model': sanitizeAscii(`${os.platform()} ${os.arch()}`),
       'X-Msh-Os-Version': sanitizeAscii(os.release()),
       'X-Msh-Device-Id': getDeviceId(dataRoot),
-      'User-Agent': 'kimi-cli/1.0.0',
+      'User-Agent': `kimi-cli/${getKimiClientVersion()}`,
     }
   }
 

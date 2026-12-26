@@ -9177,6 +9177,31 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-danger-bg);
   color: var(--ft-text);
 }
+.ft-version-gate-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--ft-radius-md);
+  border: var(--ft-border);
+  border-inline-start: 3px solid var(--ft-warn);
+  background: var(--ft-warn-bg);
+  color: var(--ft-text);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ft-version-gate-banner--info {
+  border-inline-start-color: var(--ft-accent);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text-secondary);
+}
+.ft-version-gate-notice {
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .ft-sharing-hint {
   color: var(--ft-text-muted);
   font-size: 13px;

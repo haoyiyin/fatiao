@@ -45,7 +45,25 @@ const MINIMAX_DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
 const REFRESH_BUFFER_MS = 5 * 60 * 1000
 const REFRESH_TIMEOUT_MS = 10_000
 const QUOTA_TIMEOUT_MS = 10_000
-const USER_AGENT = 'mmx-cli/1.0.0'
+export const MINIMAX_DEFAULT_CLIENT_VERSION = '1.0.0'
+
+let _minimaxClientVersion = MINIMAX_DEFAULT_CLIENT_VERSION
+
+export function setMiniMaxClientVersion(version: string): void {
+  if (typeof version !== 'string') throw new Error('MiniMax client version must be a string')
+  const trimmed = version.trim()
+  if (!trimmed) throw new Error('MiniMax client version must not be empty')
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('MiniMax client version must not contain whitespace or control characters')
+  _minimaxClientVersion = trimmed
+}
+
+export function getMiniMaxClientVersion(): string {
+  return _minimaxClientVersion
+}
+
+function minimaxUserAgent(): string {
+  return `mmx-cli/${getMiniMaxClientVersion()}`
+}
 
 const REGIONS: readonly MiniMaxRegion[] = ['cn', 'global']
 
@@ -628,7 +646,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
         if (ctx.signal) signals.push(ctx.signal)
         const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
         const fetchModels = (access: string) => resolveFetchFn()(`${apiOrigin}/v1/models`, {
-          headers: { Authorization: `Bearer ${access}`, Accept: 'application/json', 'User-Agent': USER_AGENT },
+          headers: { Authorization: `Bearer ${access}`, Accept: 'application/json', 'User-Agent': minimaxUserAgent() },
           signal,
           redirect: 'error',
         })
@@ -687,7 +705,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       delete headers['transfer-encoding']
       headers['authorization'] = `Bearer ${cred.access}`
       if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01'
-      headers['user-agent'] = USER_AGENT
+      headers['user-agent'] = minimaxUserAgent()
 
       const res = await fetchFn(url, {
         method: req.method,
@@ -733,7 +751,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
 
       const fetchRemains = async (path: string) => resolveFetchFn()(`${apiOrigin}${path}`, {
-        headers: { Authorization: `Bearer ${current.access}`, Accept: 'application/json', 'User-Agent': USER_AGENT },
+        headers: { Authorization: `Bearer ${current.access}`, Accept: 'application/json', 'User-Agent': minimaxUserAgent() },
         signal,
         redirect: 'error',
       })

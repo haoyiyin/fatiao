@@ -67,6 +67,10 @@ let providersList = []
 let quotasMap = {}
 let eventListeners = []
 let sharingSnapshot = null
+let runtimePolicyStatus = {
+  ok: true,
+  value: { policyVersion: 0, source: 'default', versionGate: { status: 'ok', currentVersion: '3.7.0' } },
+}
 let sharingSetEnabledHandler = async () => ({ ok: true })
 let sharingSetProviderPausedHandler = async () => ({ ok: true })
 let sharingSetProviderLimitsHandler = async () => ({ ok: true })
@@ -105,6 +109,10 @@ globalThis.window = {
     modelAuthListOAuthProviders: async () => {
       calls.push({ method: 'listOAuthProviders' })
       return { ok: true, value: { providers: providersList } }
+    },
+    modelAuthGetRuntimePolicyStatus: async () => {
+      calls.push({ method: 'modelAuthGetRuntimePolicyStatus' })
+      return runtimePolicyStatus
     },
     modelAuthOAuthQuotas: async (subscribe) => {
       calls.push({ method: 'quotas', subscribe })
@@ -3528,6 +3536,210 @@ console.log('\n[F16] Issue #131 — per-model sharing picker UI')
   providersList = []
   quotasMap = {}
   sharingSnapshot = null
+}
+
+console.log('\n[F17] Lane 2B runtime policy version gate banners + policyDisabled notices')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  const mountFresh = async (loc = 'en') => {
+    setLocale(loc)
+    let tr = await mount()
+    await tick()
+    tr = render()
+    return tr
+  }
+  const rowTreeOf = (tr, providerId) => {
+    const row = elements(tr).find((n) => n.props?.['data-ft-oauth-row'] === providerId)
+    return row ? walk(row) : []
+  }
+  const sharingGate = (status, extra = {}) => ({ status, currentVersion: '3.7.0', ...extra })
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = defaultSharingSnapshot({ versionGate: sharingGate('ok') })
+  runtimePolicyStatus = { ok: true, value: { policyVersion: 1, source: 'default', versionGate: sharingGate('ok') } }
+  let gateTree = await mountFresh('en')
+  check('[F17] ok version gate renders no banner',
+    byProp(gateTree, 'data-ft-version-gate', 'blocked').length === 0 &&
+      byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 0)
+
+  // Signed-out user still sees update_available from the flat runtime-policy status
+  // endpoint even when sharing is not enabled / no sharing snapshot gate exists.
+  providersList = []
+  sharingSnapshot = defaultSharingSnapshot({ versionGate: undefined })
+  runtimePolicyStatus = {
+    ok: true,
+    value: {
+      policyVersion: 12,
+      source: 'http',
+      versionGate: sharingGate('update_available', {
+        recommendedVersion: '3.8.0',
+        noticeZh: '中文自定义提示',
+        noticeEn: 'English custom notice',
+      }),
+    },
+  }
+  calls.length = 0
+  gateTree = await mountFresh('en')
+  const updateBanner = byProp(gateTree, 'data-ft-version-gate', 'update_available')
+  check('[F17] signed-out user receives update_available via modelAuthGetRuntimePolicyStatus',
+    byProp(gateTree, 'data-ft-fatiao-signed-out', '1').length >= 1 &&
+      calls.some((c) => c.method === 'modelAuthGetRuntimePolicyStatus') &&
+      updateBanner.length === 1 &&
+      updateBanner[0]?.props?.role === 'status' &&
+      texts(walk(updateBanner[0])).join(' ').includes(t('en', 'oauth.sharing.versionGateUpdateAvailable', { recommendedVersion: '3.8.0' })) &&
+      texts(walk(updateBanner[0])).join(' ').includes('3.8.0') &&
+      texts(walk(updateBanner[0])).join(' ').includes('Steam') &&
+      texts(walk(updateBanner[0])).join(' ').includes('Fatiao Agent'),
+    JSON.stringify(texts(walk(updateBanner[0] ?? { children: [] })).join(' ')))
+  const updateNoticeEl = byProp(gateTree, 'data-ft-version-gate-notice', '1')
+  check('[F17] custom notice selects en for en locale', updateNoticeEl.length === 1 &&
+    texts(walk(updateNoticeEl[0])).join('') === 'English custom notice',
+    JSON.stringify(texts(walk(updateNoticeEl[0] ?? { children: [] })).join('')))
+
+  // zh locale picks the zh custom notice.
+  gateTree = await mountFresh('zh')
+  const zhUpdateBanner = byProp(gateTree, 'data-ft-version-gate', 'update_available')
+  const zhUpdateNotice = byProp(gateTree, 'data-ft-version-gate-notice', '1')
+  check('[F17] custom notice selects zh for zh locale and renders localized copy',
+    zhUpdateBanner.length === 1 &&
+      texts(walk(zhUpdateBanner[0])).join(' ').includes(t('zh', 'oauth.sharing.versionGateUpdateAvailable', { recommendedVersion: '3.8.0' })) &&
+      texts(walk(zhUpdateBanner[0])).join(' ').includes('Fatiao Agent') &&
+      texts(walk(zhUpdateBanner[0])).join(' ').includes('Steam') &&
+      zhUpdateNotice.length === 1 &&
+      texts(walk(zhUpdateNotice[0])).join('') === '中文自定义提示',
+    JSON.stringify(texts(walk(zhUpdateBanner[0] ?? { children: [] })).join(' ')))
+
+  // Live runtime-policy-updated event refreshes the gate from the flat endpoint.
+  runtimePolicyStatus = {
+    ok: true,
+    value: {
+      policyVersion: 13,
+      source: 'ws',
+      versionGate: sharingGate('blocked', {
+        currentVersion: '3.6.0',
+        minSharingVersion: '3.7.0',
+        noticeZh: '请更新',
+        noticeEn: 'Please update',
+      }),
+    },
+  }
+  setLocale('en')
+  const callsBeforeEvent = calls.filter((c) => c.method === 'modelAuthGetRuntimePolicyStatus').length
+  for (const l of eventListeners.slice()) l({ type: 'runtime-policy-updated', versionGate: runtimePolicyStatus.value.versionGate })
+  await tick()
+  gateTree = render()
+  const blockedBanner = byProp(gateTree, 'data-ft-version-gate', 'blocked')
+  const blockedNotice = byProp(gateTree, 'data-ft-version-gate-notice', '1')
+  check('[F17] runtime-policy-updated event refreshes into blocked banner',
+    calls.filter((c) => c.method === 'modelAuthGetRuntimePolicyStatus').length > callsBeforeEvent &&
+      blockedBanner.length === 1 &&
+      blockedBanner[0]?.props?.role === 'alert' &&
+      texts(walk(blockedBanner[0])).join(' ').includes(t('en', 'oauth.sharing.versionGateBlocked', { currentVersion: '3.6.0', minSharingVersion: '3.7.0' })) &&
+      texts(walk(blockedBanner[0])).join(' ').includes('Steam') &&
+      blockedNotice.length === 1 &&
+      texts(walk(blockedNotice[0])).join('') === 'Please update' &&
+      byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 0,
+    JSON.stringify(texts(walk(blockedBanner[0] ?? { children: [] })).join(' ')))
+
+  // fatiaoai_sharing_changed also refreshes the runtime-policy gate even when
+  // the sharing snapshot itself carries no versionGate.
+  providersList = []
+  sharingSnapshot = defaultSharingSnapshot({ versionGate: undefined })
+  runtimePolicyStatus = { ok: true, value: { policyVersion: 1, source: 'default', versionGate: sharingGate('ok') } }
+  gateTree = await mountFresh('en')
+  check('[F17] baseline ok gate before sharing-changed event',
+    byProp(gateTree, 'data-ft-version-gate', 'blocked').length === 0 &&
+      byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 0)
+  runtimePolicyStatus = {
+    ok: true,
+    value: { policyVersion: 14, source: 'http', versionGate: sharingGate('update_available', { recommendedVersion: '3.9.0' }) },
+  }
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await tick()
+  gateTree = render()
+  check('[F17] fatiaoai_sharing_changed refreshes modelAuthGetRuntimePolicyStatus',
+    byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 1 &&
+      texts(walk(byProp(gateTree, 'data-ft-version-gate', 'update_available')[0])).join(' ').includes('3.9.0'),
+    JSON.stringify(texts(gateTree).join(' ')))
+
+  // Merge rule: a server-side blocked runtime gate overrides an update_available sharing gate.
+  sharingSnapshot = defaultSharingSnapshot({
+    versionGate: sharingGate('update_available', { recommendedVersion: '3.8.0' }),
+  })
+  runtimePolicyStatus = {
+    ok: true,
+    value: { policyVersion: 15, source: 'ws', versionGate: sharingGate('blocked', { currentVersion: '3.6.0', minSharingVersion: '3.7.0' }) },
+  }
+  gateTree = await mountFresh('en')
+  check('[F17] merge prefers runtime blocked over sharing update_available',
+    byProp(gateTree, 'data-ft-version-gate', 'blocked').length === 1 &&
+      byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 0,
+    JSON.stringify({ blocked: byProp(gateTree, 'data-ft-version-gate', 'blocked').length, update: byProp(gateTree, 'data-ft-version-gate', 'update_available').length }))
+  sharingSnapshot = defaultSharingSnapshot({
+    versionGate: sharingGate('blocked', { currentVersion: '3.6.0', minSharingVersion: '3.7.0' }),
+  })
+  runtimePolicyStatus = { ok: true, value: { policyVersion: 16, source: 'http', versionGate: sharingGate('update_available', { recommendedVersion: '3.8.0' }) } }
+  gateTree = await mountFresh('en')
+  check('[F17] merge keeps sharing blocked when runtime gate is update_available',
+    byProp(gateTree, 'data-ft-version-gate', 'blocked').length === 1 &&
+      byProp(gateTree, 'data-ft-version-gate', 'update_available').length === 0)
+
+  // policyDisabled notice/badge in provider sharing rows.
+  providersList = [
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
+    { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+  ]
+  sharingSnapshot = defaultSharingSnapshot({
+    versionGate: sharingGate('ok'),
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m1'], policyDisabled: true },
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m2'] },
+    ],
+  })
+  runtimePolicyStatus = { ok: true, value: { policyVersion: 1, source: 'default', versionGate: sharingGate('ok') } }
+  gateTree = await mountFresh('en')
+  const deepseekRowTree = rowTreeOf(gateTree, 'deepseek-oauth')
+  const kimiRowTree = rowTreeOf(gateTree, 'kimi-oauth')
+  const policyNotice = byProp(deepseekRowTree, 'data-ft-sharing-policy-disabled', '1')
+  const policyBadge = byProp(deepseekRowTree, 'data-ft-sharing-policy-badge', '1')
+  const policyControl = byProp(deepseekRowTree, 'data-ft-sharing-provider-control', 'deepseek-oauth')[0]
+  check('[F17] policyDisabled provider row renders localized policy-maintenance notice',
+    policyNotice.length === 1 &&
+      policyNotice[0]?.props?.role === 'status' &&
+      texts(walk(policyNotice[0])).join('') === t('en', 'oauth.sharing.policyDisabledNotice') &&
+      texts(walk(policyNotice[0])).join('').includes('Fatiao AI') &&
+      texts(walk(policyNotice[0])).join('').includes('temporarily paused'),
+    JSON.stringify(texts(walk(policyNotice[0] ?? { children: [] })).join('')))
+  check('[F17] policyDisabled provider badge/tooltip reflect platform maintenance',
+    policyBadge.length === 1 &&
+      texts(walk(policyBadge[0])).join('') === t('en', 'oauth.sharing.policyDisabledBadge') &&
+      policyControl?.props?.title === t('en', 'oauth.sharing.policyDisabledTooltip'),
+    JSON.stringify({ badge: texts(walk(policyBadge[0] ?? { children: [] })).join(''), title: policyControl?.props?.title }))
+  check('[F17] non-policyDisabled provider row renders no policy notice/badge',
+    byProp(kimiRowTree, 'data-ft-sharing-policy-disabled', '1').length === 0 &&
+      byProp(kimiRowTree, 'data-ft-sharing-policy-badge', '1').length === 0)
+
+  // zh localization of policy notice.
+  gateTree = await mountFresh('zh')
+  const zhPolicyNotice = byProp(rowTreeOf(gateTree, 'deepseek-oauth'), 'data-ft-sharing-policy-disabled', '1')
+  check('[F17] policyDisabled notice is localized in zh',
+    zhPolicyNotice.length === 1 &&
+      texts(walk(zhPolicyNotice[0])).join('') === t('zh', 'oauth.sharing.policyDisabledNotice') &&
+      texts(walk(zhPolicyNotice[0])).join('').includes('Fatiao AI'),
+    JSON.stringify(texts(walk(zhPolicyNotice[0] ?? { children: [] })).join('')))
+
+  delete window.api.modelAuthGetRuntimePolicyStatus
+  delete window.api.modelAuthSharingGetStatus
+  providersList = []
+  quotasMap = {}
+  sharingSnapshot = null
+  runtimePolicyStatus = { ok: true, value: { policyVersion: 0, source: 'default', versionGate: sharingGate('ok') } }
+  setLocale('en')
 }
 
 console.log('\n=== SUMMARY ===')

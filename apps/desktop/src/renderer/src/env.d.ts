@@ -617,6 +617,7 @@ interface FatiaoSharingProviderItem {
   autoPauseReason?: string
   autoResumeAt?: string
   downgrade?: ChatgptDowngradeStatus
+  policyDisabled?: boolean
 }
 
 type FatiaoSharingGiftCardStatus = 'active' | 'redeemed' | 'voided'
@@ -684,6 +685,15 @@ interface FatiaoSharingTransferItem {
   createdAt: string
 }
 
+interface FatiaoDesktopVersionGateStatus {
+  status: 'ok' | 'update_available' | 'blocked'
+  currentVersion: string
+  recommendedVersion?: string
+  minSharingVersion?: string
+  noticeZh?: string
+  noticeEn?: string
+}
+
 interface FatiaoSharingStatusSnapshot {
   fatiaoSignedIn: boolean
   desktopSharingEnabled: boolean
@@ -699,6 +709,8 @@ interface FatiaoSharingStatusSnapshot {
   emailBound?: boolean
   chatgptDowngrade?: ChatgptDowngradeStatus
   giftCards?: FatiaoSharingGiftCardItem[]
+  versionGate?: FatiaoDesktopVersionGateStatus
+  policyVersion?: number
   error?: string
 }
 
@@ -882,6 +894,8 @@ interface Window {
     onWindowMaximizedChanged: (cb: (payload: { maximized: boolean }) => void) => (() => void)
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
+    modelAuthGetRuntimePolicyStatus: () => Promise<unknown>
+    getRuntimePolicyStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
     modelAuthFatiaoAiPublicCatalog?: (opts?: { refresh?: boolean }) => Promise<unknown>
     modelAuthListOAuthProviders: () => Promise<unknown>

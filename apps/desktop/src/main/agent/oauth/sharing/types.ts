@@ -1,3 +1,5 @@
+import { getActiveDesktopRuntimePolicy } from '../runtimePolicy'
+
 /**
  * FatiaoAI desktop model-sharing DTOs (Lane B1).
  *
@@ -39,7 +41,32 @@ export type ProviderLimitBounds = {
   maxRpm: number
 }
 
+function activeProviderLimitRule(providerId?: string): {
+  defaultConcurrency: number
+  maxConcurrency: number
+  defaultRpm: number
+  maxRpm: number
+} | undefined {
+  try {
+    const limits = getActiveDesktopRuntimePolicy().sharing.providerLimits
+    if (providerId && Object.prototype.hasOwnProperty.call(limits, providerId)) return limits[providerId]
+    if (Object.prototype.hasOwnProperty.call(limits, 'default')) return limits.default
+  } catch {
+    // fall back to built-in constants below
+  }
+  return undefined
+}
+
 export function providerLimitBounds(providerId: string): ProviderLimitBounds {
+  const rule = activeProviderLimitRule(providerId)
+  if (rule) {
+    return {
+      minConcurrency: MIN_PROVIDER_MAX_CONCURRENCY,
+      maxConcurrency: Math.max(MIN_PROVIDER_MAX_CONCURRENCY, Math.trunc(rule.maxConcurrency)),
+      minRpm: MIN_PROVIDER_MAX_RPM,
+      maxRpm: Math.max(MIN_PROVIDER_MAX_RPM, Math.trunc(rule.maxRpm)),
+    }
+  }
   if (providerId === 'deepseek-oauth') {
     return {
       minConcurrency: MIN_PROVIDER_MAX_CONCURRENCY,
@@ -57,6 +84,13 @@ export function providerLimitBounds(providerId: string): ProviderLimitBounds {
 }
 
 export function defaultProviderSharingLimits(providerId?: string): ProviderSharingLimits {
+  const rule = activeProviderLimitRule(providerId)
+  if (rule) {
+    return {
+      maxConcurrency: Math.max(1, Math.trunc(rule.defaultConcurrency)),
+      maxRpm: Math.max(1, Math.trunc(rule.defaultRpm)),
+    }
+  }
   if (providerId && Object.prototype.hasOwnProperty.call(PROVIDER_DEFAULT_SHARING_LIMITS, providerId)) {
     return { ...PROVIDER_DEFAULT_SHARING_LIMITS[providerId] }
   }
@@ -123,6 +157,7 @@ export type FatiaoSharingProviderItem = {
   autoPauseReason?: string
   autoResumeAt?: string
   downgrade?: ChatgptDowngradeStatus
+  policyDisabled?: boolean
 }
 
 export type FatiaoSharingGiftCardStatus = 'active' | 'redeemed' | 'voided'
@@ -230,6 +265,15 @@ export type RemoteDesiredConfigPayload = {
   desiredConfig: DesktopSharingConfig
 }
 
+export type FatiaoDesktopVersionGateStatus = {
+  status: 'ok' | 'update_available' | 'blocked'
+  currentVersion: string
+  recommendedVersion?: string
+  minSharingVersion?: string
+  noticeZh?: string
+  noticeEn?: string
+}
+
 export type FatiaoSharingStatusSnapshot = {
   fatiaoSignedIn: boolean
   desktopSharingEnabled: boolean
@@ -245,6 +289,8 @@ export type FatiaoSharingStatusSnapshot = {
   emailBound?: boolean
   giftCards?: FatiaoSharingGiftCardItem[]
   chatgptDowngrade?: ChatgptDowngradeStatus
+  versionGate?: FatiaoDesktopVersionGateStatus
+  policyVersion?: number
   error?: string
 }
 
