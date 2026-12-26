@@ -18,6 +18,7 @@ import {
   ACP_EMPTY_REPLY_PROMPT,
   ACP_TOOL_OFF_PROMPT,
   classifyAcpLogLine,
+  createAcpRetryBannerStripper,
   detectAgyWarningBanner,
   extractRequestedReasoningEffort,
   isAgyContentSafetyLogLine,
@@ -386,7 +387,273 @@ try {
     true
   );
   eq(mightBeLeadingWarningBanner('⚠ Failed to construct executor\nThis is normal prose.'), false);
-  eq(mightBeLeadingWarningBanner(`⚠ ${'x'.repeat(410)}`), false);
+  eq(mightBeLeadingWarningBanner(`⚠ ${'x'.repeat(410)}`), true);
+  eq(mightBeLeadingWarningBanner(`⚠ ${'x'.repeat(780)}`), false);
+  eq(mightBeLeadingWarningBanner("⚠ You've reached your Google AI Ultra"), true);
+  eq(mightBeLeadingWarningBanner('⚠ 5-hour Gemini usage limit reached'), true);
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nAdd AI credits: https://exa"
+    ),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nAdd AI credits: "
+    ),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nError ID: abc-"
+    ),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nError ID: abc-123\nResets in 3 hou"
+    ),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ 5-hour Gemini usage limit reached\nUpgrade to AI Ultra: https://"
+    ),
+    true
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nThis is normal prose."
+    ),
+    false
+  );
+  eq(
+    mightBeLeadingWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nAdd AI credits: hello"
+    ),
+    false
+  );
+
+  // -------------------------------------------------------------------------
+  // Plan quota banners: agy >= 1.6.0 warning endings + metadata tails
+  // -------------------------------------------------------------------------
+  const planQuotaCases = [
+    "⚠ You've reached your Google AI Ultra quota limit",
+    '⚠ You have reached your 5-hour Gemini usage limit',
+    "⚠ You've reached your Pro plan quota limit",
+    '⚠ You have reached your Google AI Ultra usage limit. Upgrade to AI Ultra'
+  ];
+  for (const text of planQuotaCases) {
+    const detected = detectAgyWarningBanner(text);
+    check(detected, `expected plan quota banner for ${text}`);
+    eq(detected.status, 429, `plan quota status for ${text}`);
+    eq(detected.code, 'E_ACP_RATE_LIMITED', `plan quota code for ${text}`);
+    eq(detected.retryable, true, `plan quota retryable for ${text}`);
+    eq(detected.message, text, `plan quota message for ${text}`);
+  }
+  const planWithTail = detectAgyWarningBanner(
+    "⚠ You've reached your Google AI Ultra quota limit.\nAdd AI credits: https://example.com/credits\nUpgrade to AI Ultra: https://example.com/upgrade\nError ID: 7f3c-92ab\nResets in 3 hours."
+  );
+  check(planWithTail, 'plan quota banner with link/Error ID/Resets tail should parse');
+  eq(planWithTail.status, 429);
+  eq(planWithTail.code, 'E_ACP_RATE_LIMITED');
+  eq(planWithTail.message, "⚠ You've reached your Google AI Ultra quota limit.");
+  eq(
+    detectAgyWarningBanner(
+      "⚠ You've reached your Google AI Ultra quota limit\nThis is normal model prose."
+    ),
+    null
+  );
+  eq(detectAgyWarningBanner("⚠ You've reached your quota"), null);
+  eq(detectAgyWarningBanner("⚠ You reached your quota limit"), null);
+
+  // -------------------------------------------------------------------------
+  // createAcpRetryBannerStripper: stream retry-noise stripping
+  // -------------------------------------------------------------------------
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input =
+      '⚠ Attempt 1 failed: upstream timeout\nvisible reply';
+    eq(stripper.push(input), 'visible reply');
+    eq(stripper.flush(), '');
+    const signal = stripper.signals();
+    eq(signal.attemptDetails, ['⚠ Attempt 1 failed: upstream timeout']);
+    eq(signal.invalidOutputSeen, false);
+    eq(signal.capOrMalformedRetriesSeen, 0);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    eq(stripper.push('first line\n⚠ Attempt 2 failed: bad\nnext'), 'first line\nnext');
+    eq(stripper.flush(), '');
+    eq(stripper.signals().attemptDetails.length, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const prose = 'The warning says ⚠ Attempt 1 failed: not at line start';
+    eq(stripper.push(prose), prose);
+    eq(stripper.flush(), '');
+    eq(stripper.signals().attemptDetails.length, 0);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    eq(
+      stripper.push('⚠ Model produced invalid output (truncated)\nHello'),
+      'Hello'
+    );
+    eq(stripper.flush(), '');
+    check(stripper.signals().invalidOutputSeen, 'invalid output signal set');
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const prose = 'note ⚠ Model produced invalid output';
+    eq(stripper.push(prose), prose);
+    eq(stripper.flush(), '');
+    eq(stripper.signals().invalidOutputSeen, false);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      '⚠ Your previous response was cut off due to token limit.',
+      'Please continue from where you left off.',
+      'Retries remaining: 2.',
+      'Here is the answer.'
+    ].join('\n');
+    eq(stripper.push(input), 'Here is the answer.');
+    eq(stripper.flush(), '');
+    eq(stripper.signals().capOrMalformedRetriesSeen, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      '⚠ Your previous response contained an improperly formatted function call.',
+      'Please retry with a valid call.',
+      'Visible text'
+    ].join('\n');
+    eq(stripper.push(input), 'Visible text');
+    eq(stripper.flush(), '');
+    eq(stripper.signals().capOrMalformedRetriesSeen, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      '⚠ Your previous response contained an improperly formatted function call.',
+      'Please try again.',
+      'Retries remaining: 3',
+      'OK'
+    ].join('\n');
+    eq(stripper.push(input), 'OK');
+    eq(stripper.flush(), '');
+    eq(stripper.signals().capOrMalformedRetriesSeen, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      '⚠ Attempt 1 failed: transient',
+      '⚠ Attempt 2 failed: transient',
+      '⚠ Model produced invalid output due to schema',
+      '⚠ Your previous response was cut off.',
+      'Please continue.',
+      'Retries remaining: 1.',
+      'final answer'
+    ].join('\n');
+    eq(stripper.push(input), 'final answer');
+    eq(stripper.flush(), '');
+    const signal = stripper.signals();
+    eq(signal.attemptDetails.length, 2);
+    eq(signal.invalidOutputSeen, true);
+    eq(signal.capOrMalformedRetriesSeen, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const fatal =
+      "⚠ You've reached your Google AI Ultra quota limit\nAdd AI credits: https://example.com/credits\nError ID: abc-123";
+    let output = '';
+    for (let i = 0; i < fatal.length; i++) {
+      output += stripper.push(fatal[i]);
+    }
+    output += stripper.flush();
+    eq(output, fatal);
+    const detected = detectAgyWarningBanner(output);
+    check(detected, 'fatal banner still detectable after stripper pass-through');
+    eq(detected.status, 429);
+    eq(detected.code, 'E_ACP_RATE_LIMITED');
+    eq(stripper.signals().attemptDetails.length, 0);
+    eq(stripper.signals().invalidOutputSeen, false);
+    eq(stripper.signals().capOrMalformedRetriesSeen, 0);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      'first normal text',
+      '⚠ Attempt 1 failed: x',
+      "⚠ You've reached your Google AI Ultra quota limit",
+      'Add AI credits: https://example.com/credits',
+      'Error ID: id-1',
+      'After'
+    ].join('\n');
+    const expected = [
+      'first normal text',
+      "⚠ You've reached your Google AI Ultra quota limit",
+      'Add AI credits: https://example.com/credits',
+      'Error ID: id-1',
+      'After'
+    ].join('\n');
+    let output = '';
+    for (let i = 0; i < input.length; i++) {
+      output += stripper.push(input[i]);
+    }
+    output += stripper.flush();
+    eq(output, expected);
+    eq(stripper.signals().attemptDetails.length, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = [
+      '⚠ Attempt 1 failed: transient',
+      'hello',
+      '⚠ Your previous response was cut off.',
+      'Please continue.',
+      'Retries remaining: 2.',
+      'tail'
+    ].join('\n');
+    let output = '';
+    for (let i = 0; i < input.length; i++) {
+      output += stripper.push(input[i]);
+    }
+    output += stripper.flush();
+    eq(output, 'hello\ntail');
+    eq(stripper.signals().attemptDetails.length, 1);
+    eq(stripper.signals().capOrMalformedRetriesSeen, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const prose = 'I saw ⚠ Attempt 1 failed: thing here';
+    let output = '';
+    for (let i = 0; i < prose.length; i++) {
+      output += stripper.push(prose[i]);
+    }
+    output += stripper.flush();
+    eq(output, prose);
+    eq(stripper.signals().attemptDetails.length, 0);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    eq(stripper.push('⚠ Attempt 1 failed: no newline'), '');
+    eq(stripper.flush(), '');
+    eq(stripper.signals().attemptDetails.length, 1);
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    const input = "hello\n⚠ You've reached your Google";
+    eq(stripper.push(input), input);
+    eq(stripper.flush(), '');
+  }
+  {
+    const stripper = createAcpRetryBannerStripper();
+    eq(stripper.push('⚠ Att'), '');
+    eq(stripper.flush(), '⚠ Att');
+    eq(stripper.signals().attemptDetails.length, 0);
+  }
 
   // -------------------------------------------------------------------------
   // extractRequestedReasoningEffort

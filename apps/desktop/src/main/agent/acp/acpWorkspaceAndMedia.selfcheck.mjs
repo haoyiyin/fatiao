@@ -26,10 +26,20 @@ import {
   writeAcpWorkspaceFiles
 } from './acpWorkspace.ts';
 import {
+  ACP_EARLIER_IMAGE_OMITTED_NOTE,
+  DEFAULT_ACP_EARLIER_IMAGE_BYTES,
+  DEFAULT_ACP_EARLIER_IMAGE_COUNT,
+  DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES,
+  DEFAULT_ACP_PROMPT_MEDIA_SHARE,
   MAX_ACP_IMAGE_BYTES,
   MAX_ACP_TEXT_DOCUMENT_BYTES,
   buildAcpPromptBlocks,
+  decodedBase64ByteLength,
+  detectAcpMediaLimitError,
+  detectAcpUndecodableImageError,
   extractMessageImages,
+  fitAcpPromptMedia,
+  leaveOutUndecodableImages,
   sniffImageMime
 } from './acpPromptContent.ts';
 import { buildPromptText } from './acpSessionPool.ts';
@@ -374,6 +384,182 @@ try {
   check(pdfText.includes('report.pdf'), pdfText);
   check(pdfText.includes('is not a text document'), pdfText);
   check(!pdfText.includes('%PDF-1.4'), 'binary PDF bytes not inlined');
+
+  // -------------------------------------------------------------------------
+  // Prompt media budget: decoded length, 30 MiB / 24 MiB fitting, earlier
+  // image caps, undecodable image omission, and error detection
+  // -------------------------------------------------------------------------
+  eq(DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES, 30 * 1024 * 1024);
+  eq(DEFAULT_ACP_PROMPT_MEDIA_SHARE, 0.8);
+  eq(DEFAULT_ACP_EARLIER_IMAGE_COUNT, 3);
+  eq(DEFAULT_ACP_EARLIER_IMAGE_BYTES, 4 * 1024 * 1024);
+  eq(ACP_EARLIER_IMAGE_OMITTED_NOTE, '[an earlier image, not attached again]');
+
+  eq(decodedBase64ByteLength(''), 0);
+  eq(decodedBase64ByteLength('   '), 0);
+  for (const length of [0, 1, 2, 3, 4, 5, 10, 255, 4096]) {
+    const encoded = Buffer.alloc(length, 0x61).toString('base64');
+    eq(decodedBase64ByteLength(encoded), length, `decoded length ${length}`);
+    eq(decodedBase64ByteLength(`  ${encoded}\n`), length, `trimmed length ${length}`);
+  }
+
+  const makeImageBlock = (size, mimeType = 'image/png') => ({
+    type: 'image',
+    mimeType,
+    data: Buffer.alloc(size, 0x62 + (size % 20)).toString('base64')
+  });
+  {
+    const earlierOld = makeImageBlock(10);
+    const earlierMid = makeImageBlock(20);
+    const earlierNew = makeImageBlock(30);
+    const current = makeImageBlock(40);
+    const blocks = [
+      { type: 'text', text: 'old' },
+      earlierOld,
+      { type: 'text', text: 'mid' },
+      earlierMid,
+      earlierNew,
+      { type: 'text', text: 'current' },
+      current
+    ];
+    const fit = fitAcpPromptMedia(blocks, {
+      currentTurnImageCount: 1,
+      maxEarlierImages: 2,
+      maxEarlierImageBytes: 1000,
+      maxTotalBytes: 1000
+    });
+    eq(fit.droppedEarlierImages, 1);
+    eq(fit.droppedCurrentImages, 0);
+    eq(fit.totalImageBytes, 20 + 30 + 40);
+    eq(fit.blocks[0], { type: 'text', text: 'old' });
+    eq(fit.blocks[1], {
+      type: 'text',
+      text: ACP_EARLIER_IMAGE_OMITTED_NOTE
+    });
+    eq(fit.blocks[3], earlierMid);
+    eq(fit.blocks[4], earlierNew);
+    eq(fit.blocks[5], { type: 'text', text: 'current' });
+    eq(fit.blocks[6], current);
+  }
+
+  {
+    const blocks = [makeImageBlock(30), makeImageBlock(30), makeImageBlock(30)];
+    const fit = fitAcpPromptMedia(blocks, {
+      maxEarlierImages: 3,
+      maxEarlierImageBytes: 50,
+      maxTotalBytes: 1000
+    });
+    eq(fit.droppedEarlierImages, 2);
+    eq(fit.droppedCurrentImages, 0);
+    eq(fit.totalImageBytes, 30);
+    eq(fit.blocks[0], { type: 'text', text: ACP_EARLIER_IMAGE_OMITTED_NOTE });
+    eq(fit.blocks[1], { type: 'text', text: ACP_EARLIER_IMAGE_OMITTED_NOTE });
+    eq(fit.blocks[2], blocks[2]);
+  }
+
+  {
+    const earlier = makeImageBlock(10);
+    const currentOlder = makeImageBlock(60);
+    const currentNewest = makeImageBlock(60);
+    const fit = fitAcpPromptMedia([earlier, currentOlder, currentNewest], {
+      currentTurnImageCount: 2,
+      maxEarlierImages: 3,
+      maxEarlierImageBytes: 1000,
+      maxTotalBytes: 100
+    });
+    eq(fit.droppedEarlierImages, 0);
+    eq(fit.droppedCurrentImages, 1);
+    eq(fit.totalImageBytes, 70);
+    eq(fit.blocks[0], earlier);
+    eq(fit.blocks[1], {
+      type: 'text',
+      text: '[an image was omitted because total inline media exceeded the limit]'
+    });
+    eq(fit.blocks[2], currentNewest);
+  }
+
+  {
+    const blocks = [
+      { type: 'text', text: 'a' },
+      makeImageBlock(150),
+      { type: 'text', text: 'b' }
+    ];
+    const fit = fitAcpPromptMedia(blocks, {
+      currentTurnImageCount: 5,
+      maxTotalBytes: 100
+    });
+    eq(fit.droppedEarlierImages, 0);
+    eq(fit.droppedCurrentImages, 1);
+    eq(fit.totalImageBytes, 0);
+    eq(fit.blocks[1], {
+      type: 'text',
+      text: '[an image was omitted because total inline media exceeded the limit]'
+    });
+    eq(fit.blocks[0], blocks[0]);
+    eq(fit.blocks[2], blocks[2]);
+  }
+
+  {
+    const textBlocks = [
+      { type: 'text', text: 'one' },
+      { type: 'text', text: 'two' }
+    ];
+    const fit = fitAcpPromptMedia(textBlocks);
+    eq(fit, {
+      blocks: textBlocks,
+      totalImageBytes: 0,
+      droppedEarlierImages: 0,
+      droppedCurrentImages: 0
+    });
+    eq(fitAcpPromptMedia([], {}).blocks, []);
+  }
+
+  {
+    const keepImage = makeImageBlock(12, 'image/png');
+    const dropImage = makeImageBlock(24, 'image/jpeg');
+    const dropSha = createHash('sha256')
+      .update(Buffer.from(dropImage.data, 'base64'))
+      .digest('hex');
+    const textBlock = { type: 'text', text: 'keep me' };
+    const result = leaveOutUndecodableImages(
+      [textBlock, keepImage, dropImage],
+      new Set([dropSha])
+    );
+    eq(result.omittedCount, 1);
+    eq(result.blocks[0], textBlock);
+    eq(result.blocks[1], keepImage);
+    eq(result.blocks[2], {
+      type: 'text',
+      text: '[An image (image/jpeg) was here; it could not be decoded and was omitted]'
+    });
+    const none = leaveOutUndecodableImages([keepImage], new Set());
+    eq(none.omittedCount, 0);
+    eq(none.blocks, [keepImage]);
+  }
+
+  eq(detectAcpMediaLimitError('Invalid prompt: total inline media exceeds 30 MB limit'), {
+    limitBytes: 30 * 1024 * 1024
+  });
+  eq(detectAcpMediaLimitError('TOTAL INLINE MEDIA EXCEEDS 64 MB LIMIT rejected'), {
+    limitBytes: 64 * 1024 * 1024
+  });
+  eq(detectAcpMediaLimitError('total inline media exceeds limit'), null);
+  eq(detectAcpMediaLimitError('some unrelated upstream error'), null);
+
+  eq(detectAcpUndecodableImageError('Invalid prompt: prompt[2]: failed to decode image'), {
+    promptIndex: 2
+  });
+  eq(detectAcpUndecodableImageError('Invalid prompt: prompt[0]: unsupported image format'), {
+    promptIndex: 0
+  });
+  eq(detectAcpUndecodableImageError('Invalid prompt: prompt[5]: image data is corrupt'), {
+    promptIndex: 5
+  });
+  eq(detectAcpUndecodableImageError('failed to decode image'), {});
+  eq(detectAcpUndecodableImageError('image could not be decoded'), {});
+  eq(detectAcpUndecodableImageError('Invalid prompt: prompt[1]: missing text field'), null);
+  eq(detectAcpUndecodableImageError('Invalid prompt: prompt[3]: image count exceeds limit'), null);
+  eq(detectAcpUndecodableImageError(''), null);
 
   // -------------------------------------------------------------------------
   // Workspace files + generated hook gate

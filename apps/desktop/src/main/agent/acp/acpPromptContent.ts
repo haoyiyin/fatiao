@@ -19,6 +19,171 @@ export type ExtractedMessageImage = {
 export const MAX_ACP_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_ACP_TEXT_DOCUMENT_BYTES = 2 * 1024 * 1024;
 
+export const DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES = 30 * 1024 * 1024;
+export const DEFAULT_ACP_PROMPT_MEDIA_SHARE = 0.8;
+export const DEFAULT_ACP_EARLIER_IMAGE_COUNT = 3;
+export const DEFAULT_ACP_EARLIER_IMAGE_BYTES = 4 * 1024 * 1024;
+export const ACP_EARLIER_IMAGE_OMITTED_NOTE = '[an earlier image, not attached again]';
+const ACP_CURRENT_IMAGE_OMITTED_NOTE =
+  '[an image was omitted because total inline media exceeded the limit]';
+
+export type FitAcpPromptMediaOptions = {
+  /** Decoded byte budget for the full prompt (defaults to floor(30 MiB * 0.8) = 24 MiB). */
+  maxTotalBytes?: number;
+  /** Number of trailing image blocks treated as current-turn images (always kept if within total budget). */
+  currentTurnImageCount?: number;
+  /** Max earlier (history) images to retain (default 3). */
+  maxEarlierImages?: number;
+  /** Max decoded bytes across earlier (history) images (default 4 MiB). */
+  maxEarlierImageBytes?: number;
+};
+
+export type FitAcpPromptMediaResult = {
+  blocks: AcpPromptBlock[];
+  totalImageBytes: number;
+  droppedEarlierImages: number;
+  droppedCurrentImages: number;
+};
+
+function nonNegativeInteger(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.floor(value));
+}
+
+export function decodedBase64ByteLength(base64Data: string): number {
+  const trimmed = typeof base64Data === 'string' ? base64Data.trim() : '';
+  if (trimmed.length === 0) return 0;
+  let pad = 0;
+  if (trimmed.endsWith('==')) pad = 2;
+  else if (trimmed.endsWith('=')) pad = 1;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - pad);
+}
+
+type AcpPromptImageBlock = Extract<AcpPromptBlock, { type: 'image' }>;
+
+export function fitAcpPromptMedia(
+  blocks: readonly AcpPromptBlock[],
+  opts?: FitAcpPromptMediaOptions
+): FitAcpPromptMediaResult {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const maxTotalBytes = nonNegativeInteger(
+    opts?.maxTotalBytes,
+    Math.floor(DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES * DEFAULT_ACP_PROMPT_MEDIA_SHARE)
+  );
+  const currentTurnImageCount = nonNegativeInteger(opts?.currentTurnImageCount, 0);
+  const maxEarlierImages = nonNegativeInteger(
+    opts?.maxEarlierImages,
+    DEFAULT_ACP_EARLIER_IMAGE_COUNT
+  );
+  const maxEarlierImageBytes = nonNegativeInteger(
+    opts?.maxEarlierImageBytes,
+    DEFAULT_ACP_EARLIER_IMAGE_BYTES
+  );
+
+  const imageIndices: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]?.type === 'image') imageIndices.push(i);
+  }
+
+  const earlierImageTotal = Math.max(0, imageIndices.length - currentTurnImageCount);
+  const replacements = new Map<number, AcpPromptBlock>();
+
+  let currentBytes = 0;
+  let droppedCurrentImages = 0;
+  for (let k = imageIndices.length - 1; k >= earlierImageTotal; k--) {
+    const block = list[imageIndices[k]] as AcpPromptImageBlock;
+    const bytes = decodedBase64ByteLength(block.data);
+    if (currentBytes + bytes <= maxTotalBytes) {
+      currentBytes += bytes;
+    } else {
+      replacements.set(imageIndices[k], { type: 'text', text: ACP_CURRENT_IMAGE_OMITTED_NOTE });
+      droppedCurrentImages++;
+    }
+  }
+
+  let earlierBytes = 0;
+  let earlierKeptCount = 0;
+  let droppedEarlierImages = 0;
+  for (let k = earlierImageTotal - 1; k >= 0; k--) {
+    const block = list[imageIndices[k]] as AcpPromptImageBlock;
+    const bytes = decodedBase64ByteLength(block.data);
+    const keep =
+      earlierKeptCount < maxEarlierImages &&
+      earlierBytes + bytes <= maxEarlierImageBytes &&
+      currentBytes + earlierBytes + bytes <= maxTotalBytes;
+    if (keep) {
+      earlierBytes += bytes;
+      earlierKeptCount++;
+    } else {
+      replacements.set(imageIndices[k], { type: 'text', text: ACP_EARLIER_IMAGE_OMITTED_NOTE });
+      droppedEarlierImages++;
+    }
+  }
+
+  const outBlocks = list.map((block, idx) => replacements.get(idx) ?? block);
+  return {
+    blocks: outBlocks,
+    totalImageBytes: currentBytes + earlierBytes,
+    droppedEarlierImages,
+    droppedCurrentImages
+  };
+}
+
+export function leaveOutUndecodableImages(
+  blocks: readonly AcpPromptBlock[],
+  undecodableSha256s: ReadonlySet<string>
+): { blocks: AcpPromptBlock[]; omittedCount: number } {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const outBlocks: AcpPromptBlock[] = [];
+  let omittedCount = 0;
+  for (const block of list) {
+    if (block && block.type === 'image') {
+      const digest = createHash('sha256')
+        .update(Buffer.from(block.data, 'base64'))
+        .digest('hex');
+      if (undecodableSha256s && undecodableSha256s.has(digest)) {
+        omittedCount++;
+        outBlocks.push({
+          type: 'text',
+          text: `[An image (${block.mimeType || 'image'}) was here; it could not be decoded and was omitted]`
+        });
+        continue;
+      }
+    }
+    outBlocks.push(block);
+  }
+  return { blocks: outBlocks, omittedCount };
+}
+
+export function detectAcpMediaLimitError(errorMessage: string): { limitBytes: number } | null {
+  const text = typeof errorMessage === 'string' ? errorMessage : '';
+  if (!text) return null;
+  const match = /\btotal inline media exceeds (\d+)\s*MB limit\b/i.exec(text);
+  if (!match) return null;
+  const megabytes = Number(match[1]);
+  if (!Number.isFinite(megabytes)) return null;
+  return { limitBytes: megabytes * 1024 * 1024 };
+}
+
+export function detectAcpUndecodableImageError(
+  errorMessage: string
+): { promptIndex?: number } | null {
+  const text = typeof errorMessage === 'string' ? errorMessage : '';
+  if (!text) return null;
+  const scrubbed = text.replace(/\binvalid\s+prompt\b/gi, ' ');
+  const beforeImage =
+    /\b(?:decode|decoding|decoded|corrupt(?:ed)?|invalid|unsupported|undecodable|malformed|unreadable)\b[^\n]{0,80}\bimage(?:s|_url)?\b/i;
+  const afterImage =
+    /\bimage(?:s|_url)?\b[^\n]{0,80}\b(?:decode|decoding|decoded|could\s+not\s+be\s+decoded|failed\s+to\s+decode|corrupt(?:ed)?|invalid|unsupported|undecodable|malformed|unreadable)\b/i;
+  if (!beforeImage.test(scrubbed) && !afterImage.test(scrubbed)) return null;
+  const promptMatch = /\bprompt\[(\d+)\]/i.exec(text);
+  if (promptMatch) {
+    const promptIndex = Number(promptMatch[1]);
+    if (Number.isFinite(promptIndex)) return { promptIndex };
+  }
+  return {};
+}
+
 export function sniffImageMime(
   bytes: Uint8Array
 ): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | null {

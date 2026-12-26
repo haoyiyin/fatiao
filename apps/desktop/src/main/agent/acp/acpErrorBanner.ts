@@ -26,12 +26,64 @@ export const ACP_TOOL_OFF_PROMPT =
   'Your last reply was empty. The built-in tool you called is turned off in this session, so that call did not run. This is not the user refusing access to the project, and there is no need to ask for workspace access or permission. Continue with the tools you were given: make the tool call you need with one of them, or give your answer.';
 
 const AGY_NOTICE_LINE_PATTERNS: readonly RegExp[] = [
-  /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/,
-  /^Error ID: [\w-]+$/
+  /^[A-Z][A-Za-z0-9 ]{0,40}: https:\/\/\S+$/,
+  /^Error ID: [\w-]+$/,
+  /^Resets (?:in |at )?[^\n]{1,60}\.?$/i
+];
+
+const AGY_NOTICE_LINK_LABELS: readonly string[] = [
+  'Add AI credits',
+  'Upgrade to AI Ultra',
+  'Submit Appeal',
+  'Upgrade',
+  'Learn more',
+  'Manage billing',
+  'Get more credits'
 ];
 
 function isAgyNoticeMetadataLine(line: string): boolean {
   return AGY_NOTICE_LINE_PATTERNS.some((pattern) => pattern.test(line));
+}
+
+function isResetContinuationPrefix(line: string): boolean {
+  if (line.length === 0) return true;
+  const lower = line.toLowerCase();
+  const literal = 'resets';
+  const compared = Math.min(lower.length, literal.length);
+  if (lower.slice(0, compared) !== literal.slice(0, compared)) return false;
+  if (lower.length <= literal.length) return true;
+  if (lower[literal.length] !== ' ') return false;
+  return lower.length - literal.length - 1 <= 61;
+}
+
+function isLinkLinePrefix(line: string): boolean {
+  if (line.length === 0) return true;
+  const colon = line.indexOf(':');
+  if (colon >= 0) {
+    const label = line.slice(0, colon);
+    if (!/^[A-Z][A-Za-z0-9 ]{0,40}$/.test(label)) return false;
+    const rest = line.slice(colon + 1);
+    if (rest.length === 0) return true;
+    if (rest[0] !== ' ') return false;
+    const afterSpace = rest.slice(1);
+    if (afterSpace.length === 0) return true;
+    if ('https://'.startsWith(afterSpace)) return true;
+    if (afterSpace.startsWith('https://')) return !/\s/.test(afterSpace);
+    return false;
+  }
+  if (!/^[A-Z][A-Za-z0-9 ]{0,40}$/.test(line)) return false;
+  const lower = line.toLowerCase();
+  return AGY_NOTICE_LINK_LABELS.some((label) => label.toLowerCase().startsWith(lower));
+}
+
+function isAgyNoticeMetadataPrefix(line: string): boolean {
+  if (isAgyNoticeMetadataLine(line)) return true;
+  if (line.length === 0) return true;
+  if ('Error ID: '.startsWith(line)) return true;
+  if (/^Error ID: [\w-]*$/.test(line)) return true;
+  if (isResetContinuationPrefix(line)) return true;
+  if (isLinkLinePrefix(line)) return true;
+  return false;
 }
 
 export function isAgyRateLimitRetryLogLine(line: string): boolean {
@@ -141,6 +193,13 @@ export function detectAgyWarningBanner(text: string): AcpBannerError | null {
   ) {
     return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
   }
+  if (
+    /^⚠\s+You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+\s+){0,6}(?:quota|usage) limit\b/i.test(
+      firstLine
+    )
+  ) {
+    return bannerError(429, 'E_ACP_RATE_LIMITED', firstLine, true);
+  }
   if (/^⚠\s+(?:PERMISSION_DENIED\b|This service has been disabled\b|Verification Required\b)/i.test(firstLine)) {
     return bannerError(403, 'E_ACP_AUTH_REQUIRED', firstLine, false);
   }
@@ -191,16 +250,332 @@ export function mightBeLeadingWarningBanner(buffered: string): boolean {
   const trimmed = raw.replace(/^[\r\n\s]+/, '');
   if (trimmed.length === 0) return raw.length <= 16;
   if (!trimmed.startsWith('⚠')) return false;
-  if (trimmed.length > 400) return false;
+  if (trimmed.length > 768) return false;
 
   const normalized = trimmed.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
-  for (const line of lines.slice(1)) {
-    const candidate = line.trim();
-    if (!candidate) continue;
-    if (!isAgyNoticeMetadataLine(candidate)) return false;
+  if (lines.length > 1) {
+    const completeLines = lines.slice(1, -1);
+    for (const line of completeLines) {
+      const candidate = line.trim();
+      if (!candidate) continue;
+      if (!isAgyNoticeMetadataLine(candidate)) return false;
+    }
+    const tail = lines[lines.length - 1].trim();
+    if (tail && !isAgyNoticeMetadataPrefix(tail)) return false;
   }
   return true;
+}
+
+export type AcpRetryStripperSignal = {
+  attemptDetails: string[];
+  invalidOutputSeen: boolean;
+  capOrMalformedRetriesSeen: number;
+};
+
+export type AcpRetryBannerStripper = {
+  push(chunk: string): string;
+  flush(): string;
+  signals(): AcpRetryStripperSignal;
+};
+
+type RetryFirstKind = 'attempt' | 'invalid' | 'yourPrev';
+
+type RetrySegment =
+  | { type: 'lit'; text: string }
+  | { type: 'ws' }
+  | { type: 'digits' }
+  | { type: 'wordBoundary' }
+  | { type: 'anyRest' };
+
+const RETRY_FIRST_LINE_SPECS: ReadonlyArray<{
+  kind: RetryFirstKind;
+  segments: readonly RetrySegment[];
+}> = [
+  {
+    kind: 'attempt',
+    segments: [
+      { type: 'lit', text: '⚠' },
+      { type: 'ws' },
+      { type: 'lit', text: 'Attempt' },
+      { type: 'ws' },
+      { type: 'digits' },
+      { type: 'ws' },
+      { type: 'lit', text: 'failed' },
+      { type: 'wordBoundary' },
+      { type: 'anyRest' }
+    ]
+  },
+  {
+    kind: 'invalid',
+    segments: [
+      { type: 'lit', text: '⚠' },
+      { type: 'ws' },
+      { type: 'lit', text: 'Model produced invalid output' },
+      { type: 'wordBoundary' },
+      { type: 'anyRest' }
+    ]
+  },
+  {
+    kind: 'yourPrev',
+    segments: [
+      { type: 'lit', text: '⚠' },
+      { type: 'ws' },
+      { type: 'lit', text: 'Your previous response ' },
+      { type: 'anyRest' }
+    ]
+  }
+];
+
+function matchRetrySegments(
+  line: string,
+  segments: readonly RetrySegment[]
+): 'no' | 'possible' | 'match' {
+  let i = 0;
+  for (const segment of segments) {
+    if (segment.type === 'lit') {
+      for (let k = 0; k < segment.text.length; k++) {
+        if (i >= line.length) return 'possible';
+        if (line[i] !== segment.text[k]) return 'no';
+        i++;
+      }
+      continue;
+    }
+    if (segment.type === 'ws') {
+      if (i >= line.length) return 'possible';
+      if (!/\s/.test(line[i])) return 'no';
+      while (i < line.length && /\s/.test(line[i])) i++;
+      continue;
+    }
+    if (segment.type === 'digits') {
+      if (i >= line.length) return 'possible';
+      if (!/\d/.test(line[i])) return 'no';
+      while (i < line.length && /\d/.test(line[i])) i++;
+      continue;
+    }
+    if (segment.type === 'wordBoundary') {
+      if (i < line.length && /\w/.test(line[i])) return 'no';
+      continue;
+    }
+    return 'match';
+  }
+  return i >= line.length ? 'match' : 'no';
+}
+
+type RetryFirstLineVerdict =
+  | { status: 'no' }
+  | { status: 'possible' }
+  | { status: 'match'; kind: RetryFirstKind };
+
+function classifyRetryFirstLine(line: string): RetryFirstLineVerdict {
+  let possible = false;
+  for (const spec of RETRY_FIRST_LINE_SPECS) {
+    const result = matchRetrySegments(line, spec.segments);
+    if (result === 'match') return { status: 'match', kind: spec.kind };
+    if (result === 'possible') possible = true;
+  }
+  return possible ? { status: 'possible' } : { status: 'no' };
+}
+
+function classifyRetriesRemainingLine(line: string): 'no' | 'possible' | 'match' {
+  if (line.length === 0) return 'no';
+  if (/^Retries remaining:\s*\d+\.?$/.test(line)) return 'match';
+  const prefix = 'Retries remaining:';
+  const compared = Math.min(line.length, prefix.length);
+  if (line.slice(0, compared) !== prefix.slice(0, compared)) return 'no';
+  if (line.length <= prefix.length) return 'possible';
+  let i = prefix.length;
+  while (i < line.length && /\s/.test(line[i])) i++;
+  if (i >= line.length) return 'possible';
+  if (!/\d/.test(line[i])) return 'no';
+  while (i < line.length && /\d/.test(line[i])) i++;
+  if (i >= line.length) return 'possible';
+  if (line[i] === '.' && i === line.length - 1) return 'match';
+  return 'no';
+}
+
+function stripTrailingCarriageReturn(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+export function createAcpRetryBannerStripper(): AcpRetryBannerStripper {
+  const signal: AcpRetryStripperSignal = {
+    attemptDetails: [],
+    invalidOutputSeen: false,
+    capOrMalformedRetriesSeen: 0
+  };
+  let mode: 'normal' | 'line1' | 'line2' | 'line3' = 'normal';
+  let atLineStart = true;
+  let lineBuf = '';
+  let pendingBlock = '';
+
+  const push = (chunk: string): string => {
+    const out: string[] = [];
+    const text = typeof chunk === 'string' ? chunk : String(chunk ?? '');
+    for (let index = 0; index < text.length; index++) {
+      const ch = text[index];
+      if (mode === 'normal') {
+        if (atLineStart && ch === '⚠') {
+          mode = 'line1';
+          lineBuf = ch;
+          atLineStart = false;
+        } else {
+          out.push(ch);
+          atLineStart = ch === '\n';
+        }
+        continue;
+      }
+
+      if (mode === 'line1') {
+        if (ch === '\n') {
+          const content = stripTrailingCarriageReturn(lineBuf);
+          const verdict = classifyRetryFirstLine(content);
+          if (verdict.status === 'match') {
+            if (verdict.kind === 'attempt') {
+              signal.attemptDetails.push(content);
+              lineBuf = '';
+              mode = 'normal';
+              atLineStart = true;
+            } else if (verdict.kind === 'invalid') {
+              signal.invalidOutputSeen = true;
+              lineBuf = '';
+              mode = 'normal';
+              atLineStart = true;
+            } else {
+              pendingBlock = lineBuf + '\n';
+              lineBuf = '';
+              mode = 'line2';
+              atLineStart = true;
+            }
+          } else {
+            out.push(lineBuf, '\n');
+            lineBuf = '';
+            mode = 'normal';
+            atLineStart = true;
+          }
+          continue;
+        }
+        lineBuf += ch;
+        const verdict = classifyRetryFirstLine(stripTrailingCarriageReturn(lineBuf));
+        if (verdict.status === 'no') {
+          out.push(lineBuf);
+          lineBuf = '';
+          mode = 'normal';
+          atLineStart = false;
+        }
+        continue;
+      }
+
+      if (mode === 'line2') {
+        if (ch === '\n') {
+          const content = stripTrailingCarriageReturn(lineBuf);
+          if (content.startsWith('Please ')) {
+            signal.capOrMalformedRetriesSeen++;
+            pendingBlock = '';
+            lineBuf = '';
+            mode = 'line3';
+            atLineStart = true;
+          } else {
+            out.push(pendingBlock, lineBuf, '\n');
+            pendingBlock = '';
+            lineBuf = '';
+            mode = 'normal';
+            atLineStart = true;
+          }
+          continue;
+        }
+        lineBuf += ch;
+        const content = stripTrailingCarriageReturn(lineBuf);
+        const plausible =
+          'Please '.startsWith(content) || content.startsWith('Please ');
+        if (!plausible) {
+          out.push(pendingBlock, lineBuf);
+          pendingBlock = '';
+          lineBuf = '';
+          mode = 'normal';
+          atLineStart = false;
+        }
+        continue;
+      }
+
+      // mode === 'line3' (optional Retries remaining line after a stripped block)
+      if (ch === '\n') {
+        const content = stripTrailingCarriageReturn(lineBuf);
+        const verdict = classifyRetriesRemainingLine(content);
+        if (verdict !== 'match') {
+          out.push(lineBuf, '\n');
+        }
+        lineBuf = '';
+        mode = 'normal';
+        atLineStart = true;
+        continue;
+      }
+      lineBuf += ch;
+      const verdict = classifyRetriesRemainingLine(stripTrailingCarriageReturn(lineBuf));
+      if (verdict === 'no') {
+        out.push(lineBuf);
+        lineBuf = '';
+        mode = 'normal';
+        atLineStart = false;
+      }
+    }
+    return out.join('');
+  };
+
+  const flush = (): string => {
+    const out: string[] = [];
+    if (mode === 'line1') {
+      const content = stripTrailingCarriageReturn(lineBuf);
+      const verdict = classifyRetryFirstLine(content);
+      if (verdict.status === 'match') {
+        if (verdict.kind === 'attempt') {
+          signal.attemptDetails.push(content);
+        } else if (verdict.kind === 'invalid') {
+          signal.invalidOutputSeen = true;
+        } else {
+          signal.capOrMalformedRetriesSeen++;
+        }
+      } else {
+        out.push(lineBuf);
+      }
+      lineBuf = '';
+      mode = 'normal';
+      atLineStart = true;
+    } else if (mode === 'line2') {
+      const content = stripTrailingCarriageReturn(lineBuf);
+      const plausible =
+        content.length === 0 ||
+        'Please '.startsWith(content) ||
+        content.startsWith('Please ');
+      if (plausible) {
+        signal.capOrMalformedRetriesSeen++;
+      } else {
+        out.push(pendingBlock, lineBuf);
+      }
+      pendingBlock = '';
+      lineBuf = '';
+      mode = 'normal';
+      atLineStart = true;
+    } else if (mode === 'line3') {
+      const content = stripTrailingCarriageReturn(lineBuf);
+      const verdict = classifyRetriesRemainingLine(content);
+      if (verdict === 'no') {
+        out.push(lineBuf);
+      }
+      lineBuf = '';
+      mode = 'normal';
+      atLineStart = true;
+    }
+    return out.join('');
+  };
+
+  const signals = (): AcpRetryStripperSignal => ({
+    attemptDetails: [...signal.attemptDetails],
+    invalidOutputSeen: signal.invalidOutputSeen,
+    capOrMalformedRetriesSeen: signal.capOrMalformedRetriesSeen
+  });
+
+  return { push, flush, signals };
 }
 
 export type AcpConfigSelectOption = {
