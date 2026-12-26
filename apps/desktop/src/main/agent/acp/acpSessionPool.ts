@@ -41,7 +41,9 @@ import {
 } from './acpErrorBanner.js';
 import {
   DEFAULT_ACP_SLASH_COMMANDS,
-  defuseAcpSlashCommands
+  createAcpSlashRestoreStream,
+  defuseAcpSlashCommands,
+  restoreAcpSlashCommands
 } from './acpSlashCommands.js';
 import {
   buildAcpPromptBlocks,
@@ -2561,6 +2563,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
         aggregate.usageRaw = usageRawSum;
         aggregate.usage = usageRawSum ? formatRawUsage(usageRawSum) : null;
+        if (aggregate.content) {
+          aggregate.content = restoreAcpSlashCommands(aggregate.content, entry.slashCommands);
+        }
+        if (aggregate.reasoning) {
+          aggregate.reasoning = restoreAcpSlashCommands(aggregate.reasoning, entry.slashCommands);
+        }
         return {
           outcome: aggregate,
           isResumedToolSegment: firstResumed
@@ -2738,6 +2746,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
 
         let pendingContentPrefix = '';
         let contentReleased = false;
+        const reasoningRestorer = createAcpSlashRestoreStream(() => entry.slashCommands);
+        const contentRestorer = createAcpSlashRestoreStream(() => entry.slashCommands);
         const flushPendingContent = (): void => {
           if (contentReleased) return;
           contentReleased = true;
@@ -2749,18 +2759,21 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
         };
         const onReasoning = (text: string): void => {
-          if (!text) return;
-          sseChunk({ reasoning_content: text }, null);
-          commit();
+          const restored = reasoningRestorer.push(text);
+          if (restored) {
+            sseChunk({ reasoning_content: restored }, null);
+            commit();
+          }
         };
         const onContent = (text: string): void => {
-          if (!text) return;
+          const restored = contentRestorer.push(text);
+          if (!restored) return;
           if (contentReleased) {
-            sseChunk({ content: text }, null);
+            sseChunk({ content: restored }, null);
             commit();
             return;
           }
-          pendingContentPrefix += text;
+          pendingContentPrefix += restored;
           if (mightBeLeadingWarningBanner(pendingContentPrefix)) return;
           flushPendingContent();
         };
@@ -2812,6 +2825,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               }
               closeUnfinished();
               return;
+            }
+            const tailReasoning = reasoningRestorer.flush();
+            if (tailReasoning) {
+              sseChunk({ reasoning_content: tailReasoning }, null);
+              commit();
+            }
+            const tailContent = contentRestorer.flush();
+            if (tailContent) {
+              if (contentReleased) {
+                sseChunk({ content: tailContent }, null);
+                commit();
+              } else {
+                pendingContentPrefix += tailContent;
+              }
             }
             if (!contentReleased && pendingContentPrefix) {
               flushPendingContent();

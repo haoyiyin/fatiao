@@ -143,3 +143,57 @@ export function restoreAcpSlashCommands<T>(value: T, commands?: Iterable<string>
   if (commandList.length === 0) return value;
   return restoreValue(value, commandList);
 }
+
+export interface AcpSlashRestoreStream {
+  push(chunk: string): string;
+  flush(): string;
+}
+
+/**
+ * Incremental restorer for streamed assistant text. Holds back a trailing
+ * `/` or partial `/<U+2060><command>` suffix until the next chunk (or flush)
+ * proves whether it is a defused slash command, so chunk boundaries never
+ * leak U+2060 into emitted output.
+ */
+export function createAcpSlashRestoreStream(
+  commands?: Iterable<string> | (() => Iterable<string>)
+): AcpSlashRestoreStream {
+  let pending = '';
+  const resolveCommands = (): string[] =>
+    normalizeCommands(typeof commands === 'function' ? commands() : commands);
+
+  return {
+    push(chunk: string): string {
+      if (typeof chunk !== 'string' || chunk.length === 0) return '';
+      const buf = pending + chunk;
+      pending = '';
+      const commandList = resolveCommands();
+      if (commandList.length === 0) return buf;
+      const maxCmdLen = commandList[0].length;
+      const scanStart = Math.max(0, buf.length - (maxCmdLen + 1));
+      for (let idx = scanStart; idx < buf.length; idx += 1) {
+        if (buf[idx] !== '/') continue;
+        const tail = buf.slice(idx);
+        let hold = tail === '/' || tail === `/${ACP_SLASH_JOINER}`;
+        if (!hold && tail.startsWith(`/${ACP_SLASH_JOINER}`)) {
+          const after = tail.slice(2);
+          hold = commandList.some(
+            (cmd) => cmd.length > after.length && cmd.startsWith(after)
+          );
+        }
+        if (!hold) continue;
+        pending = tail;
+        const ready = buf.slice(0, idx);
+        return ready ? restoreString(ready, commandList) : '';
+      }
+      return restoreString(buf, commandList);
+    },
+    flush(): string {
+      if (!pending) return '';
+      const tail = pending;
+      pending = '';
+      const commandList = resolveCommands();
+      return commandList.length === 0 ? tail : restoreString(tail, commandList);
+    }
+  };
+}

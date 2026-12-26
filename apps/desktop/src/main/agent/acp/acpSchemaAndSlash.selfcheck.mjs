@@ -24,6 +24,7 @@ import {
 import {
   ACP_SLASH_JOINER,
   DEFAULT_ACP_SLASH_COMMANDS,
+  createAcpSlashRestoreStream,
   defuseAcpSlashCommands,
   restoreAcpSlashCommands
 } from './acpSlashCommands.ts';
@@ -626,6 +627,119 @@ function eq(actual, expected, message) {
   }
   eq(defused('/plan'), `/${ACP_SLASH_JOINER}plan`, 'default cache still works after churn');
   void expected;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Incremental slash-command restoration for streamed output
+// ---------------------------------------------------------------------------
+{
+  const J = ACP_SLASH_JOINER;
+  const collect = (stream, chunks) => {
+    let out = '';
+    for (const chunk of chunks) out += stream.push(chunk);
+    out += stream.flush();
+    return out;
+  };
+
+  // Single-chunk restoration and zero-latency normal text.
+  {
+    const s = createAcpSlashRestoreStream();
+    eq(s.push(`run /${J}plan and /${J}compact now`), 'run /plan and /compact now', 'single chunk restored');
+    eq(s.flush(), '', 'nothing pending after complete chunk');
+
+    const plain = createAcpSlashRestoreStream();
+    eq(plain.push('ordinary prose '), 'ordinary prose ', 'normal text passes through immediately');
+    eq(plain.push('with /path stays'), 'with /path stays', 'non-command slash middle passes immediately');
+    eq(plain.flush(), '', 'plain stream flush empty');
+  }
+
+  // Split right after '/' and right after '/<joiner>'.
+  {
+    const slash = createAcpSlashRestoreStream();
+    eq(slash.push('handled /'), 'handled ', 'holds trailing slash');
+    eq(slash.push(`${J}compact done`), '/compact done', 'restores split after slash');
+
+    const joiner = createAcpSlashRestoreStream();
+    eq(joiner.push(`run /${J}`), 'run ', 'holds slash+joiner');
+    eq(joiner.push('plan now'), '/plan now', 'restores split after joiner');
+  }
+
+  // Split mid-command and char-by-char complex stream.
+  {
+    const mid = createAcpSlashRestoreStream();
+    eq(mid.push(`run /${J}com`), 'run ', 'holds partial command prefix');
+    eq(mid.push('pact'), '/compact', 'completes command at chunk end');
+
+    const original = 'Start /plan, then /compact and /grill-me. Keep /path/to/plan and `/plan`.\nNext /learn /boost.';
+    const defusedText = defuseAcpSlashCommands(original);
+    check(defusedText.includes(J), 'fixture contains joiners after defusal');
+    const charStream = createAcpSlashRestoreStream();
+    const chunks = [...defusedText].map((ch) => charStream.push(ch));
+    const assembled = chunks.join('') + charStream.flush();
+    eq(assembled, original, 'char-by-char stream restores complex output');
+  }
+
+  // Prefix overlap: hold exact-prefix command until next chunk or flush.
+  {
+    const overlap = createAcpSlashRestoreStream(['plan', 'plan-v2']);
+    eq(overlap.push(`/${J}plan`), '', 'holds command that is strict prefix of longer command');
+    eq(overlap.push('-v2'), '/plan-v2', 'longer command restored');
+
+    const overlapSpace = createAcpSlashRestoreStream(['plan', 'plan-v2']);
+    eq(overlapSpace.push(`/${J}plan`), '', 'prefix overlap holds again');
+    eq(overlapSpace.push(' now'), '/plan now', 'space resolves to shorter command');
+
+    const overlapFlush = createAcpSlashRestoreStream(['plan', 'plan-v2']);
+    eq(overlapFlush.push(`/${J}plan`), '', 'prefix overlap holds before EOF');
+    eq(overlapFlush.flush(), '/plan', 'flush restores held prefix command');
+  }
+
+  // Non-command after slash and after slash+joiner.
+  {
+    const path = createAcpSlashRestoreStream();
+    eq(path.push('path/'), 'path', 'holds trailing slash in path');
+    eq(path.push('file'), '/file', 'non-command slash emitted without dropping slash');
+    eq(path.flush(), '', 'path stream completed');
+
+    const unknown = createAcpSlashRestoreStream();
+    eq(collect(unknown, [`/${J}unknown`]), `/${J}unknown`, 'non-command after joiner preserved literally');
+  }
+
+  // Flush trailing slash / partial defused prefix at EOF.
+  {
+    const trailing = createAcpSlashRestoreStream();
+    eq(trailing.push('ends /'), 'ends ', 'trailing slash buffered');
+    eq(trailing.flush(), '/', 'trailing slash emitted on flush');
+
+    const partial = createAcpSlashRestoreStream();
+    eq(partial.push(`partial /${J}pl`), 'partial ', 'partial defused prefix buffered');
+    eq(partial.flush(), `/${J}pl`, 'partial defused prefix emitted on flush');
+    eq(partial.flush(), '', 'second flush is empty');
+  }
+
+  // Empty chunks and empty command lists.
+  {
+    const s = createAcpSlashRestoreStream();
+    eq(s.push(''), '', 'empty chunk returns empty');
+    eq(s.push(null), '', 'non-string chunk returns empty');
+    const emptyCommands = createAcpSlashRestoreStream([]);
+    eq(emptyCommands.push('raw /' + J + 'plan text'), 'raw /' + J + 'plan text', 'empty command list passes through');
+    eq(emptyCommands.push('tail /'), 'tail /', 'empty command list emits buf without holding');
+    eq(emptyCommands.flush(), '', 'empty list flush empty');
+  }
+
+  // Dynamic command supplier picks up newly advertised commands.
+  {
+    const dynamic = new Set(['alpha']);
+    const s = createAcpSlashRestoreStream(() => dynamic);
+    eq(s.push(`/${J}alpha`), '/alpha', 'known initial command restored');
+    dynamic.add('customcmd');
+    eq(s.push(`/${J}cust`), '', 'new command prefix held after dynamic add');
+    eq(s.push('omcmd'), '/customcmd', 'dynamically added command restored');
+    dynamic.add('a');
+    eq(s.push('/a'), '/a', 'plain slash path unaffected by dynamic list');
+    eq(s.flush(), '', 'dynamic stream flush empty');
+  }
 }
 
 console.log(`✅ acpSchemaAndSlash.selfcheck passed (${assertions} assertions)`);
