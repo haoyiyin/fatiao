@@ -4941,6 +4941,24 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
+  /* Windows Chromium paints a bulky native scrollbar beneath an empty heatmap.
+     Keep it subtle; scoped strictly to the heatmap scroller so other overlays
+     retain their native scrollbars. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--ft-border-subtle, rgba(128, 128, 128, 0.25)) transparent;
+}
+.ft-heatmap-scroll::-webkit-scrollbar {
+  height: 5px;
+}
+.ft-heatmap-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ft-heatmap-scroll::-webkit-scrollbar-thumb {
+  background: var(--ft-border-subtle, rgba(128, 128, 128, 0.28));
+  border-radius: 999px;
+}
+.ft-heatmap-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--ft-text-muted, rgba(128, 128, 128, 0.48));
 }
 /* QA lane 2 — edge fades. A hard-clipped overflow edge shredded the first month label
    (`May` painted as `ay`) and sliced the first cell column in half. TaskHeatmap tracks

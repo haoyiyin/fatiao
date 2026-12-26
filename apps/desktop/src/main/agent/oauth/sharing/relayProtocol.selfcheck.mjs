@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic, translateAnthropicToOpenAI, sanitizeRelayError } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -1080,6 +1080,71 @@ for (const bodyText of ['insufficient_balance', 'account_suspended', 'subscripti
   eq(rejections.length, 1, `400 ${bodyText} triggers onUpstreamRejection`)
   eq(rejections[0].status, 400)
   ok(rejections[0].bodyText.includes(bodyText), `400 rejection carries ${bodyText} body`)
+}
+
+// ── relay error cause preservation + credential redaction ──
+{
+  // undici wraps network failures as TypeError('fetch failed', { cause }) with the real code.
+  const err = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+  })
+  const s = sanitizeRelayError(err)
+  ok(s.includes('fetch failed'), 'relay error keeps outer message')
+  ok(s.includes('ECONNRESET'), 'relay error surfaces cause code ECONNRESET')
+  ok(s.includes('socket hang up'), 'relay error surfaces cause message')
+  ok(s.endsWith(')') && s.includes('('), 'cause detail is parenthesized')
+}
+{
+  // depth-2/3 cause chains surface diagnostic code; circular causes must terminate.
+  const root = Object.assign(new Error('connect timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' })
+  const mid = new TypeError('fetch failed', { cause: root })
+  const outer = new Error('upstream call failed')
+  outer.cause = mid
+  const s = sanitizeRelayError(outer)
+  ok(s.includes('UND_ERR_CONNECT_TIMEOUT'), 'depth-3 cause code surfaced')
+  ok(s.length <= 240, 'relay error bounded to 240 chars')
+
+  const a = new Error('loop a')
+  const b = new Error('loop b')
+  a.cause = b
+  b.cause = a
+  const looped = sanitizeRelayError(a)
+  ok(looped.includes('loop a'), 'circular cause keeps outer message')
+  ok(looped.length <= 240, 'circular cause terminates bounded')
+}
+{
+  // Secrets inside cause.message must be redacted across the full formatted string.
+  const secretCause = new Error(
+    'Bearer sk-live-secret999 fatiao_node_secret_token https://api.example.com/v1?access_token=tok123',
+  )
+  const err = new TypeError('fetch failed', { cause: secretCause })
+  const s = sanitizeRelayError(err)
+  ok(s.includes('[REDACTED]'), 'secret cause redacted')
+  ok(!s.includes('sk-live-secret999'), 'sk secret absent')
+  ok(!s.includes('fatiao_node_secret_token'), 'fatiao_node secret absent')
+  ok(!s.includes('tok123'), 'query access_token secret absent')
+}
+{
+  // Plain errors without cause stay unchanged (no empty parens).
+  const s = sanitizeRelayError(new Error('upstream refused'))
+  eq(s, 'upstream refused', 'plain error without cause returns clean message')
+  ok(!s.includes('()'), 'no empty parens for simple error')
+}
+{
+  // End-to-end: network failure propagates the cause code into RelayDispatchError.
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+      signal: new AbortController().signal, getCredential: async () => ({}),
+      callAdapter: async () => {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) })
+      },
+    })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'network failure throws RelayDispatchError')
+  eq(err.errorClass, 'network_error')
+  ok(err.message.includes('ECONNRESET'), 'RelayDispatchError message preserves cause code')
 }
 
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

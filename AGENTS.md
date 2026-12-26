@@ -515,6 +515,12 @@ if ((fact.origin === 'said' || fact.origin === 'confirmed') && score >= PROMOTE_
 
 // WRONG: the inventedHead filter drops explicitCandidates, a throwaway ModelRuntime misses reused-run credentials, or a stale approval callback overwrites the resolved card
 // CORRECT: exclude only implicit fallbacks via explicitCount, apply credentials to activeModelRuntime and clear it with activeSession, and edit the card only for the newly resolved callback
+
+// WRONG: formatting Node/undici fetch failures from err.message only drops err.cause diagnostics (ECONNRESET, UND_ERR_CONNECT_TIMEOUT)
+function sanitizeRelayError(err: unknown) { return sanitizeOAuthError(err instanceof Error ? err.message : String(err)).replace(/\bsk-[A-Za-z0-9_-]+/g, '[REDACTED]') }
+// CORRECT: walk err.cause (depth 3, WeakSet cycle guard), keep code + message details, and redact credentials across the whole formatted string
+sanitizeRelayError(new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }))
+// → "fetch failed (ECONNRESET: socket hang up)"
 ```
 
 ## 9. Writing a selfcheck
