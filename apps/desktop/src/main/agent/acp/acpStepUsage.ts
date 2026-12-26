@@ -47,6 +47,8 @@ export type AcpSummedStepUsage = {
 type SqliteModule = typeof import('node:sqlite');
 type SqliteDatabase = import('node:sqlite').DatabaseSync;
 
+declare const require: NodeRequire | undefined;
+
 let sqliteLoadAttempted = false;
 let cachedSqlite: SqliteModule | null = null;
 
@@ -54,8 +56,14 @@ function loadSqlite(): SqliteModule | null {
   if (sqliteLoadAttempted) return cachedSqlite;
   sqliteLoadAttempted = true;
   try {
-    const require = createRequire(import.meta.url);
-    const mod = require('node:sqlite') as SqliteModule | undefined;
+    const req =
+      typeof require === 'function'
+        ? require
+        : typeof import.meta?.url === 'string' && import.meta.url.length > 0
+          ? createRequire(import.meta.url)
+          : createRequire(join(process.cwd(), 'package.json'));
+    const sqliteId = 'node:sqlite';
+    const mod = req(sqliteId) as SqliteModule | undefined;
     cachedSqlite = mod && typeof mod.DatabaseSync === 'function' ? mod : null;
   } catch {
     cachedSqlite = null;
