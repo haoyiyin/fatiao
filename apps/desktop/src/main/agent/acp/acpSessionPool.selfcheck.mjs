@@ -3255,13 +3255,13 @@ async function testSeedChunkingReplayAndWarmDelta() {
     replayMaxBytes: 16000,
     seedCancelIntervalMs: 15
   });
+  const seedFiller = (token, repeats = 24) =>
+    `SEED_TOK_${token} ` +
+    Array.from(
+      { length: repeats },
+      (_, i) => `SEED_CAPTURE_MARK padding ${i} lorem ipsum dolor sit amet consectetur`
+    ).join(' ');
   try {
-    const seedFiller = (token, repeats = 24) =>
-      `SEED_TOK_${token} ` +
-      Array.from(
-        { length: repeats },
-        (_, i) => `SEED_CAPTURE_MARK padding ${i} lorem ipsum dolor sit amet consectetur`
-      ).join(' ');
     const uEarly = { role: 'user', content: seedFiller('EARLY') };
     const aMid = { role: 'assistant', content: seedFiller('MID') };
     const uLate = { role: 'user', content: seedFiller('LATE') };
@@ -3345,6 +3345,85 @@ async function testSeedChunkingReplayAndWarmDelta() {
     );
   } finally {
     await env.cleanup();
+  }
+
+  const abortEnv = await makeEnv('seed-chunking-abort', 1, {
+    singlePromptMaxBytes: 1600,
+    replayMaxBytes: 16000,
+    seedCancelIntervalMs: 5000
+  });
+  try {
+    const coldMessages2 = [
+      { role: 'user', content: seedFiller('ABORT_EARLY') },
+      { role: 'assistant', content: seedFiller('ABORT_MID') },
+      { role: 'user', content: seedFiller('ABORT_LATE') }
+    ];
+    const ac = new AbortController();
+    const abortReq = {
+      method: 'POST',
+      path: '/chat/completions',
+      headers: { 'x-fatiao-sharing': '1' },
+      body: new TextEncoder().encode(
+        JSON.stringify({
+          model: 'antigravity-test',
+          stream: true,
+          messages: coldMessages2,
+          prompt_cache_key: 'ft_seed_abort'
+        })
+      )
+    };
+    const abortedPromise = abortEnv.pool.handleChatCompletions(
+      { dataRoot: abortEnv.dataRoot, signal: ac.signal },
+      abortReq
+    );
+    let firstSeedStarted = false;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const logText = await readLog(abortEnv.logPath);
+      if (
+        logText
+          .split('\n')
+          .some((l) => l.startsWith('PROMPT ') && l.includes('SEED_CAPTURE_MARK'))
+      ) {
+        firstSeedStarted = true;
+        break;
+      }
+      await sleep(5);
+    }
+    check('32 abort sub-case first seed chunk started', firstSeedStarted);
+    ac.abort(new Error('selfcheck abort mid-seed'));
+    const abortedRes = await abortedPromise;
+    const abortedBody = await abortedRes.text();
+    check(
+      '32 aborted cold replay returns non-200',
+      abortedRes.status !== 200,
+      `${abortedRes.status} ${abortedBody.slice(0, 400)}`
+    );
+    const logBeforeFollow = await readLog(abortEnv.logPath);
+    const sessionNewBefore = (logBeforeFollow.match(/SESSION_NEW/g) ?? []).length;
+    const follow = await streamText(abortEnv.pool, {
+      headers: { 'x-fatiao-sharing': '1' },
+      messages: coldMessages2,
+      extra: { prompt_cache_key: 'ft_seed_abort' }
+    });
+    const followText = sseText(follow.chunks);
+    const logAfterFollow = await readLog(abortEnv.logPath);
+    const sessionNewAfter = (logAfterFollow.match(/SESSION_NEW/g) ?? []).length;
+    check(
+      '32 aborted half-seed invalidated (follow-up opens fresh SESSION_NEW)',
+      sessionNewAfter > sessionNewBefore,
+      `before=${sessionNewBefore} after=${sessionNewAfter}\n${logAfterFollow.slice(0, 4000)}`
+    );
+    check(
+      '32 follow-up after aborted seed returns all tokens',
+      follow.res.status === 200 &&
+        followText.includes('SEED_TOK_ABORT_EARLY') &&
+        followText.includes('SEED_TOK_ABORT_MID') &&
+        followText.includes('SEED_TOK_ABORT_LATE'),
+      followText.slice(0, 800)
+    );
+  } finally {
+    await abortEnv.cleanup();
     delete process.env.AGY_AGENT_VERSION;
   }
 }
@@ -3761,6 +3840,30 @@ async function testForkExhaustionPreservesPrimary() {
       '36 zero SESSION_CANCEL on exhaustion',
       !log.includes('SESSION_CANCEL'),
       log.slice(0, 4000)
+    );
+    const primaryPidBeforeRetry = baseKey ? env.pool.sessions.get(baseKey)?.client.pid : undefined;
+    const rBRetry = await callPool(env.pool, {
+      headers,
+      messages: [...baseMessages, { role: 'user', content: 'divergent branch B' }],
+      extra: { prompt_cache_key: cacheKey }
+    });
+    const bodyBRetry = await rBRetry.text();
+    const textBRetry = sseText(parseSse(bodyBRetry));
+    check(
+      '36 retried fork request succeeds after pool admission failure (no ghost creatingMeta)',
+      rBRetry.status === 200 && textBRetry.length > 0,
+      `${rBRetry.status} ${bodyBRetry.slice(0, 500)}`
+    );
+    const familyKeysAfterRetry = [...env.pool.sessions.keys()].filter(
+      (k) => k === baseKey || (Boolean(baseKey) && k.startsWith(`${baseKey}#fork:`))
+    );
+    check(
+      '36 retried fork reuses idle primary without ghost fork slot',
+      Boolean(baseKey) &&
+        familyKeysAfterRetry.length === 1 &&
+        familyKeysAfterRetry[0] === baseKey &&
+        env.pool.sessions.get(baseKey)?.client.pid === primaryPidBeforeRetry,
+      `${familyKeysAfterRetry.join(',')} pid=${primaryPidBeforeRetry}`
     );
   } finally {
     await env.cleanup();

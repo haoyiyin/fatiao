@@ -1530,6 +1530,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     if (inFlightMeta) {
       creatingMeta.set(key, { ...inFlightMeta, startedAt: Date.now() });
     }
+    const clearCreating = (): void => {
+      if (creating.get(key) === pending) {
+        creating.delete(key);
+        creatingMeta.delete(key);
+      }
+    };
     void (async () => {
       const release = await turn;
       try {
@@ -1561,7 +1567,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           resumeFrom = undefined;
           reuseCwd = undefined;
         }
-        if (creating.get(key) === pending) creating.delete(key);
+        clearCreating();
         release();
         rejectPending(err);
         return;
@@ -1574,7 +1580,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         if (resumeFrom) {
           void rm(resumeFrom.cwd, { recursive: true, force: true }).catch(() => {});
         }
-        if (creating.get(key) === pending) creating.delete(key);
+        clearCreating();
         rejectPending(err);
       } finally {
         admittedCreating.delete(key);
@@ -1583,10 +1589,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     try {
       return await pending;
     } finally {
-      if (creating.get(key) === pending) {
-        creating.delete(key);
-        creatingMeta.delete(key);
-      }
+      clearCreating();
     }
   };
 
@@ -2596,49 +2599,65 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           if (seeds.length === 0) return;
           const previousHandler = target.turnHandler;
           target.turnHandler = null;
+          let sentAnySeed = false;
           try {
-            for (const seedBlocks of seeds) {
-              if (signal.aborted) {
-                throw signal.reason instanceof Error
-                  ? signal.reason
-                  : new Error('ACP seed aborted');
-              }
-              if (target.client.isClosed) {
-                throw new Error('ACP client closed during seeding');
-              }
-              let cancelSent = false;
-              const timer = setInterval(() => {
-                cancelSent = true;
+            try {
+              for (const seedBlocks of seeds) {
+                if (signal.aborted) {
+                  throw signal.reason instanceof Error
+                    ? signal.reason
+                    : new Error('ACP seed aborted');
+                }
+                if (target.client.isClosed) {
+                  throw new Error('ACP client closed during seeding');
+                }
+                let cancelSent = false;
+                const timer = setInterval(() => {
+                  cancelSent = true;
+                  try {
+                    target.client.notify(
+                      'session/cancel',
+                      target.acpSessionId ? { sessionId: target.acpSessionId } : {}
+                    );
+                  } catch {
+                    // Process died while cancelling; the request error surfaces below.
+                  }
+                }, seedCancelIntervalMs);
+                timer.unref?.();
                 try {
-                  target.client.notify(
-                    'session/cancel',
-                    target.acpSessionId ? { sessionId: target.acpSessionId } : {}
+                  sentAnySeed = true;
+                  await target.client.request(
+                    'session/prompt',
+                    {
+                      ...(target.acpSessionId ? { sessionId: target.acpSessionId } : {}),
+                      prompt: seedBlocks
+                    },
+                    { signal, timeoutMs: 30_000 }
                   );
-                } catch {
-                  // Process died while cancelling; the request error surfaces below.
+                } catch (err) {
+                  if (signal.aborted) throw err;
+                  const errMsg = err instanceof Error ? err.message : String(err);
+                  if (cancelSent && /cancel/i.test(errMsg)) {
+                    // Cleanly cancelled seed chunk; continue to the next one.
+                  } else {
+                    throw err;
+                  }
+                } finally {
+                  clearInterval(timer);
                 }
-              }, seedCancelIntervalMs);
-              timer.unref?.();
-              try {
-                await target.client.request(
-                  'session/prompt',
-                  {
-                    ...(target.acpSessionId ? { sessionId: target.acpSessionId } : {}),
-                    prompt: seedBlocks
-                  },
-                  { signal, timeoutMs: 30_000 }
-                );
-              } catch (err) {
-                if (signal.aborted) throw err;
-                const errMsg = err instanceof Error ? err.message : String(err);
-                if (cancelSent && /cancel/i.test(errMsg)) {
-                  // Cleanly cancelled seed chunk; continue to the next one.
-                } else {
-                  throw err;
-                }
-              } finally {
-                clearInterval(timer);
               }
+            } catch (err) {
+              if (sentAnySeed) {
+                const poisonedSessionId = target.acpSessionId;
+                target.acpSessionId = undefined;
+                target.sentMessageDigests = [];
+                if (poisonedSessionId && !target.client.isClosed) {
+                  await target.client
+                    .request('session/close', { sessionId: poisonedSessionId }, { timeoutMs: 3000 })
+                    .catch(() => {});
+                }
+              }
+              throw err;
             }
           } finally {
             target.turnHandler = previousHandler;
