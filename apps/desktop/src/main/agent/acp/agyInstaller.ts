@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, withAgyAutoUpdateDisabled } from './acpClient.js';
 
 export const DEFAULT_AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
 export type AgyInstallStage = 'checking' | 'downloading' | 'verifying' | 'extracting' | 'ready';
@@ -27,6 +28,20 @@ export type EnsureAgyInstalledOptions = ResolveAgyOptions & {
 };
 
 const installPromises = new Map<string, Promise<AgyBinaryResolution>>();
+
+/**
+ * Build the `agy --version` child environment from process.env (never a bare
+ * opts.env, which may be an isolated `{ PATH: '' }` discovery override) while
+ * default-disabling the background self-updater and honoring an explicit
+ * non-empty `AGY_CLI_DISABLE_AUTO_UPDATE` override.
+ */
+function agyVersionCheckEnv(overrideEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const explicit = overrideEnv?.[AGY_DISABLE_AUTO_UPDATE_ENV];
+  if (typeof explicit === 'string' && explicit.trim().length > 0) {
+    return { ...process.env, [AGY_DISABLE_AUTO_UPDATE_ENV]: explicit };
+  }
+  return withAgyAutoUpdateDisabled(process.env);
+}
 
 export function parseAgyVersionOutput(stdout: string): string | null {
   const lines = stdout.split('\n');
@@ -115,7 +130,7 @@ export async function resolveAgyBinary(opts: ResolveAgyOptions): Promise<AgyBina
     try {
       if (!existsSync(candidate)) continue;
       const { stdout } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-        const proc = spawnFn(candidate, ['--version'], { windowsHide: true, timeout: 10000, signal });
+        const proc = spawnFn(candidate, ['--version'], { windowsHide: true, timeout: 10000, signal, env: agyVersionCheckEnv(opts.env) });
         let stdout = '', stderr = '';
         proc.stdout.on('data', (chunk) => (stdout += chunk.toString()));
         proc.stderr.on('data', (chunk) => (stderr += chunk.toString()));
@@ -235,7 +250,7 @@ export async function ensureAgyInstalled(opts: EnsureAgyInstalledOptions): Promi
         }
 
         const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) => {
-          const proc = spawnFn(destPath, ['--version'], { windowsHide: true });
+          const proc = spawnFn(destPath, ['--version'], { windowsHide: true, env: agyVersionCheckEnv(opts.env) });
           let stdout = '';
           proc.stdout.on('data', (chunk) => (stdout += chunk.toString()));
           proc.on('close', (code) => (code === 0 ? resolve({ stdout }) : reject(new Error('Version check failed'))));

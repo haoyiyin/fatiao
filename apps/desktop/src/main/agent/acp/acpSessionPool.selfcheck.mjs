@@ -931,6 +931,15 @@ async function testEnvAndKey() {
     const e = buildIsolatedAcpEnv({ PATH: '', HOME: '/h' });
     return !('PATH' in e) && e.HOME === '/h';
   })());
+  check('defaults AGY_CLI_DISABLE_AUTO_UPDATE=true', env.AGY_CLI_DISABLE_AUTO_UPDATE === 'true', String(env.AGY_CLI_DISABLE_AUTO_UPDATE));
+  check('whitespace AGY_CLI_DISABLE_AUTO_UPDATE falls back to true', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_DISABLE_AUTO_UPDATE: '   ' });
+    return e.AGY_CLI_DISABLE_AUTO_UPDATE === 'true';
+  })());
+  check('explicit AGY_CLI_DISABLE_AUTO_UPDATE override preserved', (() => {
+    const e = buildIsolatedAcpEnv({ PATH: '/bin', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' });
+    return e.AGY_CLI_DISABLE_AUTO_UPDATE === 'false';
+  })());
 
   const h1 = extractFatiaoSessionKey({ 'x-fatiao-session-id': 'sess-1' });
   check('x-fatiao-session-id wins', h1.key === 'sess-1' && h1.ephemeral === false);

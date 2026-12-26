@@ -11,6 +11,7 @@ import { MIN_AGY_VERSION, ANTIGRAVITY_FALLBACK_MODELS, classifyAgyError, parseAn
 import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
 import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
 import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
+import { withAgyAutoUpdateDisabled } from '../../acp/acpClient.js'
 import type { AcpSessionPool } from '../../acp/acpSessionPool.js'
 import type {
   OAuthAdapterContext,
@@ -284,7 +285,8 @@ export function createAntigravityAcpAdapter(opts?: {
         loginProc = spawnFn(binaryPath, ['acp', '--login'], {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
-          detached: process.platform !== 'win32'
+          detached: process.platform !== 'win32',
+          env: withAgyAutoUpdateDisabled(process.env)
         }) as ReturnType<typeof spawn>
         loginProc.stdout?.on('data', (chunk: Buffer) => stdoutReader.push(chunk))
         loginProc.stderr?.on('data', (chunk: Buffer) => stderrReader.push(chunk))
@@ -614,7 +616,7 @@ async function runAgyCommand(
   timeoutMs = 30_000,
   maxBytes = 10_000_000,
 ): Promise<AgyCommandOutput> {
-  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withAgyAutoUpdateDisabled(process.env) })
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
   let stdoutBytes = 0

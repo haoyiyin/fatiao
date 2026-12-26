@@ -70,6 +70,18 @@ const ENV_ALLOWLIST: readonly string[] = [
   'LOGNAME'
 ];
 
+export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+
+/**
+ * Default-disable the `agy` background self-updater unless the caller/host
+ * explicitly provides a non-empty override (e.g. `false`).
+ */
+export function withAgyAutoUpdateDisabled(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const explicit = baseEnv[AGY_DISABLE_AUTO_UPDATE_ENV];
+  if (typeof explicit === 'string' && explicit.trim().length > 0) return baseEnv;
+  return { ...baseEnv, [AGY_DISABLE_AUTO_UPDATE_ENV]: 'true' };
+}
+
 /** Keys that must never cross into the isolated child, even via AGY_* matching. */
 const ENV_DENYLIST: ReadonlySet<string> = new Set([
   'OPENAI_API_KEY',
@@ -93,6 +105,10 @@ export function buildIsolatedAcpEnv(baseEnv?: NodeJS.ProcessEnv): Record<string,
   for (const key of ENV_ALLOWLIST) copy(key);
   for (const key of Object.keys(source)) {
     if (key.startsWith('AGY_')) copy(key);
+  }
+  const disableAutoUpdate = env[AGY_DISABLE_AUTO_UPDATE_ENV];
+  if (typeof disableAutoUpdate !== 'string' || disableAutoUpdate.trim().length === 0) {
+    env[AGY_DISABLE_AUTO_UPDATE_ENV] = 'true';
   }
   return env;
 }
@@ -218,7 +234,7 @@ export class AcpStdioClient {
     }
     this.proc = spawnFn(binaryPath, opts.argsOverride ?? defaultArgs, {
       cwd,
-      env: opts.env ?? buildIsolatedAcpEnv(),
+      env: opts.env ? withAgyAutoUpdateDisabled(opts.env) : buildIsolatedAcpEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32'
