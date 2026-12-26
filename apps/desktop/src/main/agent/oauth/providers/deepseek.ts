@@ -44,8 +44,28 @@ const AUX_REQUEST_TIMEOUT_MS = 5_000
 const CALLBACK_HOST = '127.0.0.1'
 const CALLBACK_PATH = '/oauth/callback'
 const DEVICE_ID_FILE = '.oauth-deepseek-device-id'
-const CLIENT_VERSION = '0.2.3'
-const HARNESS_USER_AGENT = 'deepseek-harness/0.2.3 (+https://github.com/deepseek-ai/deepseek-harness)'
+export const DEEPSEEK_DEFAULT_CLIENT_VERSION = '0.2.3'
+const CLIENT_VERSION = DEEPSEEK_DEFAULT_CLIENT_VERSION
+
+let _deepseekClientVersion = DEEPSEEK_DEFAULT_CLIENT_VERSION
+
+export function setDeepSeekClientVersion(version: string): void {
+  if (typeof version !== 'string') throw new Error('DeepSeek client version must be a string')
+  const trimmed = version.trim()
+  if (!trimmed) throw new Error('DeepSeek client version must not be empty')
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('DeepSeek client version must not contain whitespace or control characters')
+  _deepseekClientVersion = trimmed
+}
+
+export function getDeepSeekClientVersion(): string {
+  return _deepseekClientVersion
+}
+
+function harnessUserAgent(): string {
+  return `deepseek-harness/${getDeepSeekClientVersion()} (+https://github.com/deepseek-ai/deepseek-harness)`
+}
+
+const HARNESS_USER_AGENT = harnessUserAgent()
 const DEFAULT_CONTEXT_WINDOW = 1_048_576
 const DEFAULT_MAX_TOKENS = 65_536
 const ACCOUNT_LABEL_FALLBACK = 'DeepSeek Account'
@@ -177,7 +197,7 @@ function platformHeaders(): Record<string, string> {
     'x-client-bundle-id': '',
     'x-client-platform':
       process.platform === 'win32' ? 'desktop-win' : process.platform === 'darwin' ? 'desktop-mac' : 'web',
-    'x-client-version': CLIENT_VERSION,
+    'x-client-version': getDeepSeekClientVersion(),
     'x-client-locale': clientLocale(),
     'x-client-timezone-offset': String(-new Date().getTimezoneOffset() * 60),
     accept: 'application/json',
@@ -1015,7 +1035,7 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
             headers: {
               'x-dsh-auth-token': cred.access,
               accept: 'application/json',
-              'user-agent': HARNESS_USER_AGENT,
+              'user-agent': harnessUserAgent(),
             },
             redirect: 'error',
           },
@@ -1086,7 +1106,7 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
         'anthropic-version',
         inboundVersion && inboundVersion.trim().length > 0 ? inboundVersion : '2023-06-01',
       )
-      headers.set('user-agent', HARNESS_USER_AGENT)
+      headers.set('user-agent', harnessUserAgent())
 
       let path = req.path.startsWith('/') ? req.path : `/${req.path}`
       if (apiBaseUrl.endsWith('/v1') && (path === '/v1' || path.startsWith('/v1/'))) {

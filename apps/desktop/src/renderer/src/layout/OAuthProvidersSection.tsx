@@ -10,9 +10,11 @@ import {
   defaultSharingLimitsForProvider,
   FatiaoSharingModal,
   formatUsdFromUnits,
+  normalizeRuntimePolicyStatus,
   normalizeSharingSnapshot,
   parseUnitsString,
   parseUsdToUnits,
+  pickVersionGateNotice,
   sharingLimitBoundsForProvider,
   sharingMasterState,
   sharingProviderState,
@@ -179,6 +181,20 @@ export function formatSharingAutoPauseNotice(
   }
 }
 
+/**
+ * Merge the sharing snapshot's version gate with the standalone runtime-policy
+ * status: a server-side `blocked` verdict always wins, otherwise the sharing
+ * snapshot gate is preferred so signed-in users keep the richer snapshot.
+ */
+export function mergeVersionGateStatus(
+  sharingGate: FatiaoDesktopVersionGateStatus | null | undefined,
+  runtimeGate: FatiaoDesktopVersionGateStatus | null | undefined,
+): FatiaoDesktopVersionGateStatus | undefined {
+  if (sharingGate?.status === 'blocked') return sharingGate
+  if (runtimeGate?.status === 'blocked') return runtimeGate
+  return sharingGate ?? runtimeGate ?? undefined
+}
+
 export function sharingProviderStateLabel(
   locale: string,
   providerState: SharingProviderDisplayStateView,
@@ -319,6 +335,8 @@ export function OAuthProvidersSection(
   const [fatiaoMenuOpen, setFatiaoMenuOpen] = useState(false)
   /** FatiaoAI model-sharing snapshot + earnings modal (Lane B2 renderer). */
   const [sharingStatus, setSharingStatus] = useState<FatiaoSharingStatusSnapshot | null>(null)
+  /** Runtime-policy version gate usable even when signed out / sharing off. */
+  const [runtimePolicyGate, setRuntimePolicyGate] = useState<FatiaoDesktopVersionGateStatus | null>(null)
   const [sharingOpen, setSharingOpen] = useState(false)
   const [sharingHelpOpen, setSharingHelpOpen] = useState(false)
   const [sharingBusy, setSharingBusy] = useState(false)
@@ -342,6 +360,16 @@ export function OAuthProvidersSection(
       const snapshot = normalizeSharingSnapshot(await window.api.modelAuthSharingGetStatus({ refresh }))
       if (snapshot) setSharingStatus(snapshot)
       return snapshot
+    } catch {
+      return null
+    }
+  }, [])
+  const loadRuntimePolicyStatus = useCallback(async () => {
+    if (typeof window.api.modelAuthGetRuntimePolicyStatus !== 'function') return null
+    try {
+      const normalized = normalizeRuntimePolicyStatus(await window.api.modelAuthGetRuntimePolicyStatus())
+      if (normalized?.versionGate) setRuntimePolicyGate(normalized.versionGate)
+      return normalized
     } catch {
       return null
     }
@@ -413,10 +441,14 @@ export function OAuthProvidersSection(
     fetchProviders()
     subscribeQuotas(true)
     void loadSharingStatus(false)
+    void loadRuntimePolicyStatus()
 
     const unsubAll = window.api.onModelAuthEvent((payload) => {
       const ev = payload as { type?: string; providerId?: string; status?: unknown; sharing?: unknown; snapshot?: QuotaSnapshotView; message?: string; userCode?: string; code?: string; verificationUri?: string; verificationUrl?: string; url?: string }
-      if (ev.type === 'fatiaoai_sharing_changed') {
+      if (ev.type === 'runtime-policy-updated') {
+        void loadRuntimePolicyStatus()
+      } else if (ev.type === 'fatiaoai_sharing_changed') {
+        void loadRuntimePolicyStatus()
         const snapshot = normalizeSharingSnapshot(ev.status ?? ev.sharing ?? payload)
         if (snapshot) setSharingStatus(snapshot)
         else void loadSharingStatus(true)
@@ -484,7 +516,7 @@ export function OAuthProvidersSection(
       unsubPrompt()
       subscribeQuotas(false)
     }
-  }, [fetchProviders, subscribeQuotas, loadSharingStatus])
+  }, [fetchProviders, subscribeQuotas, loadSharingStatus, loadRuntimePolicyStatus])
 
   // Probe local Steam availability for the signed-out "Continue with Steam"
   // direct login. This probe never switches the login card into bind mode.
@@ -1237,6 +1269,7 @@ export function OAuthProvidersSection(
   useEffect(() => {
     if (!fatiaoActiveConnected) setFatiaoMode('email_login')
   }, [fatiaoActiveConnected])
+  const effectiveVersionGate = mergeVersionGateStatus(sharingStatus?.versionGate, runtimePolicyGate)
   const sharingAvailableUnits =
     parseUnitsString(sharingStatus?.earnings?.availableUnits) ??
     parseUsdToUnits(sharingStatus?.earnings?.availableUsd ?? '') ??
@@ -1432,6 +1465,34 @@ export function OAuthProvidersSection(
   return (
     <>
     <div className="ft-fatiao-section" data-ft-fatiao-section="1">
+      {effectiveVersionGate && effectiveVersionGate.status !== 'ok' && (() => {
+        const gate = effectiveVersionGate
+        const blocked = gate.status === 'blocked'
+        const notice = pickVersionGateNotice(gate, locale)
+        return (
+          <div
+            className={blocked ? 'ft-sharing-warning ft-version-gate-banner' : 'ft-version-gate-banner ft-version-gate-banner--info'}
+            role={blocked ? 'alert' : 'status'}
+            data-ft-version-gate={gate.status}
+          >
+            <div className="ft-version-gate-message">
+              {blocked
+                ? t(locale, 'oauth.sharing.versionGateBlocked', {
+                    currentVersion: gate.currentVersion || '-',
+                    minSharingVersion: gate.minSharingVersion || '-',
+                  })
+                : t(locale, 'oauth.sharing.versionGateUpdateAvailable', {
+                    recommendedVersion: gate.recommendedVersion || '-',
+                  })}
+            </div>
+            {notice && (
+              <div className="ft-version-gate-notice" data-ft-version-gate-notice="1">
+                {notice}
+              </div>
+            )}
+          </div>
+        )
+      })()}
       <div
         className="ft-fatiao-header"
         data-ft-fatiao-header="1"
@@ -2065,6 +2126,7 @@ export function OAuthProvidersSection(
             const cooldownUntil = cooldowns[row.id!]
             const timeLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000)) : 0
             const providerSharingItem = findSharingProvider(sharingStatus, row.id!)
+            const policyDisabled = providerSharingItem?.policyDisabled === true
             const sharingEligible = isSharingEligibleProvider(row.id!)
             const providerState = sharingProviderState(sharingStatus, row.id!)
             const limitBounds = sharingLimitBoundsForProvider(row.id!, sharingStatus)
@@ -2153,6 +2215,15 @@ export function OAuthProvidersSection(
                     </div>
                   </div>
                 </div>
+                {sharingEligible && policyDisabled && (
+                  <div
+                    className="ft-sharing-autopause-notice ft-sharing-autopause-notice--warn"
+                    data-ft-sharing-policy-disabled="1"
+                    role="status"
+                  >
+                    {t(locale, 'oauth.sharing.policyDisabledNotice')}
+                  </div>
+                )}
                 {sharingEligible && providerSharingItem?.autoPauseReason && (() => {
                   if (providerState === 'on' || providerState === 'downgraded') return null
                   const notice = formatSharingAutoPauseNotice(locale, providerSharingItem.autoPauseReason, providerSharingItem.autoResumeAt)
@@ -2265,12 +2336,18 @@ export function OAuthProvidersSection(
                       (providerSharingItem?.excludedModels?.length ?? 0) > 0
                     return (
                       <>
-                        <span className="ft-sharing-provider-control" data-ft-sharing-provider-control={row.id!}>
+                        <span
+                          className="ft-sharing-provider-control"
+                          data-ft-sharing-provider-control={row.id!}
+                          title={policyDisabled ? t(locale, 'oauth.sharing.policyDisabledTooltip') : undefined}
+                        >
                           <span
                             className={`ft-sharing-badge ft-sharing-badge--${providerState}`}
                             data-ft-sharing-provider-state={providerState}
+                            data-ft-sharing-policy-badge={policyDisabled ? '1' : undefined}
+                            title={policyDisabled ? t(locale, 'oauth.sharing.policyDisabledTooltip') : undefined}
                           >
-                            {sharingProviderStateLabel(locale, providerState)}
+                            {policyDisabled ? t(locale, 'oauth.sharing.policyDisabledBadge') : sharingProviderStateLabel(locale, providerState)}
                           </span>
                           <button
                             type="button"

@@ -222,6 +222,8 @@ const api = {
 
   // ── Model Auth ──
   modelAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:status'),
+  modelAuthGetRuntimePolicyStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:getRuntimePolicyStatus'),
+  getRuntimePolicyStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:getRuntimePolicyStatus'),
   modelAuthListProviders: (query?: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listProviders', { query }),
   modelAuthListOAuthProviders: (): Promise<unknown> =>

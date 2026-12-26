@@ -178,6 +178,67 @@ function readOptionalNumber(value: unknown): number | undefined {
   return undefined
 }
 
+export function normalizeVersionGate(raw: unknown): FatiaoDesktopVersionGateStatus | undefined {
+  const outer = asRecord(raw)
+  if (!outer) return undefined
+  const valueRec = asRecord(outer.value)
+  const rec =
+    valueRec && (typeof valueRec.status === 'string' || typeof valueRec.currentVersion === 'string')
+      ? valueRec
+      : outer
+  const status = rec.status
+  if (status !== 'ok' && status !== 'update_available' && status !== 'blocked') return undefined
+  const gate: FatiaoDesktopVersionGateStatus = {
+    status,
+    currentVersion: readText(rec.currentVersion ?? rec.current_version) ?? '',
+  }
+  const recommendedVersion = readText(rec.recommendedVersion ?? rec.recommended_version)
+  if (recommendedVersion) gate.recommendedVersion = recommendedVersion
+  const minSharingVersion = readText(rec.minSharingVersion ?? rec.min_sharing_version)
+  if (minSharingVersion) gate.minSharingVersion = minSharingVersion
+  const noticeZh = readText(rec.noticeZh ?? rec.notice_zh)
+  if (noticeZh) gate.noticeZh = noticeZh
+  const noticeEn = readText(rec.noticeEn ?? rec.notice_en)
+  if (noticeEn) gate.noticeEn = noticeEn
+  return gate
+}
+
+export interface NormalizedRuntimePolicyStatus {
+  policyVersion?: number
+  versionGate?: FatiaoDesktopVersionGateStatus
+}
+
+/**
+ * Normalize `modelAuthGetRuntimePolicyStatus` responses. The IPC channel may
+ * return `{ ok: true, value: DesktopRuntimePolicyStatus }`, a bare status
+ * object, or an error result; never throw on malformed payloads.
+ */
+export function normalizeRuntimePolicyStatus(raw: unknown): NormalizedRuntimePolicyStatus | null {
+  const outer = asRecord(raw)
+  if (!outer || outer.ok === false) return null
+  const valueRec = asRecord(outer.value)
+  const inner = valueRec ?? outer
+  let versionGate = normalizeVersionGate(inner.versionGate ?? inner.gate)
+  if (!versionGate && typeof inner.status === 'string') versionGate = normalizeVersionGate(inner)
+  const policyVersion = readOptionalNumber(inner.policyVersion ?? inner.policy_version)
+  if (!versionGate && policyVersion === undefined) return null
+  return {
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(versionGate ? { versionGate } : {}),
+  }
+}
+
+export function pickVersionGateNotice(
+  gate: FatiaoDesktopVersionGateStatus | null | undefined,
+  locale: string,
+): string | null {
+  if (!gate) return null
+  const noticeZh = readText(gate.noticeZh)
+  const noticeEn = readText(gate.noticeEn)
+  const isZh = String(locale ?? '').toLowerCase().startsWith('zh')
+  return (isZh ? noticeZh || noticeEn : noticeEn || noticeZh) ?? null
+}
+
 function normalizeGiftCardStatus(value: unknown, redeemedAt: string | null, voidedAt: string | null): FatiaoSharingGiftCardStatus {
   const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (text === 'active' || text === 'redeemed' || text === 'voided') return text
@@ -295,6 +356,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     if (autoResumeAt) provider.autoResumeAt = autoResumeAt
     const downgrade = normalizeChatgptDowngrade(rec.downgrade)
     if (downgrade) provider.downgrade = downgrade
+    if (rec.policyDisabled === true) provider.policyDisabled = true
     providers.push(provider)
   }
 
@@ -372,6 +434,10 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
   const giftCardsRaw = inner.giftCards ?? inner.gift_cards ?? outer.giftCards ?? outer.gift_cards
   if (Array.isArray(giftCardsRaw)) snapshot.giftCards = normalizeGiftCards(giftCardsRaw)
   if (chatgptDowngrade) snapshot.chatgptDowngrade = chatgptDowngrade
+  const versionGate = normalizeVersionGate(inner.versionGate ?? inner.version_gate)
+  if (versionGate) snapshot.versionGate = versionGate
+  const policyVersion = readOptionalNumber(inner.policyVersion ?? inner.policy_version)
+  if (policyVersion !== undefined) snapshot.policyVersion = policyVersion
   return snapshot
 }
 
@@ -1584,6 +1650,34 @@ export function FatiaoSharingModal({
       destroyOnHidden
     >
       <div className="ft-sharing-modal-body">
+        {status?.versionGate && status.versionGate.status !== 'ok' && (() => {
+          const gate = status.versionGate
+          const blocked = gate.status === 'blocked'
+          const notice = pickVersionGateNotice(gate, locale)
+          return (
+            <div
+              className={blocked ? 'ft-sharing-warning ft-version-gate-banner' : 'ft-version-gate-banner ft-version-gate-banner--info'}
+              role={blocked ? 'alert' : 'status'}
+              data-ft-sharing-version-gate={gate.status}
+            >
+              <div className="ft-version-gate-message">
+                {blocked
+                  ? t(locale, 'oauth.sharing.versionGateBlocked', {
+                      currentVersion: gate.currentVersion || '-',
+                      minSharingVersion: gate.minSharingVersion || '-',
+                    })
+                  : t(locale, 'oauth.sharing.versionGateUpdateAvailable', {
+                      recommendedVersion: gate.recommendedVersion || '-',
+                    })}
+              </div>
+              {notice && (
+                <div className="ft-version-gate-notice" data-ft-version-gate-notice="1">
+                  {notice}
+                </div>
+              )}
+            </div>
+          )
+        })()}
         <div className="ft-sharing-summary">
           <div className="ft-sharing-summary-available">
             <span className="ft-sharing-summary-label">{t(locale, 'oauth.sharing.available')}</span>

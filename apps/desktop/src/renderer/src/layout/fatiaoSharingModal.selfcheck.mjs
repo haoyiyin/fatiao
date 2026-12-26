@@ -255,8 +255,11 @@ const {
   isValidPayoutTxHash,
   normalizeChatgptDowngrade,
   normalizeProviderDisplayState,
+  normalizeRuntimePolicyStatus,
   normalizeSharingSnapshot,
+  normalizeVersionGate,
   parseUsdToUnits,
+  pickVersionGateNotice,
   sharingMasterState,
   sharingProviderState,
   truncateHexId,
@@ -2441,6 +2444,92 @@ try {
       !/border-radius\s*:\s*[^;]*\d+px/.test(cssBlock),
     cssBlock.slice(-400))
   check('mask helper used by canvas matches prototype', maskGiftCardCode(activeCode) === 'FTGC-****-****-****-XXXX')
+
+  // ── [21] runtime policy version gate + policyDisabled normalization/banner ──
+  console.log('\n[21] runtime policy versionGate, policyVersion, policyDisabled')
+  const lane2bGateBlocked = {
+    status: 'blocked',
+    currentVersion: '3.6.6',
+    minSharingVersion: '3.7.0',
+    noticeZh: '请通过 Steam 更新 Fatiao Agent',
+    noticeEn: 'Please update Fatiao Agent via Steam',
+  }
+  const lane2bNorm = normalizeSharingSnapshot(baseSnapshot({
+    versionGate: lane2bGateBlocked,
+    policyVersion: 42,
+    providers: [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m1'], policyDisabled: true },
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, state: 'on', paused: false, matchedModelCount: 1, matchedModels: ['m2'], policyDisabled: false },
+    ],
+  }))
+  check('normalizeSharingSnapshot preserves versionGate fields', lane2bNorm?.versionGate?.status === 'blocked' &&
+    lane2bNorm?.versionGate?.currentVersion === '3.6.6' &&
+    lane2bNorm?.versionGate?.minSharingVersion === '3.7.0' &&
+    lane2bNorm?.versionGate?.noticeZh === '请通过 Steam 更新 Fatiao Agent' &&
+    lane2bNorm?.versionGate?.noticeEn === 'Please update Fatiao Agent via Steam',
+    JSON.stringify(lane2bNorm?.versionGate))
+  check('normalizeSharingSnapshot preserves policyVersion', lane2bNorm?.policyVersion === 42, String(lane2bNorm?.policyVersion))
+  check('normalizeSharingSnapshot preserves policyDisabled only when true',
+    lane2bNorm?.providers.find((p) => p.providerId === 'deepseek-oauth')?.policyDisabled === true &&
+    lane2bNorm?.providers.find((p) => p.providerId === 'kimi-oauth')?.policyDisabled === undefined,
+    JSON.stringify(lane2bNorm?.providers))
+  check('normalizeVersionGate rejects malformed status', normalizeVersionGate({ status: 'weird', currentVersion: '1' }) === undefined &&
+    normalizeVersionGate({ status: 'ok', currentVersion: '3.7.0' })?.status === 'ok')
+  const lane2bRuntimeWrapped = normalizeRuntimePolicyStatus({
+    ok: true,
+    value: { policyVersion: 9, source: 'http', versionGate: { status: 'update_available', currentVersion: '3.7.0', recommendedVersion: '3.8.0' } },
+  })
+  const lane2bRuntimeBare = normalizeRuntimePolicyStatus({
+    policyVersion: 10,
+    source: 'default',
+    versionGate: { status: 'ok', currentVersion: '3.7.0' },
+  })
+  check('normalizeRuntimePolicyStatus unwraps {ok,value} and bare status payloads',
+    lane2bRuntimeWrapped?.policyVersion === 9 &&
+    lane2bRuntimeWrapped?.versionGate?.status === 'update_available' &&
+    lane2bRuntimeBare?.policyVersion === 10 &&
+    lane2bRuntimeBare?.versionGate?.status === 'ok',
+    JSON.stringify({ lane2bRuntimeWrapped, lane2bRuntimeBare }))
+  check('pickVersionGateNotice matches zh and en with cross-locale fallback',
+    pickVersionGateNotice(lane2bGateBlocked, 'zh') === lane2bGateBlocked.noticeZh &&
+    pickVersionGateNotice(lane2bGateBlocked, 'en') === lane2bGateBlocked.noticeEn &&
+    pickVersionGateNotice({ status: 'blocked', currentVersion: '1', noticeZh: '仅中文' }, 'en') === '仅中文' &&
+    pickVersionGateNotice({ status: 'blocked', currentVersion: '1', noticeEn: 'English only' }, 'zh') === 'English only' &&
+    pickVersionGateNotice({ status: 'ok', currentVersion: '1' }, 'en') === null)
+
+  const lane2bOkTree = await mount(props({
+    locale: 'en',
+    status: baseSnapshot({ versionGate: { status: 'ok', currentVersion: '3.7.0' } }),
+  }))
+  check('modal omits version gate banner for status ok',
+    byProp(lane2bOkTree, 'data-ft-sharing-version-gate', 'blocked').length === 0 &&
+    byProp(lane2bOkTree, 'data-ft-sharing-version-gate', 'update_available').length === 0)
+  const lane2bBlockedTree = await mount(props({
+    locale: 'en',
+    status: baseSnapshot({ versionGate: lane2bGateBlocked }),
+  }))
+  const lane2bBlockedBanner = byProp(lane2bBlockedTree, 'data-ft-sharing-version-gate', 'blocked')
+  check('modal renders blocked version gate with role alert, versions and en notice',
+    lane2bBlockedBanner.length === 1 &&
+    lane2bBlockedBanner[0]?.props?.role === 'alert' &&
+    textOf(lane2bBlockedBanner[0]).includes('3.6.6') &&
+    textOf(lane2bBlockedBanner[0]).includes('3.7.0') &&
+    textOf(lane2bBlockedBanner[0]).includes('Steam') &&
+    textOf(byProp(lane2bBlockedTree, 'data-ft-version-gate-notice', '1')[0]) === lane2bGateBlocked.noticeEn,
+    textOf(lane2bBlockedBanner[0]))
+  const lane2bUpdateTree = await mount(props({
+    locale: 'zh',
+    status: baseSnapshot({
+      versionGate: { status: 'update_available', currentVersion: '3.7.0', recommendedVersion: '3.8.0', noticeZh: '中文自定义提示', noticeEn: 'English notice' },
+    }),
+  }))
+  const lane2bUpdateBanner = byProp(lane2bUpdateTree, 'data-ft-sharing-version-gate', 'update_available')
+  check('modal renders update_available version gate with role status, zh notice matched',
+    lane2bUpdateBanner.length === 1 &&
+    lane2bUpdateBanner[0]?.props?.role === 'status' &&
+    textOf(lane2bUpdateBanner[0]).includes('3.8.0') &&
+    textOf(byProp(lane2bUpdateTree, 'data-ft-version-gate-notice', '1')[0]) === '中文自定义提示',
+    textOf(lane2bUpdateBanner[0]))
 
   delete globalThis.document
   // closed modal renders nothing

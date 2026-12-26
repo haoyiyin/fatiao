@@ -288,6 +288,11 @@ export type MessageKey =
   | 'oauth.sharing.earningsSummary'
   | 'oauth.sharing.providerToggleAria'
   | 'oauth.sharing.errorGeneric'
+  | 'oauth.sharing.versionGateBlocked'
+  | 'oauth.sharing.versionGateUpdateAvailable'
+  | 'oauth.sharing.policyDisabledNotice'
+  | 'oauth.sharing.policyDisabledBadge'
+  | 'oauth.sharing.policyDisabledTooltip'
   | 'oauth.sharing.autoPause.quotaExhaustedResume'
   | 'oauth.sharing.autoPause.quotaExhausted'
   | 'oauth.sharing.autoPause.insufficientBalance'
@@ -1808,6 +1813,11 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.earningsSummary': '共享收益 {amount}',
   'oauth.sharing.providerToggleAria': '切换 {name} 的模型共享',
   'oauth.sharing.errorGeneric': '共享状态更新失败，请稍后再试。',
+  'oauth.sharing.versionGateBlocked': '当前 Fatiao Agent 版本（{currentVersion}）低于共享所需的最低版本（{minSharingVersion}），模型共享已暂停。请重启 Fatiao Agent 并通过 Steam 更新（本地聊天不受影响）。',
+  'oauth.sharing.versionGateUpdateAvailable': 'Fatiao Agent 有新版本（{recommendedVersion}）可用，包含 OAuth 与共享优化。请重启 Fatiao Agent 并通过 Steam 更新。',
+  'oauth.sharing.policyDisabledNotice': '该供应商的模型共享因 Fatiao AI 平台维护暂时暂停；你的共享开关设置已保留，维护结束后会自动恢复。',
+  'oauth.sharing.policyDisabledBadge': '平台维护暂停',
+  'oauth.sharing.policyDisabledTooltip': '该供应商的共享功能因 Fatiao AI 平台维护暂时暂停，维护结束后会自动恢复（你的开关设置已保留）。',
   'oauth.sharing.autoPause.quotaExhaustedResume': '额度冷却中，后台已跳过调用，将于 {time} 自动恢复。',
   'oauth.sharing.autoPause.quotaExhausted': '额度冷却中，后台已跳过调用，等待额度重置后自动恢复。',
   'oauth.sharing.autoPause.insufficientBalance': '账号余额不足，共享已自动暂停。',
@@ -3340,6 +3350,11 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.earningsSummary': 'Sharing earnings {amount}',
   'oauth.sharing.providerToggleAria': 'Toggle model sharing for {name}',
   'oauth.sharing.errorGeneric': 'Could not update sharing status. Please try again.',
+  'oauth.sharing.versionGateBlocked': 'Sharing is paused because your Fatiao Agent version ({currentVersion}) is below the minimum version ({minSharingVersion}). Please restart Fatiao Agent to update via Steam (local chat is unaffected).',
+  'oauth.sharing.versionGateUpdateAvailable': 'A newer Fatiao Agent version ({recommendedVersion}) is available with OAuth and sharing optimizations. Please restart Fatiao Agent to update via Steam.',
+  'oauth.sharing.policyDisabledNotice': 'Model sharing for this provider is temporarily paused due to Fatiao AI platform maintenance. Your sharing toggle is preserved and will resume automatically when maintenance ends.',
+  'oauth.sharing.policyDisabledBadge': 'Paused for platform maintenance',
+  'oauth.sharing.policyDisabledTooltip': 'Sharing for this provider is temporarily paused due to Fatiao AI platform maintenance and will resume automatically when lifted (your toggle setting is preserved).',
   'oauth.sharing.autoPause.quotaExhaustedResume': 'Quota is cooling down. Requests are skipped in the background and will resume automatically at {time}.',
   'oauth.sharing.autoPause.quotaExhausted': 'Quota is cooling down. Requests are skipped in the background and will resume automatically after reset.',
   'oauth.sharing.autoPause.insufficientBalance': 'Account balance is insufficient. Sharing was paused automatically.',

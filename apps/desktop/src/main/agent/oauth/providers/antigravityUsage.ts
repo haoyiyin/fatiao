@@ -8,6 +8,21 @@
 import type { OAuthModelDef } from '../types.js'
 
 export const MIN_AGY_VERSION = '1.5.19' as const
+export const DEFAULT_MIN_AGY_VERSION = MIN_AGY_VERSION
+
+let _minAgyVersion: string = MIN_AGY_VERSION
+
+export function setMinAgyVersion(version: string): void {
+  if (typeof version !== 'string') throw new Error('Antigravity CLI version must be a string')
+  const trimmed = version.trim()
+  if (!trimmed) throw new Error('Antigravity CLI version must not be empty')
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Antigravity CLI version must not contain whitespace or control characters')
+  _minAgyVersion = trimmed
+}
+
+export function getMinAgyVersion(): string {
+  return _minAgyVersion
+}
 
 export const ANTIGRAVITY_THINKING_LEVEL_MAP = Object.freeze({
   minimal: 'minimal',

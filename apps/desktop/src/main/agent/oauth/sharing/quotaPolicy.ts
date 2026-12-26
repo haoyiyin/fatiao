@@ -7,6 +7,7 @@
  */
 import type { QuotaSnapshot, QuotaWindow } from '../types'
 import { canonicalModelKey } from './modelMatcher'
+import { getActiveDesktopRuntimePolicy } from '../runtimePolicy'
 
 export type SharingAutoPauseReason =
   | 'quota_exhausted'
@@ -110,9 +111,23 @@ function usedPctOf(w: QuotaWindow): number {
     : usedRaw
 }
 
-function isExhaustedWindow(w: QuotaWindow, usedPct: number): boolean {
+function normalizeExhaustedThresholdPct(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(n)) return 95
+  return Math.min(100, Math.max(1, n))
+}
+
+function activeExhaustedThresholdPct(): number {
+  try {
+    return normalizeExhaustedThresholdPct(getActiveDesktopRuntimePolicy().sharing.quotaExhaustedThresholdPct)
+  } catch {
+    return 95
+  }
+}
+
+function isExhaustedWindow(w: QuotaWindow, usedPct: number, thresholdPct: number): boolean {
   if (w.status === 'unlimited') return false
-  return (Number.isFinite(usedPct) && usedPct >= 95) || w.status === 'rejected'
+  return (Number.isFinite(usedPct) && usedPct >= thresholdPct) || w.status === 'rejected'
 }
 
 function validResetMs(w: QuotaWindow, nowMs: number): number | undefined {
@@ -129,8 +144,12 @@ export function evaluateSharingQuotaAvailability(
   providerId: string,
   snapshot: QuotaSnapshot | null | undefined,
   nowMs = Date.now(),
+  exhaustedThresholdPct?: number,
 ): SharingQuotaAvailability {
   void providerId
+  const thresholdPct = exhaustedThresholdPct === undefined
+    ? activeExhaustedThresholdPct()
+    : normalizeExhaustedThresholdPct(exhaustedThresholdPct)
   if (!snapshot) {
     return { available: false, reason: 'quota_unavailable', autoResumeEligible: false }
   }
@@ -160,7 +179,7 @@ export function evaluateSharingQuotaAvailability(
   const providerWideMetered = metered.filter((w) => !isPoolScoped(w))
   const providerWideExhausted = providerWideMetered
     .map((w) => ({ w, usedPct: usedPctOf(w) }))
-    .filter(({ w, usedPct }) => isExhaustedWindow(w, usedPct))
+    .filter(({ w, usedPct }) => isExhaustedWindow(w, usedPct, thresholdPct))
   if (providerWideExhausted.length > 0) {
     const resetValues = providerWideExhausted.map(({ w }) => validResetMs(w, nowMs))
     const allHaveValidReset = resetValues.every((v): v is number => v !== undefined)
@@ -195,13 +214,13 @@ export function evaluateSharingQuotaAvailability(
         groups.set(key, group)
       }
       group.windows.push(w)
-      if (isExhaustedWindow(w, usedPctOf(w))) group.exhausted = true
+      if (isExhaustedWindow(w, usedPctOf(w), thresholdPct)) group.exhausted = true
     }
     const allExhausted = groups.size > 0 && [...groups.values()].every((g) => g.exhausted)
     if (allExhausted) {
       const poolResetTimes: number[] = []
       for (const group of groups.values()) {
-        const exhaustedWindows = group.windows.filter((w) => isExhaustedWindow(w, usedPctOf(w)))
+        const exhaustedWindows = group.windows.filter((w) => isExhaustedWindow(w, usedPctOf(w), thresholdPct))
         const resetValues = exhaustedWindows.map((w) => validResetMs(w, nowMs))
         if (resetValues.length > 0 && resetValues.every((v): v is number => v !== undefined)) {
           poolResetTimes.push(Math.max(...resetValues))

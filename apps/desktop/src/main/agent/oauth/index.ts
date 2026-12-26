@@ -21,7 +21,7 @@ import type {
   WorkerOAuthBridge,
   WorkerOAuthProviderConfig,
 } from './types'
-import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
+import { isFallbackModelList, markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin, redeemFatiaoAiGiftCard } from './providers/fatiaoai'
 import { SharingManager, type SharingManagerDeps } from './sharing/sharingManager'
 import { isEligibleProviderId } from './sharing/modelMatcher'
@@ -33,6 +33,33 @@ import { getCodexProtocolVersion, setCodexProtocolVersion, setChatgptDowngradeOb
 import { CHATGPT_PROBE_FLAGSHIP_MODELS, runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
 import { getOmpPassClientVersion, setOmpPassClientVersion } from './providers/ompPass'
 import { getGrokClientVersion, setGrokClientVersion } from './providers/grok'
+import { getDeepSeekClientVersion, setDeepSeekClientVersion } from './providers/deepseek'
+import { getKimiClientVersion, setKimiClientVersion } from './providers/kimi'
+import { getMiniMaxClientVersion, setMiniMaxClientVersion } from './providers/minimax'
+import {
+  GITHUB_COPILOT_DEFAULT_PROTOCOL_CONFIG,
+  getGithubCopilotProtocolConfig,
+  setGithubCopilotProtocolConfig,
+} from './providers/githubCopilot'
+import { getMinAgyVersion, setMinAgyVersion } from './providers/antigravityUsage'
+import {
+  getChatgptDowngradePolicy,
+  setChatgptDowngradePolicy,
+} from './providers/chatgptDowngrade'
+import {
+  DEFAULT_DESKTOP_RUNTIME_POLICY,
+  DesktopRuntimePolicyManager,
+  evaluateDesktopVersionGate,
+  getActiveDesktopRuntimePolicy,
+  resetActiveDesktopRuntimePolicy,
+  resolveCompatOverridesForModel,
+  sanitizeDesktopRuntimePolicy,
+  setActiveDesktopRuntimePolicy,
+  type DesktopRuntimePolicy,
+  type DesktopRuntimePolicySource,
+  type DesktopRuntimePolicyStatus,
+  type DesktopVersionGateStatus,
+} from './runtimePolicy'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
 import {
   applyAddOAuthCustomModel,
@@ -59,9 +86,16 @@ let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
 let _sharingManager: SharingManager | null = null
 let _appVersion: string | undefined
+let _runtimePolicyManager: DesktopRuntimePolicyManager | null = null
+let _lastAppliedRuntimePolicy: DesktopRuntimePolicy | null = null
 
 /** User-facing lockout descriptor while ChatGPT is downgraded; null when healthy or settings unavailable. */
 export function getChatgptDowngradeBlock(): { code: string; message: string } | null {
+  try {
+    if (getActiveDesktopRuntimePolicy().chatgptDowngrade.enabled === false) return null
+  } catch {
+    // fall through to settings check
+  }
   let downgraded = false
   try {
     downgraded = getSharingSettings().chatgptDowngrade?.downgraded === true
@@ -73,6 +107,172 @@ export function getChatgptDowngradeBlock(): { code: string; message: string } | 
     code: 'E_CHATGPT_DOWNGRADED',
     message: 'E_CHATGPT_DOWNGRADED: ChatGPT account is currently downgraded; sharing and local use are paused until recovered.',
   }
+}
+
+function applyRuntimePolicyToProviders(policy: DesktopRuntimePolicy): string[] {
+  const affected = new Set<string>()
+  try {
+    if (getDeepSeekClientVersion() !== policy.clientVersions.deepseek) {
+      setDeepSeekClientVersion(policy.clientVersions.deepseek)
+      affected.add('deepseek-oauth')
+    }
+  } catch {}
+  try {
+    if (getKimiClientVersion() !== policy.clientVersions.kimi) {
+      setKimiClientVersion(policy.clientVersions.kimi)
+      affected.add('kimi-oauth')
+    }
+  } catch {}
+  try {
+    if (getMiniMaxClientVersion() !== policy.clientVersions.minimax) {
+      setMiniMaxClientVersion(policy.clientVersions.minimax)
+      affected.add('minimax-oauth')
+    }
+  } catch {}
+  try {
+    const copilot = getGithubCopilotProtocolConfig()
+    const desired = {
+      clientVersion: policy.clientVersions.githubCopilot,
+      editorVersion: policy.clientVersions.githubCopilotEditor,
+      pluginVersion: policy.clientVersions.githubCopilotPlugin,
+      apiVersion: policy.clientVersions.githubCopilotApiVersion,
+    }
+    if (
+      copilot.clientVersion !== desired.clientVersion ||
+      copilot.editorVersion !== desired.editorVersion ||
+      copilot.pluginVersion !== desired.pluginVersion ||
+      copilot.apiVersion !== desired.apiVersion
+    ) {
+      setGithubCopilotProtocolConfig(desired)
+      affected.add('github-copilot')
+    }
+  } catch {}
+  try {
+    if (getMinAgyVersion() !== policy.clientVersions.antigravityMinAgy) {
+      setMinAgyVersion(policy.clientVersions.antigravityMinAgy)
+      affected.add('google-antigravity-acp')
+    }
+  } catch {}
+  try {
+    if (getCodexProtocolVersion() !== policy.clientVersions.codex) {
+      setCodexProtocolVersion(policy.clientVersions.codex)
+      affected.add('chatgpt-api')
+    }
+  } catch {}
+  try {
+    if (getOmpPassClientVersion() !== policy.clientVersions.omp) {
+      setOmpPassClientVersion(policy.clientVersions.omp)
+      affected.add('omp-pass')
+    }
+  } catch {}
+  try {
+    if (getGrokClientVersion() !== policy.clientVersions.grok) {
+      setGrokClientVersion(policy.clientVersions.grok)
+      affected.add('grok-oauth')
+    }
+  } catch {}
+  try {
+    const downgrade = policy.chatgptDowngrade
+    const current = getChatgptDowngradePolicy()
+    const desired = {
+      enabled: downgrade.enabled,
+      flagshipModels: [...downgrade.flagshipModels],
+      autoProbeIntervalMs: Math.max(1, Math.trunc(downgrade.autoProbeIntervalHours * 3_600_000)),
+      manualProbeCooldownMs: Math.max(1, Math.trunc(downgrade.manualProbeCooldownMinutes * 60_000)),
+      maxAttempts: Math.max(1, Math.trunc(downgrade.maxAttempts)),
+    }
+    const same =
+      current.enabled === desired.enabled &&
+      current.autoProbeIntervalMs === desired.autoProbeIntervalMs &&
+      current.manualProbeCooldownMs === desired.manualProbeCooldownMs &&
+      current.maxAttempts === desired.maxAttempts &&
+      JSON.stringify(current.flagshipModels) === JSON.stringify(desired.flagshipModels)
+    if (!same) setChatgptDowngradePolicy(desired)
+  } catch {}
+  return [...affected]
+}
+
+export function getRuntimePolicyStatus(): DesktopRuntimePolicyStatus {
+  const policy = _runtimePolicyManager?.getPolicy() ?? getActiveDesktopRuntimePolicy()
+  const source = _runtimePolicyManager?.getSource() ?? 'default'
+  let versionGate: DesktopVersionGateStatus
+  try {
+    versionGate = _sharingManager?.getDesktopVersionGateStatus() ?? evaluateDesktopVersionGate(_appVersion, policy.desktopRelease, false)
+  } catch {
+    versionGate = evaluateDesktopVersionGate(_appVersion, policy.desktopRelease, false)
+  }
+  return {
+    policyVersion: policy.policyVersion,
+    updatedAt: policy.updatedAt,
+    source,
+    versionGate,
+  }
+}
+
+function handleHostRuntimePolicyApplied(policy: DesktopRuntimePolicy, source?: DesktopRuntimePolicySource): void {
+  try {
+    setActiveDesktopRuntimePolicy(policy)
+  } catch {}
+  const affected = applyRuntimePolicyToProviders(policy)
+  const previous = _lastAppliedRuntimePolicy
+  const modelRulesChanged =
+    !previous ||
+    JSON.stringify(previous.modelRules) !== JSON.stringify(policy.modelRules)
+  if (modelRulesChanged) {
+    invalidateOAuthModelsCache()
+  } else {
+    for (const providerId of affected) invalidateOAuthModelsCache(providerId)
+    if (affected.length === 0) {
+      // Version bumps that do not map to a cached provider still refresh the UI.
+      invalidateOAuthModelsCache()
+    }
+  }
+  _lastAppliedRuntimePolicy = JSON.parse(JSON.stringify(policy)) as DesktopRuntimePolicy
+  notifyOAuthProvidersChanged()
+  if (_sharingManager && source !== 'ws') {
+    void _sharingManager.applyRuntimePolicy(policy).catch(() => {})
+  }
+  const status = getRuntimePolicyStatus()
+  try {
+    _sendEvent?.({
+      type: 'runtime-policy-updated',
+      versionGate: status.versionGate,
+      policyVersion: status.policyVersion,
+    })
+  } catch {}
+}
+
+function importRuntimePolicyFallback(raw: unknown): DesktopRuntimePolicy | null {
+  const root = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  const unwrapped = root && root.policy && typeof root.policy === 'object' ? root.policy : raw
+  return sanitizeDesktopRuntimePolicy(unwrapped)
+}
+
+function policyFallbackModelsForProvider(providerId: string): OAuthModelDef[] {
+  const policy = getActiveDesktopRuntimePolicy()
+  const defs = policy.modelRules.fallbackModels[providerId]
+  if (!Array.isArray(defs) || defs.length === 0) return []
+  return defs.map((def) => ({
+    id: def.id,
+    name: def.name,
+    api: def.api,
+    ...(def.reasoning !== undefined ? { reasoning: def.reasoning } : {}),
+    ...(def.contextWindow !== undefined ? { contextWindow: def.contextWindow } : {}),
+    ...(def.maxTokens !== undefined ? { maxTokens: def.maxTokens } : {}),
+    ...(def.compat ? { compat: { ...def.compat } } : {}),
+  }))
+}
+
+function applyPolicyCompatToModels(providerId: string, models: OAuthModelDef[]): OAuthModelDef[] {
+  const policy = getActiveDesktopRuntimePolicy()
+  return models.map((model) => {
+    const override = resolveCompatOverridesForModel(policy, providerId, model.id)
+    if (!override) return model
+    return {
+      ...model,
+      compat: { ...(model.compat ?? {}), ...override },
+    }
+  })
 }
 
 function createSharingManagerForHost(): SharingManager {
@@ -120,6 +320,15 @@ function createSharingManagerForHost(): SharingManager {
     refreshFatiaoQuota: async () => { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) },
     emitEvent: (payload) => _sendEvent?.(payload),
     onChatgptDowngradeChanged: () => { notifyOAuthProvidersChanged() },
+    getRuntimePolicy: () => getActiveDesktopRuntimePolicy(),
+    onRuntimePolicy: (raw) => {
+      if (_runtimePolicyManager) {
+        _runtimePolicyManager.applyRemotePolicy(raw, { source: 'ws', force: true })
+      } else {
+        const sanitized = importRuntimePolicyFallback(raw)
+        if (sanitized) handleHostRuntimePolicyApplied(sanitized, 'ws')
+      }
+    },
     onProtocolConfig: (cfg) => {
       let changed = false
       if (cfg.codexClientVersion && cfg.codexClientVersion !== getCodexProtocolVersion()) {
@@ -167,7 +376,8 @@ function createSharingManagerForHost(): SharingManager {
       if (!requestedModel) {
         const discovered = await discoverProviderModels(adapter, current).catch(() => ({ models: [] as OAuthModelDef[] }))
         const ids = discovered.models.map((m) => m.id)
-        requestedModel = CHATGPT_PROBE_FLAGSHIP_MODELS.find((id) => ids.includes(id)) ?? ids[0] ?? 'gpt-5.4'
+        const flagshipModels = getChatgptDowngradePolicy().flagshipModels
+        requestedModel = flagshipModels.find((id) => ids.includes(id)) ?? ids[0] ?? flagshipModels[0] ?? 'gpt-5.4'
       }
       return runChatgptDowngradeProbe({
         requestedModel,
@@ -386,6 +596,20 @@ export async function initOAuthHost(): Promise<void> {
   if (_initPromise) return _initPromise
   if (!_dataRoot || !_credStore) throw new Error('configureOAuthHost not called')
   _initPromise = (async () => {
+    const policyManager = new DesktopRuntimePolicyManager({
+      dataRoot: _dataRoot!,
+      onPolicyApplied: (policy, meta) => { handleHostRuntimePolicyApplied(policy, meta?.source) },
+    })
+    _runtimePolicyManager = policyManager
+    try {
+      await policyManager.init()
+    } catch {
+      // Policy cache/fetch are best-effort and must never block host startup.
+    }
+    const initialPolicy = policyManager.getPolicy()
+    setActiveDesktopRuntimePolicy(initialPolicy)
+    applyRuntimePolicyToProviders(initialPolicy)
+    _lastAppliedRuntimePolicy = JSON.parse(JSON.stringify(initialPolicy)) as DesktopRuntimePolicy
     const gateway = await startOAuthGateway({
       dataRoot: _dataRoot!,
       credentialStore: _credStore!,
@@ -747,7 +971,7 @@ export async function discoverProviderModels(
 ): Promise<{ models: OAuthModelDef[]; fetchedAt: number }> {
   const cached = _discoveredModelsCache.get(adapter.id)
   if (!opts?.forceRefresh && cached && Date.now() - cached.fetchedAt < OAUTH_MODELS_CACHE_TTL_MS) {
-    return { models: cached.models, fetchedAt: cached.fetchedAt }
+    return { models: applyPolicyCompatToModels(adapter.id, cached.models), fetchedAt: cached.fetchedAt }
   }
 
   const parentSignal = opts?.signal
@@ -789,14 +1013,26 @@ export async function discoverProviderModels(
       models = []
     }
   }
-  if (models.length === 0) {
+  const wasFallback = isFallbackModelList(models)
+  if (models.length === 0 || wasFallback) {
+    const policyFallback = policyFallbackModelsForProvider(adapter.id)
+    let fallbackModels: OAuthModelDef[] = []
+    if (policyFallback.length > 0) {
+      const seen = new Set(policyFallback.map((m) => m.id))
+      fallbackModels = [...policyFallback, ...models.filter((m) => !seen.has(m.id))]
+    } else if (wasFallback) {
+      fallbackModels = [...models]
+    }
+    if (fallbackModels.length === 0) {
+      _discoveredModelsCache.delete(adapter.id)
+      return { models: [], fetchedAt: Date.now() }
+    }
+    const withCompat = applyPolicyCompatToModels(adapter.id, fallbackModels)
+    const marked = markFallbackModelList(withCompat)
     _discoveredModelsCache.delete(adapter.id)
-    return { models: [], fetchedAt: Date.now() }
+    return { models: marked, fetchedAt: Date.now() }
   }
-  if (isFallbackModelList(models)) {
-    _discoveredModelsCache.delete(adapter.id)
-    return { models, fetchedAt: Date.now() }
-  }
+  models = applyPolicyCompatToModels(adapter.id, models)
   const fetchedAt = Date.now()
   _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
   return { models, fetchedAt }
@@ -978,6 +1214,11 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 
 export async function disposeOAuthHost(): Promise<void> {
   setChatgptDowngradeObserver(null)
+  try { _runtimePolicyManager?.dispose() } catch {}
+  _runtimePolicyManager = null
+  _lastAppliedRuntimePolicy = null
+  resetActiveDesktopRuntimePolicy()
+  applyRuntimePolicyToProviders(DEFAULT_DESKTOP_RUNTIME_POLICY)
   if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { m.stopChatgptAutoProbeScheduler(); m.stopAutoResumeScheduler(); await m.stopAndDrain(5000).catch(() => {}) } catch {} }
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null

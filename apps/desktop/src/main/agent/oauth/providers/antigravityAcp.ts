@@ -7,7 +7,8 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { MIN_AGY_VERSION, ANTIGRAVITY_FALLBACK_MODELS, classifyAgyError, parseAntigravityModelsOutput, parseAntigravityUsageReport } from './antigravityUsage.js'
+import { MIN_AGY_VERSION, getMinAgyVersion, setMinAgyVersion, ANTIGRAVITY_FALLBACK_MODELS, classifyAgyError, parseAntigravityModelsOutput, parseAntigravityUsageReport } from './antigravityUsage.js'
+export { getMinAgyVersion, setMinAgyVersion } from './antigravityUsage.js'
 import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
 import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
 import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
@@ -94,7 +95,7 @@ export function createAntigravityAcpAdapter(opts?: {
   function formatInstallProgress(stage: AgyInstallStage, message: string): string {
     switch (stage) {
       case 'checking':
-        return `Checking for Antigravity CLI (agy >= ${MIN_AGY_VERSION})...`
+        return `Checking for Antigravity CLI (agy >= ${getMinAgyVersion()})...`
       case 'downloading':
         return `Downloading Antigravity CLI: ${message}`
       case 'verifying':
@@ -125,14 +126,14 @@ export function createAntigravityAcpAdapter(opts?: {
     resolvedBinaryDataRoot = null
 
     if (agyPath && !existsSync(agyPath)) {
-      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found at ${agyPath}`)
+      throw new Error(`agy binary >= ${getMinAgyVersion()} not found at ${agyPath}`)
     }
 
     const resolved = await resolveAgyBinary({
       dataRoot,
       agyPath,
       spawnFn: opts?.spawn,
-      minVersion: MIN_AGY_VERSION,
+      minVersion: getMinAgyVersion(),
       signal,
     })
     if (resolved) {
@@ -142,10 +143,10 @@ export function createAntigravityAcpAdapter(opts?: {
     }
 
     if (agyPath) {
-      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found at ${agyPath}`)
+      throw new Error(`agy binary >= ${getMinAgyVersion()} not found at ${agyPath}`)
     }
     if (opts?.autoInstall === false) {
-      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found in PATH or common locations`)
+      throw new Error(`agy binary >= ${getMinAgyVersion()} not found in PATH or common locations`)
     }
 
     const installed = await ensureAgyInstalled({
@@ -153,7 +154,7 @@ export function createAntigravityAcpAdapter(opts?: {
       spawnFn: opts?.spawn,
       fetchFn: opts?.fetchFn,
       manifestBaseUrl: opts?.manifestBaseUrl,
-      minVersion: MIN_AGY_VERSION,
+      minVersion: getMinAgyVersion(),
       signal,
       onProgress: (stage, message) => {
         if (onNotify) onNotify(formatInstallProgress(stage, message))
