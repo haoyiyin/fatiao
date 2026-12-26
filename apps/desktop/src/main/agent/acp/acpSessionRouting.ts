@@ -7,6 +7,10 @@
  * safe to resume, without depending on Electron or any live process state.
  */
 import { randomBytes } from 'node:crypto';
+import {
+  matchAcpHistoryPrefix,
+  type AcpHistoryMessageSummary,
+} from './acpHistoryMatch.js';
 
 export const ACP_FORK_KEY_MARKER = '#fork:';
 
@@ -28,6 +32,8 @@ export type AcpFamilySlotSnapshot = {
    * - If idle or suspended: the slot's committed `sentMessageDigests`.
    */
   effectiveDigests: readonly string[];
+  /** Effective message summaries representing this slot's current branch. */
+  effectiveSummaries?: readonly AcpHistoryMessageSummary[];
   /** True once the slot has established (or in-flight) config metadata for comparison. */
   hasConfig: boolean;
   systemDigest?: string;
@@ -42,6 +48,7 @@ export type AcpIncomingTurnSnapshot = {
   origin: 'local' | 'sharing';
   ephemeral: boolean;
   digests: readonly string[];
+  summaries?: readonly AcpHistoryMessageSummary[];
   systemDigest: string;
   toolsDigest: string;
   model: string;
@@ -133,30 +140,58 @@ export function slotConfigMatches(
   );
 }
 
+export function slotHistoryMatch(
+  slot: AcpFamilySlotSnapshot,
+  incoming: AcpIncomingTurnSnapshot,
+): { kind: 'exact' | 'tolerant' | 'compacted_fold' | null; matchedCount: number } {
+  if (slot.effectiveDigests.length > 0 && isDigestPrefix(slot.effectiveDigests, incoming.digests)) {
+    return { kind: 'exact', matchedCount: slot.effectiveDigests.length };
+  }
+  if (
+    slot.effectiveSummaries &&
+    slot.effectiveSummaries.length > 0 &&
+    incoming.summaries &&
+    incoming.summaries.length > 0
+  ) {
+    return matchAcpHistoryPrefix(slot.effectiveSummaries, incoming.summaries);
+  }
+  return { kind: null, matchedCount: 0 };
+}
+
 function isWarmContinuation(
   slot: AcpFamilySlotSnapshot,
   incoming: AcpIncomingTurnSnapshot,
 ): boolean {
-  return (
-    slotConfigMatches(slot, incoming) &&
-    slot.effectiveDigests.length > 0 &&
-    isDigestPrefix(slot.effectiveDigests, incoming.digests)
-  );
+  return slotConfigMatches(slot, incoming) && slotHistoryMatch(slot, incoming).kind !== null;
+}
+
+function matchFidelityRank(kind: 'exact' | 'tolerant' | 'compacted_fold' | null): number {
+  if (kind === 'exact') return 0;
+  if (kind === 'tolerant') return 1;
+  if (kind === 'compacted_fold') return 2;
+  return 3;
 }
 
 function comparePreferredSlot(
   a: AcpFamilySlotSnapshot,
   b: AcpFamilySlotSnapshot,
-  incomingBaseKey: string,
-  incomingToolsDigest?: string,
+  incoming: AcpIncomingTurnSnapshot,
 ): number {
-  const byLength = b.effectiveDigests.length - a.effectiveDigests.length;
+  const aMatch = slotHistoryMatch(a, incoming);
+  const bMatch = slotHistoryMatch(b, incoming);
+  const byFidelity = matchFidelityRank(aMatch.kind) - matchFidelityRank(bMatch.kind);
+  if (byFidelity !== 0) return byFidelity;
+  const aCount = aMatch.kind !== null ? aMatch.matchedCount : a.effectiveDigests.length;
+  const bCount = bMatch.kind !== null ? bMatch.matchedCount : b.effectiveDigests.length;
+  const byLength = bCount - aCount;
   if (byLength !== 0) return byLength;
+  const incomingToolsDigest = incoming.toolsDigest;
   if (incomingToolsDigest !== undefined) {
     const aTools = a.toolsDigest === incomingToolsDigest ? 0 : 1;
     const bTools = b.toolsDigest === incomingToolsDigest ? 0 : 1;
     if (aTools !== bTools) return aTools - bTools;
   }
+  const incomingBaseKey = incoming.baseKey;
   const aPrimary = a.key === incomingBaseKey ? 0 : 1;
   const bPrimary = b.key === incomingBaseKey ? 0 : 1;
   if (aPrimary !== bPrimary) return aPrimary - bPrimary;
@@ -195,9 +230,7 @@ export function resolveAcpFamilySlot(
     (s) => !s.busy && !s.hasSuspendedTurn && isWarmContinuation(s, incoming),
   );
   if (idleWarm.length > 0) {
-    const best = [...idleWarm].sort((a, b) =>
-      comparePreferredSlot(a, b, incoming.baseKey, incoming.toolsDigest),
-    )[0];
+    const best = [...idleWarm].sort((a, b) => comparePreferredSlot(a, b, incoming))[0];
     return { action: 'use_slot', key: best.key, reason: 'warm_continuation' };
   }
 
@@ -209,9 +242,7 @@ export function resolveAcpFamilySlot(
         (s.effectiveDigests.length === 0 && slotConfigMatches(s, incoming))),
   );
   if (busyWarm.length > 0) {
-    const best = [...busyWarm].sort((a, b) =>
-      comparePreferredSlot(a, b, incoming.baseKey, incoming.toolsDigest),
-    )[0];
+    const best = [...busyWarm].sort((a, b) => comparePreferredSlot(a, b, incoming))[0];
     return { action: 'use_slot', key: best.key, reason: 'serialize_continuation' };
   }
 
