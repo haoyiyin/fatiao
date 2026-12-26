@@ -7,7 +7,12 @@ import {
   type OAuthProviderModelOverrides,
 } from '../agent/oauth/modelOverrides'
 import { providerLimitBounds, type ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
-import { SHARING_AUTO_PAUSE_REASONS, type ProviderAutoPauseRecord, type SharingAutoPauseReason } from '../agent/oauth/sharing/quotaPolicy'
+import {
+  isStandbySharingPauseReason,
+  SHARING_AUTO_PAUSE_REASONS,
+  type ProviderAutoPauseRecord,
+  type SharingAutoPauseReason,
+} from '../agent/oauth/sharing/quotaPolicy'
 
 // ── Schema ──
 
@@ -265,11 +270,12 @@ function sanitizeSharingProviderAutoPause(raw: unknown): Record<string, Provider
     const reason = entry.reason as SharingAutoPauseReason
     const pausedAt = sanitizeSharingIsoTimestamp(entry.pausedAt)
     if (!pausedAt) continue
+    const isStandby = isStandbySharingPauseReason(reason)
     const rawAutoResumeAt = sanitizeSharingIsoTimestamp(entry.autoResumeAt)
     const autoResumeAt = reason === 'quota_exhausted' ? rawAutoResumeAt : undefined
     const rawNextCheckAt = sanitizeSharingIsoTimestamp(entry.nextCheckAt)
-    const nextCheckAt = reason === 'quota_exhausted' ? rawNextCheckAt : undefined
-    const autoResumeEligible = entry.autoResumeEligible === true && reason === 'quota_exhausted'
+    const nextCheckAt = isStandby ? rawNextCheckAt : undefined
+    const autoResumeEligible = entry.autoResumeEligible === true && isStandby
     out[providerId] = {
       reason,
       pausedAt,

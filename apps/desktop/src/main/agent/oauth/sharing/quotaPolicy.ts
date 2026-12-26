@@ -40,9 +40,13 @@ export function isHardSharingPauseReason(reason: SharingAutoPauseReason): boolea
   return (
     reason === 'insufficient_balance' ||
     reason === 'plan_expired' ||
-    reason === 'account_banned' ||
-    reason === 'quota_unavailable'
+    reason === 'account_banned'
   )
+}
+
+/** Recoverable standby reasons that keep the provider switch ON while waiting to re-check. */
+export function isStandbySharingPauseReason(reason: SharingAutoPauseReason): boolean {
+  return reason === 'quota_exhausted' || reason === 'quota_unavailable'
 }
 
 export type SharingQuotaAvailability =
