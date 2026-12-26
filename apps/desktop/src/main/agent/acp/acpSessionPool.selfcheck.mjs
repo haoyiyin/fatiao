@@ -432,6 +432,38 @@ async function respondTurn(id, promptText, seq) {
     return;
   }
 
+  if (promptText.includes('SLASH_RESTORE_STREAM_MARK')) {
+    update('agent_thought_chunk', 'R /');
+    update('agent_thought_chunk', '\u2060com');
+    update('agent_thought_chunk', 'pact, /');
+    update('agent_thought_chunk', '\u2060plan');
+    update('agent_thought_chunk', ' and /');
+    update('agent_thought_chunk', '\u2060custom');
+    update('agent_thought_chunk', 'cmd. tail /');
+    update('agent_message_chunk', 'C /');
+    update('agent_message_chunk', '\u2060com');
+    update('agent_message_chunk', 'pact, /');
+    update('agent_message_chunk', '\u2060custom');
+    update('agent_message_chunk', 'cmd, /');
+    update('agent_message_chunk', '\u2060plan');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('SLASH_RESTORE_FLUSH_MARK')) {
+    update('agent_thought_chunk', 'thought /');
+    update('agent_message_chunk', 'content /');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('SLASH_RESTORE_NONSTREAM_MARK')) {
+    update('agent_thought_chunk', 'thought /\u2060compact and /\u2060customcmd and /\u2060plan');
+    update('agent_message_chunk', 'answer /\u2060plan and /\u2060compact and /\u2060customcmd');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
   if (promptText.includes('LOG_NO_CAPACITY_BEFORE_MARK')) {
     appendAgyLogLine('I1226 03:19:39.354574     395 executor.go:123] agent executor error: no capacity available for model gemini-4-pro (HTTP 503 Unavailable)');
     while (!cancelled) await sleep(20);
@@ -2716,6 +2748,84 @@ async function testSlashCommandsWave2() {
 }
 
 // ---------------------------------------------------------------------------
+// 31. Restore slash-command joiners in streamed and non-streamed assistant output
+// ---------------------------------------------------------------------------
+async function testSlashRestoreOutput() {
+  section('31. Slash-command joiner restoration in assistant content and reasoning');
+  process.env.AGY_ADVERTISE_CUSTOM_COMMAND = '1';
+  const env = await makeEnv('slash-restore-output');
+  try {
+    const streamed = await streamText(env.pool, {
+      sessionId: 'sess-slash-restore-stream',
+      messages: [{ role: 'user', content: 'SLASH_RESTORE_STREAM_MARK' }],
+      stream: true
+    });
+    const streamDeltas = streamed.chunks.map((c) => c?.choices?.[0]?.delta ?? {});
+    const streamReasoning = streamDeltas
+      .map((d) => (typeof d.reasoning_content === 'string' ? d.reasoning_content : ''))
+      .join('');
+    const streamContent = streamDeltas
+      .map((d) => (typeof d.content === 'string' ? d.content : ''))
+      .join('');
+    check(
+      '31 streaming SSE reasoning restores /compact /plan /customcmd with zero joiners',
+      streamReasoning === 'R /compact, /plan and /customcmd. tail /' &&
+        !streamReasoning.includes('\u2060'),
+      JSON.stringify(streamReasoning)
+    );
+    check(
+      '31 streaming SSE content restores /compact /customcmd trailing /plan with zero joiners',
+      streamContent === 'C /compact, /customcmd, /plan' && !streamContent.includes('\u2060'),
+      JSON.stringify(streamContent)
+    );
+
+    const flushed = await streamText(env.pool, {
+      sessionId: 'sess-slash-restore-flush',
+      messages: [{ role: 'user', content: 'SLASH_RESTORE_FLUSH_MARK' }],
+      stream: true
+    });
+    const flushDeltas = flushed.chunks.map((c) => c?.choices?.[0]?.delta ?? {});
+    const flushReasoning = flushDeltas
+      .map((d) => (typeof d.reasoning_content === 'string' ? d.reasoning_content : ''))
+      .join('');
+    const flushContent = flushDeltas
+      .map((d) => (typeof d.content === 'string' ? d.content : ''))
+      .join('');
+    check(
+      '31 streaming flush emits held trailing slash for reasoning and content',
+      flushReasoning === 'thought /' && flushContent === 'content /',
+      JSON.stringify({ flushReasoning, flushContent })
+    );
+
+    const nonStreamRes = await callPool(env.pool, {
+      sessionId: 'sess-slash-restore-nonstream',
+      messages: [{ role: 'user', content: 'SLASH_RESTORE_NONSTREAM_MARK' }],
+      stream: false
+    });
+    check('31 non-stream response is HTTP 200', nonStreamRes.status === 200, String(nonStreamRes.status));
+    const body = await nonStreamRes.json().catch(() => ({}));
+    const message = body?.choices?.[0]?.message ?? {};
+    const messageContent = String(message.content ?? '');
+    const messageReasoning = String(message.reasoning_content ?? '');
+    check(
+      '31 non-stream JSON content restores /plan /compact /customcmd with zero joiners',
+      messageContent === 'answer /plan and /compact and /customcmd' &&
+        !messageContent.includes('\u2060'),
+      JSON.stringify(message)
+    );
+    check(
+      '31 non-stream JSON reasoning_content restores /compact /customcmd /plan with zero joiners',
+      messageReasoning === 'thought /compact and /customcmd and /plan' &&
+        !messageReasoning.includes('\u2060'),
+      JSON.stringify(message)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_ADVERTISE_CUSTOM_COMMAND;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 28. Multimodal prompt blocks + image-aware digests
 // ---------------------------------------------------------------------------
 async function testMultimodalPromptBlocks() {
@@ -3093,6 +3203,7 @@ async function main() {
   await testEmptyRecoverySystemAppendAndWorkspace();
   await testConsecutiveRateLimitFastFail();
   await testSlashCommandsWave2();
+  await testSlashRestoreOutput();
   await testMultimodalPromptBlocks();
   await testCrossProcessSessionResume();
   await testExpandedLogMonitorAndBanner();
