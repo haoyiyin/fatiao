@@ -48,6 +48,8 @@ export type AcpIncomingTurnSnapshot = {
   effort?: string;
   /** Non-empty when the incoming request ends in one or more `role: 'tool'` messages. */
   trailingToolCallIds?: readonly string[];
+  /** Allow matching slots/parked entries whose toolsDigest changed (live MCP catalog updates). */
+  allowLiveToolsChange?: boolean;
 };
 
 export type AcpSlotRoutingReason =
@@ -125,7 +127,7 @@ export function slotConfigMatches(
   if (!slot.hasConfig) return true;
   return (
     slot.systemDigest === incoming.systemDigest &&
-    slot.toolsDigest === incoming.toolsDigest &&
+    (incoming.allowLiveToolsChange === true || slot.toolsDigest === incoming.toolsDigest) &&
     slot.model === incoming.model &&
     (slot.effort ?? undefined) === (incoming.effort ?? undefined)
   );
@@ -146,9 +148,15 @@ function comparePreferredSlot(
   a: AcpFamilySlotSnapshot,
   b: AcpFamilySlotSnapshot,
   incomingBaseKey: string,
+  incomingToolsDigest?: string,
 ): number {
   const byLength = b.effectiveDigests.length - a.effectiveDigests.length;
   if (byLength !== 0) return byLength;
+  if (incomingToolsDigest !== undefined) {
+    const aTools = a.toolsDigest === incomingToolsDigest ? 0 : 1;
+    const bTools = b.toolsDigest === incomingToolsDigest ? 0 : 1;
+    if (aTools !== bTools) return aTools - bTools;
+  }
   const aPrimary = a.key === incomingBaseKey ? 0 : 1;
   const bPrimary = b.key === incomingBaseKey ? 0 : 1;
   if (aPrimary !== bPrimary) return aPrimary - bPrimary;
@@ -187,7 +195,9 @@ export function resolveAcpFamilySlot(
     (s) => !s.busy && !s.hasSuspendedTurn && isWarmContinuation(s, incoming),
   );
   if (idleWarm.length > 0) {
-    const best = [...idleWarm].sort((a, b) => comparePreferredSlot(a, b, incoming.baseKey))[0];
+    const best = [...idleWarm].sort((a, b) =>
+      comparePreferredSlot(a, b, incoming.baseKey, incoming.toolsDigest),
+    )[0];
     return { action: 'use_slot', key: best.key, reason: 'warm_continuation' };
   }
 
@@ -199,7 +209,9 @@ export function resolveAcpFamilySlot(
         (s.effectiveDigests.length === 0 && slotConfigMatches(s, incoming))),
   );
   if (busyWarm.length > 0) {
-    const best = [...busyWarm].sort((a, b) => comparePreferredSlot(a, b, incoming.baseKey))[0];
+    const best = [...busyWarm].sort((a, b) =>
+      comparePreferredSlot(a, b, incoming.baseKey, incoming.toolsDigest),
+    )[0];
     return { action: 'use_slot', key: best.key, reason: 'serialize_continuation' };
   }
 
@@ -241,7 +253,12 @@ export function selectParkedResumeCandidate(
   parkedList: readonly AcpParkedResumeSnapshot[],
   incoming: Pick<
     AcpIncomingTurnSnapshot,
-    'baseKey' | 'origin' | 'digests' | 'systemDigest' | 'toolsDigest'
+    | 'baseKey'
+    | 'origin'
+    | 'digests'
+    | 'systemDigest'
+    | 'toolsDigest'
+    | 'allowLiveToolsChange'
   >,
   nowMs: number,
   resumeTtlMs: number,
@@ -254,7 +271,8 @@ export function selectParkedResumeCandidate(
       p.baseKey === incoming.baseKey &&
       nowMs - p.parkedAt <= resumeTtlMs &&
       p.currentSystemDigest === incoming.systemDigest &&
-      p.currentToolsDigest === incoming.toolsDigest &&
+      (incoming.allowLiveToolsChange === true ||
+        p.currentToolsDigest === incoming.toolsDigest) &&
       isDigestPrefix(p.sentMessageDigests, incoming.digests),
   );
   if (candidates.length === 0) return null;
@@ -262,6 +280,9 @@ export function selectParkedResumeCandidate(
   const sorted = [...candidates].sort((a, b) => {
     const byLength = b.sentMessageDigests.length - a.sentMessageDigests.length;
     if (byLength !== 0) return byLength;
+    const aTools = a.currentToolsDigest === incoming.toolsDigest ? 0 : 1;
+    const bTools = b.currentToolsDigest === incoming.toolsDigest ? 0 : 1;
+    if (aTools !== bTools) return aTools - bTools;
     const aPrimary = a.key === incoming.baseKey ? 0 : 1;
     const bPrimary = b.key === incoming.baseKey ? 0 : 1;
     if (aPrimary !== bPrimary) return aPrimary - bPrimary;
