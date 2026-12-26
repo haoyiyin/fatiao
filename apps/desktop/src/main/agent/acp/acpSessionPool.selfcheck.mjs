@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createAcpSessionPool, extractFatiaoSessionKey, buildPromptText, TOOL_HISTORY_REPLAY_INSTRUCTION } from './acpSessionPool.ts';
+import { createAcpSessionPool, extractFatiaoSessionKey, buildPromptText, TOOL_HISTORY_REPLAY_INSTRUCTION, ACP_TOOL_CATALOG_REFRESH_PROMPT } from './acpSessionPool.ts';
 import { AcpStdioClient, buildIsolatedAcpEnv } from './acpClient.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,8 +42,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // session/cancel notification without any test-only hooks in the pool.
 // ---------------------------------------------------------------------------
 const FAKE_AGY_SCRIPT = String.raw`
-import { appendFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import process from 'node:process';
 
 const logPath = process.env.AGY_LOG || '';
@@ -72,6 +74,15 @@ function update(sessionUpdate, content) {
   send({
     jsonrpc: '2.0', method: 'session/update',
     params: { sessionId: 'fake-session', update: { sessionUpdate, content: { type: 'text', text: content } } }
+  });
+}
+function toolCallUpdate(sessionUpdate, toolCallId, extra) {
+  send({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: currentSessionId || 'fake-session',
+      update: { sessionUpdate, toolCallId, ...(extra && typeof extra === 'object' ? extra : {}) }
+    }
   });
 }
 function requestPermission(id, toolCall) {
@@ -122,16 +133,287 @@ function toolTextFromResponse(res) {
   const error = res && res.error ? String(res.error.message || '') : '';
   return { text, isError, error };
 }
+function envArrayToObject(envList) {
+  const out = {};
+  if (!Array.isArray(envList)) return out;
+  for (const item of envList) {
+    if (item && typeof item === 'object' && typeof item.name === 'string') {
+      out[item.name] = typeof item.value === 'string' ? item.value : String(item.value ?? '');
+    }
+  }
+  return out;
+}
+
 function mcpServerInfo() {
   const server = mcpServers[0];
   if (!server) return null;
-  const bearer = server.headers && server.headers.Authorization
-    ? server.headers.Authorization.replace(/^Bearer /, '')
+  if (typeof server.command === 'string') {
+    const env = envArrayToObject(server.env);
+    return {
+      kind: 'stdio',
+      command: server.command,
+      args: Array.isArray(server.args) ? server.args : [],
+      env,
+      url: env.FATIAO_MCP_URL || '',
+      eventsUrl: env.FATIAO_MCP_EVENTS_URL || '',
+      bearer: env.FATIAO_MCP_BEARER || ''
+    };
+  }
+  const headers = server.headers && typeof server.headers === 'object' ? server.headers : {};
+  const authHeader = headers.Authorization ?? headers.authorization ?? '';
+  const bearer = typeof authHeader === 'string'
+    ? authHeader.replace(/^Bearer\s+/i, '')
     : '';
-  return { url: server.url, bearer };
+  return { kind: 'http', url: server.url, bearer };
 }
 
 let mcpServers = [];
+let relayChild = null;
+let relayLineReader = null;
+let relaySeq = 7000;
+let relayPending = new Map();
+let liveListedTools = [];
+let liveRefreshInFlight = false;
+let liveRefreshQueued = false;
+
+function closeRelayChild() {
+  const child = relayChild;
+  relayChild = null;
+  if (relayLineReader) {
+    try { relayLineReader.close(); } catch { /* ignore */ }
+    relayLineReader = null;
+  }
+  const pending = relayPending;
+  relayPending = new Map();
+  for (const [id, item] of pending) {
+    try {
+      item.resolve({ jsonrpc: '2.0', id, error: { code: -32000, message: 'MCP relay closed' } });
+    } catch { /* ignore */ }
+  }
+  if (child) {
+    try { if (child.stdin && !child.stdin.destroyed) child.stdin.end(); } catch { /* ignore */ }
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+}
+
+function relayPost(body) {
+  return new Promise((resolve) => {
+    const child = relayChild;
+    if (!child || child.killed || !child.stdin || child.stdin.destroyed) {
+      resolve({
+        jsonrpc: '2.0',
+        id: body && body.id !== undefined ? body.id : null,
+        error: { code: -32000, message: 'MCP relay not running' }
+      });
+      return;
+    }
+    let id = body && body.id !== undefined && body.id !== null ? body.id : ++relaySeq;
+    if (relayPending.has(id)) id = ++relaySeq;
+    let payload;
+    try {
+      payload = { ...(body && typeof body === 'object' ? body : {}), id };
+    } catch {
+      resolve({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } });
+      return;
+    }
+    relayPending.set(id, { resolve, child });
+    try {
+      child.stdin.write(JSON.stringify(payload) + '\n');
+    } catch (err) {
+      relayPending.delete(id);
+      resolve({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32000, message: String(err && err.message ? err.message : err) }
+      });
+    }
+  });
+}
+
+function relayNotify(method, params) {
+  const child = relayChild;
+  if (!child || child.killed || !child.stdin || child.stdin.destroyed) return;
+  try {
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) }) + '\n'
+    );
+  } catch { /* ignore */ }
+}
+
+async function mcpRequest(body) {
+  const mcp = mcpServerInfo();
+  if (!mcp) throw new Error('No MCP server configured');
+  if (mcp.kind === 'stdio') return relayPost(body);
+  return httpPostJson(mcp.url, mcp.bearer, body);
+}
+
+async function refreshLiveTools() {
+  if (liveRefreshInFlight) {
+    liveRefreshQueued = true;
+    return;
+  }
+  liveRefreshInFlight = true;
+  try {
+    const listRes = await mcpRequest({
+      jsonrpc: '2.0', id: ++relaySeq, method: 'tools/list', params: {}
+    });
+    const tools = Array.isArray(listRes?.result?.tools) ? listRes.result.tools : [];
+    liveListedTools = tools
+      .map((t) => (t && typeof t.name === 'string' ? t.name : ''))
+      .filter((n) => n.length > 0);
+    log('MCP_LIVE_TOOLS_LIST ' + JSON.stringify({ tools: liveListedTools, response: listRes }));
+  } catch (err) {
+    log('MCP_LIVE_TOOLS_ERROR ' + String(err && err.message ? err.message : err));
+  } finally {
+    liveRefreshInFlight = false;
+    if (liveRefreshQueued) {
+      liveRefreshQueued = false;
+      void refreshLiveTools();
+    }
+  }
+}
+
+function spawnMcpRelay(server) {
+  closeRelayChild();
+  const env = envArrayToObject(server.env);
+  const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  relayChild = child;
+  const rl = createInterface({ input: child.stdout });
+  relayLineReader = rl;
+  rl.on('line', (line) => {
+    const trimmed = String(line || '').trim();
+    if (!trimmed) return;
+    let msg = null;
+    try { msg = JSON.parse(trimmed); } catch {
+      log('MCP_RELAY_NONJSON ' + trimmed.slice(0, 200));
+      return;
+    }
+    if (msg && typeof msg === 'object' && !Array.isArray(msg) && typeof msg.method === 'string') {
+      if (msg.method === 'notifications/tools/list_changed') {
+        log('MCP_LIST_CHANGED');
+        if (process.env.AGY_IGNORE_LIVE_LIST_CHANGED === '1') {
+          log('MCP_LIST_CHANGED_IGNORED');
+        } else {
+          void refreshLiveTools();
+        }
+      }
+      return;
+    }
+    if (
+      msg &&
+      typeof msg === 'object' &&
+      !Array.isArray(msg) &&
+      msg.id !== undefined &&
+      msg.id !== null &&
+      relayPending.has(msg.id)
+    ) {
+      const pending = relayPending.get(msg.id);
+      relayPending.delete(msg.id);
+      pending.resolve(msg);
+    }
+  });
+  rl.on('close', () => {
+    if (relayLineReader === rl) relayLineReader = null;
+  });
+  if (child.stdin) child.stdin.on('error', () => {});
+  if (child.stderr) {
+    child.stderr.on('data', (chunk) => {
+      const t = String(chunk || '').trim();
+      if (t) log('MCP_RELAY_STDERR ' + t.slice(0, 300));
+    });
+  }
+  child.on('error', (err) => {
+    log('MCP_RELAY_SPAWN_ERROR ' + String(err && err.message ? err.message : err));
+  });
+  child.on('exit', (code, signal) => {
+    if (relayChild === child) relayChild = null;
+    log('MCP_RELAY_EXIT code=' + code + ' signal=' + signal);
+    for (const [id, item] of [...relayPending.entries()]) {
+      if (item.child === child) {
+        relayPending.delete(id);
+        item.resolve({
+          jsonrpc: '2.0', id, error: { code: -32000, message: 'MCP relay exited' }
+        });
+      }
+    }
+  });
+  return child;
+}
+
+function maybeEmitPreloadFailureOnce() {
+  const marker = process.env.AGY_MCP_PRELOAD_FAIL_ONCE_FILE;
+  if (!marker) return;
+  try {
+    if (existsSync(marker)) return;
+    writeFileSync(marker, '1');
+  } catch {
+    return;
+  }
+  const failureLine =
+    "E0000 00:00:00.000000 1 mcp.go:42] Failed to preload the session's MCP servers: simulated transient failure";
+  appendAgyLogLine(failureLine);
+  log(failureLine);
+}
+
+async function startStdioMcpRelay(server) {
+  spawnMcpRelay(server);
+  liveListedTools = [];
+  if (process.env.AGY_SIMULATE_MCP_UNLISTED === '1') {
+    log('MCP_SIMULATED_UNLISTED');
+    return;
+  }
+  const initRes = await relayPost({
+    jsonrpc: '2.0',
+    id: 700,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'fake-agy', version: '1.0.0' }
+    }
+  });
+  if (initRes && initRes.error) log('MCP_INIT_ERROR ' + JSON.stringify(initRes.error));
+  relayNotify('notifications/initialized', {});
+  const listRes = await relayPost({
+    jsonrpc: '2.0', id: 701, method: 'tools/list', params: {}
+  });
+  const tools = Array.isArray(listRes?.result?.tools) ? listRes.result.tools : [];
+  liveListedTools = tools
+    .map((t) => (t && typeof t.name === 'string' ? t.name : ''))
+    .filter((n) => n.length > 0);
+  if (process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
+    log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(listRes));
+  }
+  log('MCP_LIVE_TOOLS_LIST ' + JSON.stringify({ tools: liveListedTools, response: listRes, stage: 'initial' }));
+}
+
+async function setupMcpForSession() {
+  const server = mcpServers[0];
+  if (!server) {
+    closeRelayChild();
+    liveListedTools = [];
+    return;
+  }
+  if (typeof server.command === 'string') {
+    await startStdioMcpRelay(server);
+    return;
+  }
+  closeRelayChild();
+  liveListedTools = [];
+  if (process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
+    const bearer = server.headers && server.headers.Authorization
+      ? server.headers.Authorization.replace(/^Bearer /, '')
+      : '';
+    const discoveryRes = await httpPostJson(server.url, bearer, {
+      jsonrpc: '2.0', id: 701, method: 'tools/list', params: {}
+    });
+    log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(discoveryRes));
+  }
+}
+
 let cancelled = false;
 let promptSeq = 0;
 let sessionSeq = 0;
@@ -156,7 +438,15 @@ process.stdin.on('data', (chunk) => {
     idx = buffer.indexOf('\n');
   }
 });
-process.stdin.on('end', () => { log('STDIN_END pid=' + process.pid); process.exit(0); });
+process.stdin.on('end', () => {
+  log('STDIN_END pid=' + process.pid);
+  closeRelayChild();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  closeRelayChild();
+  process.exit(0);
+});
 
 function handleLine(msg) {
   // Response to one of our session/request_permission requests.
@@ -270,7 +560,9 @@ async function handleRpc(msg) {
           }
         ];
       }
+      maybeEmitPreloadFailureOnce();
       log('SESSION_RESUME cwd=' + (params && params.cwd) + ' sessionId=' + currentSessionId + ' mcpServers=' + mcpServers.length + ' params=' + JSON.stringify(params));
+      await setupMcpForSession();
       respond(id, { sessionId: currentSessionId, ...(configOptions ? { configOptions } : {}) });
       return;
     }
@@ -279,6 +571,8 @@ async function handleRpc(msg) {
       cancelled = false;
       promptSeq = 0;
       mcpServers = [];
+      liveListedTools = [];
+      closeRelayChild();
       currentSessionId = '';
       configOptions = null;
       pendingThinkingOnly = false;
@@ -291,19 +585,11 @@ async function handleRpc(msg) {
       sessionSeq += 1;
       currentSessionId = 'acp-sess-' + sessionSeq;
       seededPrompts = [];
+      maybeEmitPreloadFailureOnce();
       log('SESSION_NEW cwd=' + (params && params.cwd) + ' mcpServers=' + mcpServers.length + ' sessionId=' + currentSessionId + ' params=' + JSON.stringify(params));
       // Real agy >= 1.6.1 discovers client MCP tools by querying tools/list
       // during session/new, before the session/new response is sent.
-      if (mcpServers.length > 0 && process.env.AGY_PROBE_TOOLS_ON_SESSION_NEW === '1') {
-        const server = mcpServers[0];
-        const bearer = server.headers && server.headers.Authorization
-          ? server.headers.Authorization.replace(/^Bearer /, '')
-          : '';
-        const discoveryRes = await httpPostJson(server.url, bearer, {
-          jsonrpc: '2.0', id: 701, method: 'tools/list', params: {}
-        });
-        log('SESSION_NEW_MCP_TOOLS_LIST ' + JSON.stringify(discoveryRes));
-      }
+      await setupMcpForSession();
       if (process.env.AGY_DEGRADED_CATALOG === '1') {
         respond(id, { sessionId: currentSessionId, configOptions: [], models: { availableModels: [] } });
         return;
@@ -399,6 +685,57 @@ async function respondTurn(id, promptText, seq) {
     return;
   }
 
+  if (promptText.includes('available tool catalog has been updated')) {
+    const mcp = mcpServerInfo();
+    if (!mcp) {
+      log('STEER_REFRESH_NO_SERVER');
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    toolCallUpdate('tool_call', 'acp-tool-gamma', { status: 'in_progress' });
+    const gammaRes = await mcpRequest({
+      jsonrpc: '2.0', id: 3802, method: 'tools/call',
+      params: { name: 'get_gamma', arguments: { n: 3 } }
+    });
+    const gammaOut = toolTextFromResponse(gammaRes);
+    log('STEER_GAMMA_TOOL_RESULT ' + JSON.stringify(gammaOut));
+    toolCallUpdate('tool_call_update', 'acp-tool-gamma', { status: 'completed' });
+    update('agent_message_chunk', 'STEER_GAMMA_OK:' + gammaOut.text);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('STEER_TOOL_MARK')) {
+    if (promptText.includes('were already executed by the caller')) {
+      update('agent_message_chunk', 'STEER_FALLBACK_REPLAY_OK');
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    const mcp = mcpServerInfo();
+    if (!mcp) {
+      log('STEER_NO_SERVER');
+      respond(id, { stopReason: 'end_turn' });
+      return;
+    }
+    toolCallUpdate('tool_call', 'acp-tool-1', { status: 'in_progress' });
+    const firstRes = await mcpRequest({
+      jsonrpc: '2.0', id: 3801, method: 'tools/call',
+      params: { name: 'get_alpha', arguments: { n: 1 } }
+    });
+    const firstOut = toolTextFromResponse(firstRes);
+    log('STEER_FIRST_TOOL_RESULT ' + JSON.stringify(firstOut));
+    toolCallUpdate('tool_call_update', 'acp-tool-1', { status: 'completed' });
+    if (process.env.AGY_STEER_UNEXPECTED_TEXT === '1') {
+      update('agent_message_chunk', 'UNEXPECTED_STEER_OUTPUT');
+    }
+    const deadline = Date.now() + 5000;
+    while (!cancelled && Date.now() < deadline) await sleep(15);
+    const wasCancelled = cancelled;
+    cancelled = false;
+    respond(id, { stopReason: wasCancelled ? 'cancelled' : 'end_turn' });
+    return;
+  }
+
   if (promptText.includes('FORK_SLOW_MARK')) {
     const deadline = Date.now() + 300;
     while (!cancelled && Date.now() < deadline) await sleep(25);
@@ -420,7 +757,7 @@ async function respondTurn(id, promptText, seq) {
       respond(id, { stopReason: 'end_turn' });
       return;
     }
-    const res = await httpPostJson(mcp.url, mcp.bearer, {
+    const res = await mcpRequest({
       jsonrpc: '2.0', id: 2801, method: 'tools/call',
       params: { name: 'get_alpha', arguments: { n: 1 } }
     });
@@ -478,7 +815,7 @@ async function respondTurn(id, promptText, seq) {
   if (promptText.includes('SLASH_TOOL_MARK')) {
     const mcp = mcpServerInfo();
     if (!mcp) { log('SLASH_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
-    const res = await httpPostJson(mcp.url, mcp.bearer, {
+    const res = await mcpRequest({
       jsonrpc: '2.0', id: 2701, method: 'tools/call',
       params: {
         name: 'get_weather',
@@ -616,12 +953,12 @@ async function respondTurn(id, promptText, seq) {
     const mcp = mcpServerInfo();
     if (!mcp) { log('SEQ_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
     usageUpdate({ inputTokens: 12285, cachedReadTokens: 0, outputTokens: 129 });
-    const alphaRes = await httpPostJson(mcp.url, mcp.bearer, {
+    const alphaRes = await mcpRequest({
       jsonrpc: '2.0', id: 2101, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
     });
     const alphaOut = toolTextFromResponse(alphaRes);
     log('SEQ_ALPHA_RESULT ' + JSON.stringify(alphaOut));
-    const betaRes = await httpPostJson(mcp.url, mcp.bearer, {
+    const betaRes = await mcpRequest({
       jsonrpc: '2.0', id: 2102, method: 'tools/call', params: { name: 'get_beta', arguments: { n: 2 } }
     });
     const betaOut = toolTextFromResponse(betaRes);
@@ -636,10 +973,10 @@ async function respondTurn(id, promptText, seq) {
     const mcp = mcpServerInfo();
     if (!mcp) { log('PARALLEL_NO_SERVER'); respond(id, { stopReason: 'end_turn' }); return; }
     const [alphaRes, betaRes] = await Promise.all([
-      httpPostJson(mcp.url, mcp.bearer, {
+      mcpRequest({
         jsonrpc: '2.0', id: 2201, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
       }),
-      httpPostJson(mcp.url, mcp.bearer, {
+      mcpRequest({
         jsonrpc: '2.0', id: 2202, method: 'tools/call', params: { name: 'get_beta', arguments: { n: 2 } }
       })
     ]);
@@ -653,7 +990,7 @@ async function respondTurn(id, promptText, seq) {
   if (promptText.includes('DIVERGED_TOOL_MARK')) {
     const mcp = mcpServerInfo();
     if (mcp) {
-      const res = await httpPostJson(mcp.url, mcp.bearer, {
+      const res = await mcpRequest({
         jsonrpc: '2.0', id: 2301, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
       });
       log('DIVERGED_TOOL_RESULT ' + JSON.stringify(toolTextFromResponse(res)));
@@ -665,7 +1002,7 @@ async function respondTurn(id, promptText, seq) {
   if (promptText.includes('TIMEOUT_TOOL_MARK')) {
     const mcp = mcpServerInfo();
     if (mcp) {
-      const res = await httpPostJson(mcp.url, mcp.bearer, {
+      const res = await mcpRequest({
         jsonrpc: '2.0', id: 2401, method: 'tools/call', params: { name: 'get_alpha', arguments: { n: 1 } }
       });
       log('TIMEOUT_TOOL_RESULT ' + JSON.stringify(toolTextFromResponse(res)));
@@ -712,22 +1049,18 @@ async function respondTurn(id, promptText, seq) {
       respond(id, { stopReason: 'end_turn' });
       return;
     }
-    const server = mcpServers[0];
-    if (!server) {
+    const mcp = mcpServerInfo();
+    if (!mcp) {
       log('MCP_NO_SERVER');
       respond(id, { stopReason: 'end_turn' });
       return;
     }
-    const url = server.url;
-    const bearer = server.headers && server.headers.Authorization
-      ? server.headers.Authorization.replace(/^Bearer /, '')
-      : '';
-    const listRes = await httpPostJson(url, bearer, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const listRes = await mcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
     log('MCP_TOOLS_LIST ' + JSON.stringify(listRes));
     // Unauthorized probe: must be rejected by the bridge.
-    const unauth = await httpPostJson(url, 'wrong-token', { jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} });
+    const unauth = await httpPostJson(mcp.url, 'wrong-token', { jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} });
     log('MCP_UNAUTH ' + JSON.stringify(unauth));
-    const callRes = await httpPostJson(url, bearer, {
+    const callRes = await mcpRequest({
       jsonrpc: '2.0', id: 2, method: 'tools/call',
       params: { name: 'get_weather', arguments: { city: 'Paris' } }
     });
@@ -3870,6 +4203,527 @@ async function testForkExhaustionPreservesPrimary() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 37. Idle warm live tool catalog growth + removal via real stdio relay
+// ---------------------------------------------------------------------------
+async function testLiveToolCatalogIdleRefresh() {
+  section('37. Idle warm live tool catalog growth + removal via stdio relay');
+  const env = await makeEnv('live-catalog');
+  try {
+    const toolA = {
+      type: 'function',
+      function: {
+        name: 'get_alpha', description: 'Returns 17',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const toolB = {
+      type: 'function',
+      function: {
+        name: 'get_beta', description: 'Returns 25',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const sessionId = 'sess-live-catalog';
+    const u0 = { role: 'user', content: 'Reply HI live 0' };
+    const r0 = await streamText(env.pool, { sessionId, messages: [u0] });
+    const reply0 = sseText(r0.chunks);
+    check('37 turn with 0 tools answered', reply0.includes('HI'), r0.text.slice(0, 300));
+    const entry0 = env.pool.sessions.get(sessionId);
+    check(
+      '37 entry provisioned stdio relay script',
+      entry0?.mcpTransport === 'stdio' && Boolean(entry0?.mcpRelayPath),
+      JSON.stringify({ transport: entry0?.mcpTransport, relayPath: entry0?.mcpRelayPath })
+    );
+    const subscribed = await waitFor(
+      () => Boolean(env.pool.sessions.get(sessionId)?.bridge.hasEventSubscribers()),
+      3000,
+      10
+    );
+    check('37 relay subscribed to bridge SSE events', subscribed);
+
+    const m1 = [...[u0, { role: 'assistant', content: reply0 }, { role: 'user', content: 'Reply HI live 1' }]];
+    const r1 = await streamText(env.pool, { sessionId, messages: m1, tools: [toolA] });
+    const reply1 = sseText(r1.chunks);
+    check('37 0 -> 1 tool warm turn answered', r1.res.status === 200 && reply1.includes('HI'), r1.text.slice(0, 300));
+
+    const m2 = [...m1, { role: 'assistant', content: reply1 }, { role: 'user', content: 'Reply HI live 2' }];
+    const r2 = await streamText(env.pool, { sessionId, messages: m2, tools: [toolA, toolB] });
+    const reply2 = sseText(r2.chunks);
+    check('37 1 -> 2 tools warm turn answered', r2.res.status === 200 && reply2.includes('HI'), r2.text.slice(0, 300));
+
+    const m3 = [...m2, { role: 'assistant', content: reply2 }, { role: 'user', content: 'Reply HI live 3' }];
+    const r3 = await streamText(env.pool, { sessionId, messages: m3, tools: [toolB] });
+    const reply3 = sseText(r3.chunks);
+    check('37 2 -> 1 tool removal warm turn answered', r3.res.status === 200 && reply3.includes('HI'), r3.text.slice(0, 300));
+
+    const log = await readLog(env.logPath);
+    const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+    check('37 SESSION_NEW count stays 1 across all catalog changes', newCount === 1, `count=${newCount}\n${log.slice(0, 3000)}`);
+    const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
+    const promptTexts = promptLines.map(parsePromptTextLine);
+    check(
+      '37 zero cold replay (4 delta prompts, only first contains live 0)',
+      promptLines.length === 4 &&
+        promptTexts[0].includes('live 0') &&
+        !promptTexts.slice(1).some((t) => t.includes('live 0')),
+      JSON.stringify(promptTexts).slice(0, 1500)
+    );
+    const liveLists = log
+      .split('\n')
+      .filter((l) => l.startsWith('MCP_LIVE_TOOLS_LIST '))
+      .map((l) => {
+        try { return JSON.parse(l.slice('MCP_LIVE_TOOLS_LIST '.length)); } catch { return null; }
+      })
+      .filter(Boolean);
+    const toolNamesSeq = liveLists.map((x) => (Array.isArray(x.tools) ? x.tools : []));
+    check(
+      '37 liveListedTools reflects growth 0 -> 1 -> 2 -> removal 2 -> 1',
+      toolNamesSeq.some((t) => t.length === 0) &&
+        toolNamesSeq.some((t) => t.includes('get_alpha') && !t.includes('get_beta')) &&
+        toolNamesSeq.some((t) => t.includes('get_alpha') && t.includes('get_beta')) &&
+        toolNamesSeq.some((t) => t.length === 1 && t[0] === 'get_beta'),
+      JSON.stringify(toolNamesSeq)
+    );
+
+    const entry = env.pool.sessions.get(sessionId);
+    const permissionOptions = [
+      { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+      { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+    ];
+    const permRemoved = entry.client.permissionResponse({
+      toolCall: {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        args: { ServerName: 'fatiao_client_tools', ToolName: 'get_alpha' }
+      },
+      options: permissionOptions
+    });
+    const permKept = entry.client.permissionResponse({
+      toolCall: {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        args: { ServerName: 'fatiao_client_tools', ToolName: 'get_beta' }
+      },
+      options: permissionOptions
+    });
+    const denied = (r) =>
+      (r?.outcome?.outcome === 'selected' && String(r.outcome.optionId || '').includes('reject')) ||
+      r?.outcome?.outcome === 'cancelled';
+    const allowed = (r) =>
+      r?.outcome?.outcome === 'selected' && String(r.outcome.optionId || '').includes('allow');
+    check('37 removed tool rejected by permission gate', denied(permRemoved), JSON.stringify(permRemoved));
+    check('37 retained tool still allowed by permission gate', allowed(permKept), JSON.stringify(permKept));
+  } finally {
+    await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 38. Mid-turn suspended tools/call + toolsChanged steer flow
+// ---------------------------------------------------------------------------
+async function testMidTurnToolCatalogSteer() {
+  section('38. Mid-turn suspended tool-call + toolsChanged steer flow');
+  const env = await makeEnv('steer-catalog');
+  try {
+    const toolAlpha = {
+      type: 'function',
+      function: {
+        name: 'get_alpha', description: 'Returns 17',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const toolGamma = {
+      type: 'function',
+      function: {
+        name: 'get_gamma', description: 'Returns 99',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const sessionId = 'sess-steer';
+    const u1 = { role: 'user', content: 'STEER_TOOL_MARK start' };
+    const r1 = await streamText(env.pool, { sessionId, messages: [u1], tools: [toolAlpha] });
+    const tc1 = r1.chunks
+      .find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    check(
+      '38 initial request suspends on get_alpha',
+      Array.isArray(tc1) && tc1.length === 1 && tc1[0].function?.name === 'get_alpha',
+      JSON.stringify(tc1)
+    );
+    const callId1 = tc1?.[0]?.id;
+    const args1 = tc1?.[0]?.function?.arguments ?? '{"n":1}';
+    const subscribed = await waitFor(
+      () => Boolean(env.pool.sessions.get(sessionId)?.bridge.hasEventSubscribers()),
+      3000,
+      10
+    );
+    check('38 relay subscribed SSE before steer', subscribed);
+
+    const tools2 = [toolAlpha, toolGamma];
+    const messages2 = [
+      u1,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{
+          id: callId1, type: 'function',
+          function: { name: 'get_alpha', arguments: args1 }
+        }]
+      },
+      { role: 'tool', tool_call_id: callId1, name: 'get_alpha', content: '17' }
+    ];
+    const r2 = await streamText(env.pool, { sessionId, messages: messages2, tools: tools2 });
+    const tc2 = r2.chunks
+      .find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+    const gammaCall = Array.isArray(tc2)
+      ? tc2.find((t) => t.function?.name === 'get_gamma')
+      : undefined;
+    check(
+      '38 steer request returns newly added get_gamma tool call',
+      r2.res.status === 200 && Boolean(gammaCall),
+      `${r2.res.status} ${JSON.stringify(tc2)} ${r2.text.slice(0, 500)}`
+    );
+    const callId2 = gammaCall?.id;
+    const args2 = gammaCall?.function?.arguments ?? '{"n":3}';
+    const messages3 = [
+      ...messages2,
+      {
+        role: 'assistant', content: '',
+        tool_calls: [{
+          id: callId2, type: 'function',
+          function: { name: 'get_gamma', arguments: args2 }
+        }]
+      },
+      { role: 'tool', tool_call_id: callId2, name: 'get_gamma', content: '99' }
+    ];
+    const r3 = await streamText(env.pool, { sessionId, messages: messages3, tools: tools2 });
+    const text3 = sseText(r3.chunks);
+    check(
+      '38 gamma tool invocation completes on same session',
+      r3.res.status === 200 && text3.includes('STEER_GAMMA_OK:99'),
+      `${r3.res.status} ${text3.slice(0, 600)}`
+    );
+
+    const log = await readLog(env.logPath);
+    const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+    const cancelCount = (log.match(/SESSION_CANCEL/g) ?? []).length;
+    check('38 SESSION_NEW count stays 1 through mid-turn steer', newCount === 1, `count=${newCount}\n${log.slice(0, 4000)}`);
+    check('38 steer sent session/cancel once', cancelCount === 1, `cancel=${cancelCount}\n${log.slice(0, 4000)}`);
+    const promptLines = log.split('\n').filter((l) => l.startsWith('PROMPT '));
+    const promptTexts = promptLines.map(parsePromptTextLine);
+    check(
+      '38 refresh prompt sent on same session with catalog refresh text',
+      promptLines.length === 2 &&
+        promptLines.every((l) => l.includes('sessionId=acp-sess-1')) &&
+        promptTexts.some((t) => t.includes(ACP_TOOL_CATALOG_REFRESH_PROMPT)),
+      JSON.stringify(promptTexts).slice(0, 1200)
+    );
+    check(
+      '38 first and gamma tool results reached fake-agy',
+      log.includes('STEER_FIRST_TOOL_RESULT') &&
+        log.includes('"text":"17"') &&
+        log.includes('STEER_GAMMA_TOOL_RESULT') &&
+        log.includes('"text":"99"'),
+      log.slice(0, 5000)
+    );
+  } finally {
+    await env.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 39. Mid-turn steer fallback safety
+// ---------------------------------------------------------------------------
+async function testMidTurnSteerFallback() {
+  section('39. Mid-turn steer fallback safety (unexpected output / sync timeout)');
+  const toolAlpha = {
+    type: 'function',
+    function: {
+      name: 'get_alpha', description: 'Returns 17',
+      parameters: { type: 'object', properties: { n: { type: 'number' } } }
+    }
+  };
+  const toolGamma = {
+    type: 'function',
+    function: {
+      name: 'get_gamma', description: 'Returns 99',
+      parameters: { type: 'object', properties: { n: { type: 'number' } } }
+    }
+  };
+  const runScenario = async (label, envExtra, setupEnv, cleanupEnv) => {
+    const env = await makeEnv(label, 2, envExtra);
+    setupEnv?.();
+    try {
+      const sessionId = `sess-${label}`;
+      const u1 = { role: 'user', content: 'STEER_TOOL_MARK fallback' };
+      const r1 = await streamText(env.pool, { sessionId, messages: [u1], tools: [toolAlpha] });
+      const tc1 = r1.chunks
+        .find((c) => c.choices?.[0]?.delta?.tool_calls)?.choices?.[0]?.delta?.tool_calls;
+      check(`39 ${label} initial suspend captured`, Array.isArray(tc1) && tc1[0]?.id, JSON.stringify(tc1));
+      const callId = tc1?.[0]?.id;
+      const args = tc1?.[0]?.function?.arguments ?? '{"n":1}';
+      await waitFor(
+        () => Boolean(env.pool.sessions.get(sessionId)?.bridge.hasEventSubscribers()),
+        3000,
+        10
+      );
+      const tools2 = [toolAlpha, toolGamma];
+      const messages2 = [
+        u1,
+        {
+          role: 'assistant', content: '',
+          tool_calls: [{ id: callId, type: 'function', function: { name: 'get_alpha', arguments: args } }]
+        },
+        { role: 'tool', tool_call_id: callId, name: 'get_alpha', content: '17' }
+      ];
+      const r2 = await streamText(env.pool, { sessionId, messages: messages2, tools: tools2 });
+      const text2 = sseText(r2.chunks);
+      check(
+        `39 ${label} falls back cleanly to fresh session/new + replay`,
+        r2.res.status === 200 && text2.includes('STEER_FALLBACK_REPLAY_OK'),
+        `${r2.res.status} ${text2.slice(0, 600)}`
+      );
+      const log = await readLog(env.logPath);
+      const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+      check(`39 ${label} reopened with SESSION_NEW=2`, newCount === 2, `count=${newCount}\n${log.slice(0, 4000)}`);
+      const prompts = log
+        .split('\n')
+        .filter((l) => l.startsWith('PROMPT '))
+        .map(parsePromptTextLine);
+      const lastPrompt = prompts[prompts.length - 1] ?? '';
+      check(
+        `39 ${label} replay preserves user + tool context`,
+        lastPrompt.includes('STEER_TOOL_MARK') &&
+          lastPrompt.includes('get_alpha') &&
+          lastPrompt.includes('17'),
+        lastPrompt.slice(0, 1500)
+      );
+    } finally {
+      await env.cleanup();
+      cleanupEnv?.();
+    }
+  };
+
+  await runScenario(
+    'steer-unexpected',
+    { toolCatalogSyncTimeoutMs: 500 },
+    () => { process.env.AGY_STEER_UNEXPECTED_TEXT = '1'; },
+    () => { delete process.env.AGY_STEER_UNEXPECTED_TEXT; }
+  );
+  await runScenario(
+    'steer-nosync',
+    { toolCatalogSyncTimeoutMs: 200 },
+    () => { process.env.AGY_IGNORE_LIVE_LIST_CHANGED = '1'; },
+    () => { delete process.env.AGY_IGNORE_LIVE_LIST_CHANGED; }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 40. Cross-process parked session/resume with changed toolsDigest
+// ---------------------------------------------------------------------------
+async function testParkedResumeWithChangedTools() {
+  section('40. Cross-process parked session/resume with changed toolsDigest');
+  process.env.AGY_SESSION_RESUME = '1';
+  const env = await makeEnv('resume-tools-live', 4, {
+    resumeTtlMs: 60000,
+    maxParkedSessions: 4,
+    idleTtlMs: 60
+  });
+  try {
+    const toolAlpha = {
+      type: 'function',
+      function: {
+        name: 'get_alpha', description: 'Returns 17',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const toolGamma = {
+      type: 'function',
+      function: {
+        name: 'get_gamma', description: 'Returns 99',
+        parameters: { type: 'object', properties: { n: { type: 'number' } } }
+      }
+    };
+    const sessionId = 'resume-live-tools';
+    const u1 = { role: 'user', content: 'RESUME_LIVE_TOOL_TURN_ONE' };
+    const r1 = await streamText(env.pool, { sessionId, messages: [u1], tools: [toolAlpha] });
+    const reply1 = sseText(r1.chunks);
+    check('40 initial stdio session answered', r1.res.status === 200 && reply1.includes('reply-'), r1.text.slice(0, 300));
+    const entry1 = env.pool.sessions.get(sessionId);
+    const cwd1 = entry1?.cwd ?? '';
+    const sid1 = entry1?.acpSessionId ?? '';
+    check('40 initial entry has session id + cwd', Boolean(cwd1) && Boolean(sid1), JSON.stringify({ cwd1, sid1 }));
+    const parkedStarted = await waitFor(() => Boolean(entry1?.disposePromise), 5000, 20);
+    if (entry1?.disposePromise) await entry1.disposePromise.catch(() => {});
+    const parked = parkedStarted && !env.pool.sessions.has(sessionId);
+    check('40 idle resumable entry parked', parked && (await pathExists(cwd1)), [...env.pool.sessions.keys()].join(','));
+
+    const followMessages = [
+      u1,
+      { role: 'assistant', content: reply1 },
+      { role: 'user', content: 'RESUME_LIVE_TOOL_TURN_TWO' }
+    ];
+    const r2 = await streamText(env.pool, {
+      sessionId,
+      messages: followMessages,
+      tools: [toolAlpha, toolGamma]
+    });
+    const reply2 = sseText(r2.chunks);
+    check('40 resumed follow-up answered', r2.res.status === 200 && reply2.includes('reply-'), r2.text.slice(0, 300));
+    const log = await readLog(env.logPath);
+    const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+    const resumeCount = (log.match(/SESSION_RESUME /g) ?? []).length;
+    check(
+      '40 prior parked session resumed with SESSION_RESUME=1 and SESSION_NEW=1',
+      resumeCount === 1 && newCount === 1,
+      `SESSION_RESUME=${resumeCount} SESSION_NEW=${newCount}\n${log.slice(0, 3000)}`
+    );
+    const resumeLine = log.split('\n').find((l) => l.startsWith('SESSION_RESUME ')) ?? '';
+    check(
+      '40 session/resume used original sessionId + cwd',
+      resumeLine.includes(`sessionId=${sid1}`) && resumeLine.includes(`cwd=${cwd1}`),
+      resumeLine.slice(0, 1000)
+    );
+    const liveLists = log
+      .split('\n')
+      .filter((l) => l.startsWith('MCP_LIVE_TOOLS_LIST '))
+      .map((l) => {
+        try { return JSON.parse(l.slice('MCP_LIVE_TOOLS_LIST '.length)); } catch { return null; }
+      })
+      .filter(Boolean);
+    const lastTools = liveLists[liveLists.length - 1]?.tools ?? [];
+    check(
+      '40 updated tools (get_alpha + get_gamma) listed after resume',
+      Array.isArray(lastTools) && lastTools.includes('get_alpha') && lastTools.includes('get_gamma'),
+      JSON.stringify(lastTools)
+    );
+    const prompts = log
+      .split('\n')
+      .filter((l) => l.startsWith('PROMPT '))
+      .map(parsePromptTextLine);
+    const lastPrompt = prompts[prompts.length - 1] ?? '';
+    check(
+      '40 resumed turn sent only delta user message',
+      lastPrompt.includes('RESUME_LIVE_TOOL_TURN_TWO') && !lastPrompt.includes('RESUME_LIVE_TOOL_TURN_ONE'),
+      lastPrompt.slice(0, 1000)
+    );
+  } finally {
+    await env.cleanup();
+    delete process.env.AGY_SESSION_RESUME;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 41. Startup MCP preload verification + recovery + legacy HTTP transport option
+// ---------------------------------------------------------------------------
+async function testStartupMcpPreloadRecovery() {
+  section('41. Startup MCP preload verification + recovery + http transport option');
+  const toolAlpha = {
+    type: 'function',
+    function: {
+      name: 'get_alpha', description: 'Returns 17',
+      parameters: { type: 'object', properties: { n: { type: 'number' } } }
+    }
+  };
+
+  const markerDir = await mkdtemp(join(tmpdir(), 'fatiao-preload-once-'));
+  const markerFile = join(markerDir, 'fired');
+  process.env.AGY_MCP_PRELOAD_FAIL_ONCE_FILE = markerFile;
+  const envOnce = await makeRateLimitEnv('preload-backoff-once', {
+    startupMcpVerifyTimeoutMs: 1500,
+    startupMcpMaxRetries: 2
+  });
+  try {
+    const r = await streamText(envOnce.pool, {
+      sessionId: 'preload-once',
+      messages: [{ role: 'user', content: 'Reply HI after preload retry' }],
+      tools: [toolAlpha]
+    });
+    check(
+      '41 transient preload failure recovered with HTTP 200',
+      r.res.status === 200 && sseText(r.chunks).includes('HI'),
+      `${r.res.status} ${r.text.slice(0, 600)}`
+    );
+    const log = await readLog(envOnce.logPath);
+    check(
+      '41 first attempt logged preload failure line',
+      log.includes("Failed to preload the session's MCP servers"),
+      log.slice(0, 3000)
+    );
+    check(
+      '41 recovery retried with fresh SESSION_NEW=2',
+      (log.match(/SESSION_NEW/g) ?? []).length === 2,
+      String((log.match(/SESSION_NEW/g) ?? []).length)
+    );
+    const entry = envOnce.pool.sessions.get('preload-once');
+    check(
+      '41 fresh healthy entry remains live after recovery',
+      Boolean(entry) && !entry.client.isClosed && Boolean(entry.acpSessionId),
+      JSON.stringify({ has: Boolean(entry), closed: entry?.client.isClosed, sid: entry?.acpSessionId })
+    );
+  } finally {
+    await envOnce.cleanup();
+    delete process.env.AGY_MCP_PRELOAD_FAIL_ONCE_FILE;
+    await rm(markerDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  process.env.AGY_SIMULATE_MCP_UNLISTED = '1';
+  const envFail = await makeEnv('preload-persistent-fail', 4, {
+    startupMcpVerifyTimeoutMs: 150,
+    startupMcpMaxRetries: 2
+  });
+  try {
+    const res = await callPool(envFail.pool, {
+      sessionId: 'preload-unlisted',
+      messages: [{ role: 'user', content: 'MCP_TOOL_MARK should never run' }],
+      tools: [toolAlpha],
+      stream: false
+    });
+    const body = await res.json().catch(() => ({}));
+    check('41 persistent unlisted returns HTTP 502', res.status === 502, String(res.status));
+    check(
+      '41 persistent unlisted carries E_ACP_MCP_UNLISTED',
+      body?.error?.code === 'E_ACP_MCP_UNLISTED',
+      JSON.stringify(body)
+    );
+    const log = await readLog(envFail.logPath);
+    const newCount = (log.match(/SESSION_NEW/g) ?? []).length;
+    check('41 bounded retries attempted 3 fresh session/new opens', newCount === 3, `count=${newCount}`);
+    check('41 no prompt ran against silently unlisted sessions', !/^PROMPT /m.test(log), log.slice(0, 2000));
+    check('41 no ghost sessions remain after failure', envFail.pool.sessions.size === 0, [...envFail.pool.sessions.keys()].join(','));
+  } finally {
+    await envFail.cleanup();
+    delete process.env.AGY_SIMULATE_MCP_UNLISTED;
+  }
+
+  const envHttp = await makeEnv('http-transport-option', 4, { mcpTransport: 'http' });
+  try {
+    const r = await streamText(envHttp.pool, {
+      sessionId: 'http-transport',
+      messages: [{ role: 'user', content: 'Reply HI http transport' }],
+      tools: [toolAlpha]
+    });
+    check('41 explicit http transport turn answered', r.res.status === 200 && sseText(r.chunks).includes('HI'), r.text.slice(0, 400));
+    const log = await readLog(envHttp.logPath);
+    const newLine = log.split('\n').find((l) => l.startsWith('SESSION_NEW ')) ?? '';
+    const paramsIdx = newLine.indexOf(' params=');
+    let params = null;
+    try { params = paramsIdx >= 0 ? JSON.parse(newLine.slice(paramsIdx + ' params='.length)) : null; } catch { params = null; }
+    const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
+    check(
+      '41 explicit mcpTransport:http registers legacy { name, url, headers } MCP server',
+      servers.length === 1 &&
+        servers[0]?.name === 'fatiao_client_tools' &&
+        typeof servers[0]?.url === 'string' &&
+        /^Bearer\s+/.test(String(servers[0]?.headers?.Authorization ?? '')) &&
+        typeof servers[0]?.command !== 'string',
+      JSON.stringify(servers)
+    );
+  } finally {
+    await envHttp.cleanup();
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -3907,6 +4761,11 @@ async function main() {
   await testConcurrentBusyForkIsolation();
   await testSuspendedToolBranchForkIsolation();
   await testForkExhaustionPreservesPrimary();
+  await testLiveToolCatalogIdleRefresh();
+  await testMidTurnToolCatalogSteer();
+  await testMidTurnSteerFallback();
+  await testParkedResumeWithChangedTools();
+  await testStartupMcpPreloadRecovery();
 }
 
 main()
