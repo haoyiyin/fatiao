@@ -239,6 +239,34 @@ export type DesktopReportedModel = {
   coolingDown?: boolean
 }
 
+export type DesktopReportedQuotaWindow = {
+  id: string
+  name: string
+  used?: number
+  limit?: number
+  amount?: number
+  unit?: string
+  display?: string
+  resetsAt?: string
+  spanSeconds?: number
+  status?: 'ok' | 'warn' | 'rejected' | 'unlimited' | 'unavailable'
+  pool?: string
+  model?: string
+  models?: string[]
+  aside?: boolean
+  note?: string
+}
+
+export type DesktopReportedQuota = {
+  status: 'ok' | 'unavailable' | 'expired' | 'error'
+  source?: 'active' | 'passive' | 'unavailable'
+  readAt?: string
+  stale?: boolean
+  plan?: string
+  error?: string
+  windows?: DesktopReportedQuotaWindow[]
+}
+
 export type DesktopReportedProvider = {
   providerId: string
   displayName: string
@@ -251,6 +279,7 @@ export type DesktopReportedProvider = {
   models: DesktopReportedModel[]
   maxConcurrency: number
   maxRpm: number
+  quota?: DesktopReportedQuota
 }
 
 export type DesktopReportedInventory = {

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, DesktopSyncError, usdDecimalToUnits, unitsToUsd8, fatiaoWsUrlFromOrigin, maskAccountLabel, DEFAULT_MIN_GIFT_CARD_UNITS, DEFAULT_MIN_GIFT_CARD_USD } from './sharingManager.ts'
+import { buildReportedQuota, reportedQuotaSignature } from './quotaReport.ts'
 import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_AUTO_PROBE_INTERVAL_MS, CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM, DEEPSEEK_DEFAULT_MAX_CONCURRENCY, DEEPSEEK_DEFAULT_MAX_RPM, DEEPSEEK_MAX_PROVIDER_CONCURRENCY, DEEPSEEK_MAX_PROVIDER_RPM, MAX_PROVIDER_MAX_CONCURRENCY, MAX_PROVIDER_MAX_RPM, providerLimitBounds } from './types.ts'
 
@@ -5505,4 +5506,535 @@ function autoMsgsOpen(msgs) {
   }
 }
 
+
+// ── shared-account quota reporting & quota_sync over WebSocket ──
+{
+  // 1) Pure buildReportedQuota sanitizer & signature
+  {
+    const pctSnap = {
+      providerId: 'chatgpt-api',
+      status: 'ok',
+      source: 'active',
+      readAt: '2026-09-01T00:00:00.000Z',
+      plan: 'Plus',
+      accountLabel: 'alice@example.com',
+      usageUrl: 'https://example.test/usage',
+      actionUrl: 'https://example.test/action',
+      actionLabel: 'Upgrade now',
+      windows: [
+        {
+          id: '5h', name: '5 Hour', used: 25, limit: 100, resetsAt: '2026-09-01T05:00:00.000Z',
+          spanSeconds: 18000, status: 'ok', display: '25%', pool: 'ChatGPT', models: ['gpt-a', 'gpt-a', 'gpt-b'],
+          aside: true, note: 'primary', unit: 'requests', amount: 12, model: 'gpt-a',
+        },
+        { id: 'weekly', name: 'Weekly', used: 10, limit: 100, status: 'warn', resetsAt: 'not-a-date' },
+      ],
+    }
+    const out = buildReportedQuota(pctSnap)
+    eq(out.status, 'ok')
+    eq(out.source, 'active')
+    eq(out.plan, 'Plus')
+    eq(out.readAt, '2026-09-01T00:00:00.000Z')
+    eq(out.windows.length, 2)
+    eq(out.windows[0].id, '5h')
+    eq(out.windows[0].name, '5 Hour')
+    eq(out.windows[0].used, 25)
+    eq(out.windows[0].limit, 100)
+    eq(out.windows[0].resetsAt, '2026-09-01T05:00:00.000Z')
+    eq(out.windows[0].spanSeconds, 18000)
+    eq(out.windows[0].status, 'ok')
+    eq(out.windows[0].display, '25%')
+    eq(out.windows[0].pool, 'ChatGPT')
+    deep(out.windows[0].models, ['gpt-a', 'gpt-b'])
+    eq(out.windows[0].aside, true)
+    eq(out.windows[0].note, 'primary')
+    eq(out.windows[0].amount, 12)
+    eq(out.windows[0].unit, 'requests')
+    eq(out.windows[0].model, 'gpt-a')
+    eq(out.windows[1].resetsAt, undefined, 'invalid resetsAt omitted')
+    eq(out.windows[1].status, 'warn')
+    const pctSerialized = JSON.stringify(out)
+    for (const secret of ['alice@example.com', 'https://example.test/usage', 'https://example.test/action', 'Upgrade now']) {
+      ok(!pctSerialized.includes(secret), `quota report never copies ${secret}`)
+    }
+
+    // DeepSeek balance-only display window
+    const balance = buildReportedQuota({
+      providerId: 'deepseek-oauth', status: 'ok', source: 'active', readAt: '2026-09-01T00:00:00.000Z',
+      windows: [{ id: 'balance', name: 'Balance', display: '¥12.34', amount: 12.34, unit: 'CNY', status: 'ok' }],
+    })
+    eq(balance.windows[0].display, '¥12.34')
+    eq(balance.windows[0].amount, 12.34)
+    eq(balance.windows[0].unit, 'CNY')
+
+    // unlimited window
+    const unlimited = buildReportedQuota({
+      providerId: 'minimax-oauth', status: 'ok', source: 'passive', readAt: '2026-09-01T00:00:00.000Z',
+      windows: [{ id: 'u', name: 'Unlimited', status: 'unlimited' }],
+    })
+    eq(unlimited.windows[0].status, 'unlimited')
+
+    // expired + stale error snapshots
+    const expired = buildReportedQuota({
+      providerId: 'kimi-oauth', status: 'expired', source: 'active', readAt: '2026-09-01T00:00:00.000Z',
+      error: 'Credential expired', windows: [],
+    })
+    eq(expired.status, 'expired')
+    eq(expired.error, 'Credential expired')
+    const staleErr = buildReportedQuota({
+      providerId: 'grok-oauth', status: 'error', stale: true, source: 'passive', readAt: '2026-09-01T00:00:00.000Z',
+      error: 'upstream sk-SECRET123 Bearer tok_abc fatiao_node_NODESECRET alice@example.com \u0007boom',
+      windows: [{ id: 'w', name: 'W', used: 1, limit: 10 }],
+    })
+    eq(staleErr.status, 'error')
+    eq(staleErr.stale, true)
+    ok(staleErr.error.length <= 160)
+    ok(!staleErr.error.includes('sk-SECRET123'), 'sk- secret scrubbed')
+    ok(!staleErr.error.includes('tok_abc'), 'Bearer token scrubbed')
+    ok(!staleErr.error.includes('fatiao_node_NODESECRET'), 'node secret scrubbed')
+    ok(!staleErr.error.includes('alice@example.com'), 'raw email scrubbed')
+    ok(!/[\u0000-\u001f\u007f]/.test(staleErr.error), 'control chars stripped')
+
+    // loading semantics
+    eq(buildReportedQuota({ providerId: 'chatgpt-api', status: 'loading', source: 'active', windows: [] }), undefined)
+    eq(buildReportedQuota(null), undefined)
+    const loadingWithWindows = buildReportedQuota({
+      providerId: 'chatgpt-api', status: 'loading', source: 'active', windows: [{ id: 'w', name: 'W', used: 1, limit: 10 }],
+    })
+    eq(loadingWithWindows.status, 'ok')
+
+    // unavailable compact shape
+    const unavailable = buildReportedQuota({
+      providerId: 'chatgpt-api', status: 'unavailable', source: 'active', readAt: '2026-09-01T00:00:00.000Z', windows: [], error: 'ignored',
+    })
+    deep(unavailable, { status: 'unavailable', source: 'unavailable', readAt: '2026-09-01T00:00:00.000Z' })
+
+    // error only copied for error/expired
+    const okWithError = buildReportedQuota({
+      providerId: 'chatgpt-api', status: 'ok', source: 'active', error: 'do not leak', windows: [],
+    })
+    eq(okWithError.error, undefined)
+
+    // invalid timestamps, numeric bounds, text bounds, window cap, skipped empty windows
+    const long = 'A'.repeat(300)
+    const capped = buildReportedQuota({
+      providerId: 'chatgpt-api', status: 'ok', source: 'active', readAt: 'garbage',
+      plan: `plan fatiaoai_SECRET ${long}`,
+      windows: [
+        {
+          id: 'x'.repeat(120), name: long, used: 2e12, limit: 2e12, amount: -2e12, unit: long,
+          display: long, resetsAt: 'xyz', spanSeconds: 1.5, pool: long, model: long,
+          models: Array.from({ length: 20 }, (_, i) => `m${i}`), note: long, aside: false,
+        },
+        { id: 'y', name: 'Y', used: NaN, limit: 0, amount: Infinity, spanSeconds: -1 },
+        { id: 'z', name: 'Z', used: -5, limit: 100, amount: 2e12, spanSeconds: 316224000 },
+        { id: 'badspan', name: 'BadSpan', spanSeconds: 316224001 },
+        { id: '   ', name: '\u0007\u0008', used: 1 },
+        ...Array.from({ length: 20 }, (_, i) => ({ id: `w${i}`, name: `W${i}`, used: i, limit: 100 })),
+      ],
+    })
+    eq(capped.plan.length, 64)
+    ok(!capped.plan.includes('fatiaoai_SECRET'))
+    eq(capped.readAt, undefined)
+    eq(capped.windows.length, 16, 'windows capped at 16')
+    const first = capped.windows[0]
+    eq(first.id.length, 64)
+    eq(first.name.length, 64)
+    eq(first.used, 1e12, 'used clamped to 1e12')
+    eq(first.limit, undefined, 'limit > 1e12 omitted')
+    eq(first.amount, -1e12, 'amount clamped to -1e12')
+    eq(first.unit.length, 24)
+    eq(first.display.length, 64)
+    eq(first.resetsAt, undefined)
+    eq(first.spanSeconds, undefined)
+    eq(first.pool.length, 64)
+    eq(first.model.length, 64)
+    eq(first.models.length, 16)
+    eq(first.note.length, 128)
+    eq(first.aside, undefined, 'aside false omitted')
+    const second = capped.windows[1]
+    eq(second.used, undefined)
+    eq(second.limit, undefined)
+    eq(second.amount, undefined)
+    eq(second.spanSeconds, undefined)
+    const third = capped.windows[2]
+    eq(third.used, 0, 'negative used clamped to 0')
+    eq(third.limit, 100)
+    eq(third.amount, 1e12)
+    eq(third.spanSeconds, 316224000)
+    eq(capped.windows[3].spanSeconds, undefined)
+    ok(!capped.windows.some((w) => w.id === '' && w.name === ''), 'empty id+name window skipped')
+
+    // signature ignores readAt, detects meaningful changes
+    const sigBase = buildReportedQuota(pctSnap)
+    const sigReadAtOnly = buildReportedQuota({ ...pctSnap, readAt: '2026-09-01T01:02:03.000Z' })
+    eq(reportedQuotaSignature(sigBase), reportedQuotaSignature(sigReadAtOnly), 'readAt-only change has same signature')
+    eq(reportedQuotaSignature(undefined), reportedQuotaSignature(undefined))
+    const sigUsed = buildReportedQuota({ ...pctSnap, windows: [{ ...pctSnap.windows[0], used: 26 }, pctSnap.windows[1]] })
+    ok(reportedQuotaSignature(sigBase) !== reportedQuotaSignature(sigUsed), 'used change changes signature')
+    const sigReset = buildReportedQuota({ ...pctSnap, windows: [{ ...pctSnap.windows[0], resetsAt: '2026-09-01T06:00:00.000Z' }, pctSnap.windows[1]] })
+    ok(reportedQuotaSignature(sigBase) !== reportedQuotaSignature(sigReset), 'resetsAt change changes signature')
+    const sigStatus = buildReportedQuota({ ...pctSnap, windows: [{ ...pctSnap.windows[0], status: 'rejected' }, pctSnap.windows[1]] })
+    ok(reportedQuotaSignature(sigBase) !== reportedQuotaSignature(sigStatus), 'window status change changes signature')
+    const sigDisplay = buildReportedQuota({ ...pctSnap, windows: [{ ...pctSnap.windows[0], display: '26%' }, pctSnap.windows[1]] })
+    ok(reportedQuotaSignature(sigBase) !== reportedQuotaSignature(sigDisplay), 'display change changes signature')
+  }
+
+  // 2) buildReportedInventory attaches quota only for signed-in eligible providers
+  {
+    const invTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-inv-quota-'))
+    try {
+      const invSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
+      const invSnap = {
+        providerId: 'deepseek-oauth', status: 'ok', source: 'active', readAt: '2026-09-01T00:00:00.000Z',
+        accountLabel: 'alice@example.com', usageUrl: 'https://secret.test/usage', plan: 'Pro',
+        windows: [{ id: 'balance', name: 'Balance', display: '$5.00', amount: 5 }],
+      }
+      const invMgr = new SharingManager({
+        dataRoot: invTmp,
+        credentialStore: {
+          read: async () => undefined,
+          modify: async (_id, fn) => await fn(undefined),
+          delete: async () => {},
+        },
+        origin: 'http://127.0.0.1:1',
+        getAccessToken: async () => ({ accessToken: 'tok', origin: 'http://127.0.0.1:1' }),
+        listProviders: async () => [
+          { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+          { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, defaultApi: 'openai-responses' },
+        ],
+        listAdapterModels: async () => [],
+        getCredential: async () => ({ access: 'tok' }),
+        callAdapter: async () => new Response('{}', { status: 404 }),
+        fetchFn: async () => new Response(JSON.stringify({ nodePublicId: 'fpn_desktop_inv', secret: 'fatiao_node_inv', nodeId: 'inv-node' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+        getSettings: () => invSettings,
+        getQuotaSnapshot: (id) => ({ ...invSnap, providerId: id }),
+      })
+      try {
+        const inv = await invMgr.buildReportedInventory(invSettings, false)
+        const byId = new Map(inv.providers.map((p) => [p.providerId, p]))
+        ok(byId.get('deepseek-oauth')?.quota, 'signed-in eligible provider reports quota')
+        eq(byId.get('deepseek-oauth').quota.status, 'ok')
+        eq(byId.get('deepseek-oauth').quota.plan, 'Pro')
+        eq(byId.get('deepseek-oauth').quota.windows[0].display, '$5.00')
+        const serialized = JSON.stringify(inv)
+        ok(!serialized.includes('alice@example.com'), 'inventory quota omits accountLabel')
+        ok(!serialized.includes('https://secret.test/usage'), 'inventory quota omits usageUrl')
+        eq(byId.get('chatgpt-api')?.quota, undefined, 'signed-out provider never reports quota')
+      } finally {
+        await invMgr.dispose().catch(() => {})
+      }
+    } finally {
+      rmSync(invTmp, { recursive: true, force: true })
+    }
+  }
+
+  // 3) Full WS integration over loopback server
+  const QS_NOW0 = Date.parse('2026-10-01T00:00:00.000Z')
+  const makeQuotaSyncFixture = async (cfg = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fatiao-sharing-quota-sync-'))
+    let nowMs = cfg.nowMs ?? QS_NOW0
+    let settings = {
+      enabled: true,
+      deviceId: 'qs-device',
+      pausedProviders: {},
+      maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+      providerLimits: {},
+      ...(cfg.settings ?? {}),
+    }
+    const providers = cfg.providers ?? [
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' },
+      { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: false, defaultApi: 'openai-completions' },
+    ]
+    const models = cfg.models ?? {
+      'deepseek-oauth': [{ id: 'deepseek-v4', api: 'anthropic-messages' }],
+      'chatgpt-api': [{ id: 'gpt-5.6', api: 'openai-responses' }],
+    }
+    const quotaMap = cfg.quotaMap ?? new Map()
+    const creds = new Map()
+    const refreshCalls = []
+    const wsMessages = []
+    const sockets = new Set()
+    const syncBodies = []
+    const welcomeSupported = cfg.quotaSyncSupported !== undefined ? cfg.quotaSyncSupported : true
+    const server = createServer((req, res) => {
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString()
+        const json = (obj, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        if (url.pathname === '/v2/provider/desktop/status') {
+          return json({ sharableModels: ['deepseek-v4', 'gpt-5.6'], shareBps: 8000, earnings: { availableUsd: '0', minPayoutUsd: '1', settledUsd: '0', committedUsd: '0', bscPayoutsEnabled: false }, payouts: [], transfers: [], giftCards: [] })
+        }
+        if (url.pathname === '/v2/provider/desktop/sync') {
+          const parsed = JSON.parse(body || '{}')
+          syncBodies.push(parsed)
+          return json({ nodePublicId: `fpn_desktop_${parsed.deviceId}`, secret: 'fatiao_node_QS', nodeId: 'node-qs' })
+        }
+        if (url.pathname === '/api/bsc/payouts' && req.method === 'GET') return json({ payouts: [] })
+        if (url.pathname === '/v2/provider/gift-cards' && req.method === 'GET') return json({ giftCards: [] })
+        res.writeHead(404); res.end('{}')
+      })
+    })
+    server.on('upgrade', (req, socket) => {
+      sockets.add(socket)
+      const accept = wsAccept(req.headers['sec-websocket-key'])
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+      const state = { buf: Buffer.alloc(0) }
+      socket.on('data', (chunk) => {
+        for (const f of decodeFrames(state, chunk)) {
+          if (f.op === 8) { socket.end(); return }
+          if (f.op !== 1) continue
+          const msg = JSON.parse(f.payload.toString())
+          wsMessages.push(msg)
+          if (msg.type === 'provider.hello') {
+            sendRaw(socket, JSON.stringify({
+              type: 'platform.welcome',
+              heartbeat_interval_ms: 60000,
+              ...(welcomeSupported ? { quota_sync_supported: true } : {}),
+            }))
+          }
+        }
+      })
+      socket.on('close', () => sockets.delete(socket))
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${server.address().port}`
+    const refreshProviderQuota = async (providerId) => {
+      refreshCalls.push(providerId)
+      if (cfg.refreshProviderQuota) return await cfg.refreshProviderQuota(providerId, { nowMs, quotaMap })
+      const cur = quotaMap.get(providerId)
+      const snap = typeof cur === 'function' ? await cur(providerId, nowMs) : cur
+      const next = snap ?? {
+        providerId, status: 'ok', source: 'active',
+        windows: [{ id: '5h', name: '5 Hour', used: 5, limit: 100 }],
+      }
+      quotaMap.set(providerId, { ...next, readAt: new Date(nowMs).toISOString(), stale: false })
+      return next
+    }
+    const mgr = new SharingManager({
+      dataRoot: dir,
+      credentialStore: {
+        read: async (id) => creds.get(id),
+        modify: async (id, fn) => { const next = await fn(creds.get(id)); if (next) creds.set(id, next); return next },
+        delete: async (id) => { creds.delete(id) },
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken: 'access-qs', origin }),
+      listProviders: async () => providers,
+      listAdapterModels: async (id) => models[id] ?? [],
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => new Response('{}', { status: 404 }),
+      getSettings: () => settings,
+      setSettings: (partial) => {
+        const next = {
+          ...settings,
+          ...partial,
+          pausedProviders: { ...(settings.pausedProviders ?? {}), ...(partial.pausedProviders ?? {}) },
+        }
+        if (Object.prototype.hasOwnProperty.call(partial, 'providerAutoPause')) next.providerAutoPause = { ...(partial.providerAutoPause ?? {}) }
+        settings = next
+        return settings
+      },
+      getQuotaSnapshot: (providerId) => {
+        const v = quotaMap.get(providerId)
+        return typeof v === 'function' ? undefined : v
+      },
+      refreshProviderQuota,
+      nowFn: () => nowMs,
+      quotaSyncIntervalMs: cfg.quotaSyncIntervalMs ?? 10_000,
+      quotaPushDebounceMs: cfg.quotaPushDebounceMs ?? 15,
+      quotaPushMinIntervalMs: cfg.quotaPushMinIntervalMs ?? 0,
+      quotaRefreshCooldownMs: cfg.quotaRefreshCooldownMs ?? 5000,
+      quotaRefreshTimeoutMs: cfg.quotaRefreshTimeoutMs ?? 200,
+      backoffMs: [10, 20, 30],
+    })
+    const start = async () => {
+      await mgr.fetchServerStatus(true)
+      await mgr.sync({ enabled: true })
+      await mgr.connect()
+      await waitFor(() => wsMessages.some((m) => m.type === 'provider.hello'))
+    }
+    const pushServer = (obj) => {
+      for (const socket of sockets) sendRaw(socket, JSON.stringify(obj))
+    }
+    const cleanup = async () => {
+      await mgr.dispose().catch(() => {})
+      for (const s of sockets) { try { s.destroy() } catch {} }
+      await new Promise((r) => server.close(r))
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return {
+      mgr, quotaMap, refreshCalls, wsMessages, syncBodies, pushServer, start, cleanup,
+      get nowMs() { return nowMs }, advance(ms) { nowMs += ms }, getSettings: () => settings, setSettings: (p) => { settings = { ...settings, ...p, pausedProviders: { ...settings.pausedProviders, ...(p.pausedProviders ?? {}) } } },
+    }
+  }
+
+  // 3a) supported server: initial sync, periodic freshness, event-driven push, platform refresh cooldown, dispose
+  {
+    const fx = await makeQuotaSyncFixture({})
+    const resetIso = new Date(QS_NOW0 + 2 * 3600 * 1000).toISOString()
+    const freshIso = new Date(QS_NOW0).toISOString()
+    fx.quotaMap.set('chatgpt-api', {
+      providerId: 'chatgpt-api', status: 'ok', source: 'active', readAt: freshIso,
+      windows: [{ id: 'weekly', name: 'Weekly', used: 10, limit: 100, resetsAt: resetIso, status: 'ok' }],
+    })
+    // antigravity is signed out but has a snapshot; it must never be refreshed/reported
+    fx.quotaMap.set('google-antigravity-acp', {
+      providerId: 'google-antigravity-acp', status: 'ok', source: 'active', readAt: freshIso,
+      windows: [{ id: 'w', name: 'W', used: 1, limit: 100 }],
+    })
+    try {
+      await fx.start()
+      const hello = fx.wsMessages.find((m) => m.type === 'provider.hello')
+      deep(hello.capabilities, ['quota_sync'], 'provider.hello advertises quota_sync capability')
+      await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory'))
+      await waitFor(() => fx.refreshCalls.includes('deepseek-oauth'))
+      const initial = fx.wsMessages.find((m) => m.type === 'provider.inventory')
+      ok(initial, 'initial background quota sync pushed provider.inventory')
+      const initialById = new Map(initial.inventory.providers.map((p) => [p.providerId, p]))
+      eq(initialById.get('deepseek-oauth')?.quota?.status, 'ok', 'missing snapshot refreshed and reported')
+      eq(initialById.get('chatgpt-api')?.quota?.windows?.[0]?.used, 10, 'fresh snapshot reported without refresh')
+      eq(fx.refreshCalls.filter((id) => id === 'google-antigravity-acp').length, 0, 'signed-out provider not refreshed')
+      eq(initialById.get('google-antigravity-acp')?.quota, undefined, 'signed-out provider quota omitted from inventory')
+      ok(!fx.refreshCalls.includes('chatgpt-api'), 'fresh snapshot skipped by initial background sync')
+      const serialized = JSON.stringify(initial)
+      ok(!serialized.includes('accountLabel') && !serialized.includes('usageUrl'), 'inventory quota is secret-free')
+
+      // periodic sync: fresh snapshots (< interval/2) are skipped
+      fx.advance(2000)
+      const inventoryCountBefore = fx.wsMessages.filter((m) => m.type === 'provider.inventory').length
+      const refreshCountBefore = fx.refreshCalls.length
+      await fx.mgr.runBackgroundQuotaSync()
+      eq(fx.refreshCalls.length, refreshCountBefore, 'fresh snapshots skipped by background sync')
+      eq(fx.wsMessages.filter((m) => m.type === 'provider.inventory').length, inventoryCountBefore, 'unchanged quota does not re-push inventory')
+
+      // stale snapshot is refreshed and changed quota pushes provider.inventory
+      fx.quotaMap.set('deepseek-oauth', {
+        providerId: 'deepseek-oauth', status: 'ok', source: 'active', readAt: new Date(fx.nowMs - 6000).toISOString(),
+        windows: [{ id: '5h', name: '5 Hour', used: 88, limit: 100, resetsAt: resetIso }],
+      })
+      await fx.mgr.runBackgroundQuotaSync()
+      ok(fx.refreshCalls.filter((id) => id === 'deepseek-oauth').length >= 2, 'stale snapshot refreshed')
+      eq(fx.refreshCalls.filter((id) => id === 'chatgpt-api').length, 0, 'fresh sibling snapshot remains unrefreshed')
+      await waitFor(() => fx.wsMessages.filter((m) => m.type === 'provider.inventory').length > inventoryCountBefore)
+      const changedFrame = fx.wsMessages.filter((m) => m.type === 'provider.inventory').at(-1)
+      eq(changedFrame.inventory.providers.find((p) => p.providerId === 'deepseek-oauth')?.quota?.windows?.[0]?.used, 88)
+
+      // event-driven push for passive snapshot with windows, even when provider paused
+      fx.mgr.setSettings({ pausedProviders: { 'deepseek-oauth': true } })
+      fx.quotaMap.set('chatgpt-api', { ...fx.quotaMap.get('chatgpt-api'), readAt: new Date(fx.nowMs).toISOString() })
+      const framesBeforeEvent = fx.wsMessages.filter((m) => m.type === 'provider.inventory').length
+      const passiveSnap = {
+        providerId: 'chatgpt-api', status: 'ok', source: 'passive', readAt: new Date(fx.nowMs).toISOString(),
+        windows: [{ id: '5h', name: '5 Hour', used: 42, limit: 100, resetsAt: resetIso }],
+      }
+      fx.quotaMap.set('chatgpt-api', passiveSnap)
+      await fx.mgr.handleQuotaSnapshotUpdated(passiveSnap)
+      await waitFor(() => fx.wsMessages.filter((m) => m.type === 'provider.inventory').length > framesBeforeEvent)
+      const passiveFrame = fx.wsMessages.filter((m) => m.type === 'provider.inventory').at(-1)
+      const passiveProv = passiveFrame.inventory.providers.find((p) => p.providerId === 'chatgpt-api')
+      eq(passiveProv?.quota?.source, 'passive')
+      eq(passiveProv?.quota?.windows?.[0]?.used, 42)
+      eq(passiveFrame.inventory.providers.find((p) => p.providerId === 'deepseek-oauth')?.state, 'paused', 'paused provider still included in event push')
+      fx.mgr.setSettings({ pausedProviders: { 'deepseek-oauth': false } })
+
+      // only readAt changed -> signature unchanged -> no push
+      const framesBeforeReadAt = fx.wsMessages.filter((m) => m.type === 'provider.inventory').length
+      await fx.mgr.handleQuotaSnapshotUpdated({ ...passiveSnap, readAt: new Date(fx.nowMs + 12345).toISOString() })
+      await new Promise((r) => setTimeout(r, 80))
+      eq(fx.wsMessages.filter((m) => m.type === 'provider.inventory').length, framesBeforeReadAt, 'readAt-only change schedules no inventory push')
+
+      // changed quota via handleQuotaSnapshotUpdated schedules debounced/throttled push
+      const changedSnap = {
+        ...passiveSnap, windows: [{ id: '5h', name: '5 Hour', used: 43, limit: 100, resetsAt: resetIso }],
+      }
+      fx.quotaMap.set('chatgpt-api', changedSnap)
+      await fx.mgr.handleQuotaSnapshotUpdated(changedSnap)
+      await waitFor(() => fx.wsMessages.filter((m) => m.type === 'provider.inventory').length > framesBeforeReadAt)
+      const eventFrame = fx.wsMessages.filter((m) => m.type === 'provider.inventory').at(-1)
+      eq(eventFrame.inventory.providers.find((p) => p.providerId === 'chatgpt-api')?.quota?.windows?.[0]?.used, 43)
+
+      // platform.inventory_ack silently ignored
+      const framesBeforeAck = fx.wsMessages.filter((m) => m.type === 'provider.inventory').length
+      await fx.mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.inventory_ack', request_id: 'ack-1' }))
+      eq(fx.wsMessages.filter((m) => m.type === 'provider.inventory').length, framesBeforeAck, 'inventory_ack ignored')
+
+      // platform.refresh_quota refreshes all eligible signed-in providers and replies with request_id
+      const refreshBeforeFirst = fx.refreshCalls.length
+      fx.pushServer({ type: 'platform.refresh_quota', request_id: 'rq-1' })
+      await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory' && m.request_id === 'rq-1'))
+      const firstRefreshFrame = fx.wsMessages.find((m) => m.type === 'provider.inventory' && m.request_id === 'rq-1')
+      ok(firstRefreshFrame.inventory.providers.find((p) => p.providerId === 'deepseek-oauth')?.quota, 'refresh_quota reply carries cached/fresh quota')
+      const firstRefreshDelta = fx.refreshCalls.slice(refreshBeforeFirst)
+      ok(firstRefreshDelta.includes('deepseek-oauth') && firstRefreshDelta.includes('chatgpt-api'), 'refresh_quota refreshes all signed-in eligible providers')
+      ok(!firstRefreshDelta.includes('google-antigravity-acp'), 'refresh_quota skips signed-out provider')
+
+      // second refresh_quota within cooldown skips upstream refresh but still replies immediately
+      const refreshBeforeSecond = fx.refreshCalls.length
+      fx.pushServer({ type: 'platform.refresh_quota', request_id: 'rq-2', provider_id: 'deepseek-oauth' })
+      await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory' && m.request_id === 'rq-2'))
+      const secondRefreshFrame = fx.wsMessages.find((m) => m.type === 'provider.inventory' && m.request_id === 'rq-2')
+      eq(fx.refreshCalls.length, refreshBeforeSecond, 'cooldown skips upstream refreshProviderQuota')
+      ok(secondRefreshFrame.inventory.providers.find((p) => p.providerId === 'deepseek-oauth')?.quota, 'cooldown reply still carries cached quota')
+
+      // after cooldown, provider-scoped refresh only refreshes requested provider
+      fx.advance(6000)
+      fx.quotaMap.set('deepseek-oauth', {
+        providerId: 'deepseek-oauth', status: 'ok', source: 'active', readAt: new Date(fx.nowMs - 6000).toISOString(),
+        windows: [{ id: '5h', name: '5 Hour', used: 61, limit: 100, resetsAt: resetIso }],
+      })
+      const refreshBeforeThird = fx.refreshCalls.length
+      fx.pushServer({ type: 'platform.refresh_quota', request_id: 'rq-3', provider_id: 'deepseek-oauth' })
+      await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.inventory' && m.request_id === 'rq-3'))
+      const thirdDelta = fx.refreshCalls.slice(refreshBeforeThird)
+      deep(thirdDelta, ['deepseek-oauth'], 'provider-scoped refresh_quota refreshes only requested eligible provider')
+      const thirdFrame = fx.wsMessages.find((m) => m.type === 'provider.inventory' && m.request_id === 'rq-3')
+      eq(thirdFrame.inventory.providers.find((p) => p.providerId === 'deepseek-oauth')?.quota?.windows?.[0]?.used, 61)
+
+      // dispose clears timers and session quota state
+      ok(fx.mgr.quotaSyncTimer !== null, 'background quota sync loop timer armed while welcome supports quota_sync')
+      await fx.mgr.handleQuotaSnapshotUpdated({
+        providerId: 'chatgpt-api', status: 'ok', source: 'passive', readAt: new Date(fx.nowMs).toISOString(),
+        windows: [{ id: '5h', name: '5 Hour', used: 999, limit: 100, resetsAt: resetIso }],
+      })
+      ok(fx.mgr.quotaPushTimer !== null, 'event-driven push timer armed before dispose')
+      await fx.mgr.dispose()
+      eq(fx.mgr.quotaSyncTimer, null, 'dispose clears quota sync timer')
+      eq(fx.mgr.quotaPushTimer, null, 'dispose clears quota push timer')
+      eq(fx.mgr.serverQuotaSyncSupported, false, 'dispose resets serverQuotaSyncSupported')
+      eq(fx.mgr.lastPushedQuotaSigs.size, 0, 'dispose clears pushed quota signatures')
+    } finally {
+      await fx.cleanup()
+    }
+  }
+
+  // 3b) server without quota_sync_supported: no provider.inventory frames, no background polling
+  {
+    const fx = await makeQuotaSyncFixture({ quotaSyncSupported: false, quotaPushDebounceMs: 10, quotaSyncIntervalMs: 50 })
+    fx.quotaMap.set('deepseek-oauth', {
+      providerId: 'deepseek-oauth', status: 'ok', source: 'active', readAt: new Date(QS_NOW0 - 3600_000).toISOString(),
+      windows: [{ id: '5h', name: '5 Hour', used: 5, limit: 100 }],
+    })
+    try {
+      await fx.start()
+      await waitFor(() => fx.wsMessages.some((m) => m.type === 'provider.heartbeat'))
+      await new Promise((r) => setTimeout(r, 150))
+      eq(fx.wsMessages.filter((m) => m.type === 'provider.inventory').length, 0, 'no provider.inventory frames without quota_sync_supported')
+      eq(fx.refreshCalls.length, 0, 'no background quota polling without quota_sync_supported')
+      eq(fx.mgr.quotaSyncTimer, null, 'quota sync loop not started without quota_sync_supported')
+      await fx.mgr.handleQuotaSnapshotUpdated({
+        providerId: 'chatgpt-api', status: 'ok', source: 'passive',
+        windows: [{ id: 'w', name: 'W', used: 1, limit: 100 }],
+      })
+      await new Promise((r) => setTimeout(r, 80))
+      eq(fx.wsMessages.filter((m) => m.type === 'provider.inventory').length, 0, 'event updates do not push inventory without server support')
+      ok(fx.mgr.quotaPushTimer === null, 'event push timer not armed without server support')
+    } finally {
+      await fx.cleanup()
+    }
+  }
+}
 console.log(`sharing.selfcheck: ${n} assertions passed`)

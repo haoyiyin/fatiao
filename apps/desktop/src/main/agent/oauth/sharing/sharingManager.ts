@@ -27,6 +27,7 @@ import {
   type DesktopVersionGateStatus,
 } from '../runtimePolicy'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
+import { buildReportedQuota, reportedQuotaSignature } from './quotaReport'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
 import {
   classifyUpstreamRejectionBody,
@@ -143,6 +144,11 @@ export type SharingManagerDeps = {
   onChatgptDowngradeChanged?: (downgraded: boolean) => void
   clientVersion?: string
   clientPlatform?: string
+  quotaSyncIntervalMs?: number
+  quotaPushDebounceMs?: number
+  quotaPushMinIntervalMs?: number
+  quotaRefreshCooldownMs?: number
+  quotaRefreshTimeoutMs?: number
 }
 
 const QUOTA_MODEL_FAMILIES = ['gemini', 'claude', 'gpt', 'deepseek', 'grok', 'minimax', 'kimi', 'qwen'] as const
@@ -642,6 +648,13 @@ export class SharingManager {
   private remoteApplyDepth = 0
   private serverVersionBlocked = false
   private runtimePolicy: DesktopRuntimePolicy | null = null
+  private serverQuotaSyncSupported = false
+  private quotaSyncTimer: ReturnType<typeof setInterval> | null = null
+  private quotaPushTimer: ReturnType<typeof setTimeout> | null = null
+  private quotaSyncInFlight = false
+  private lastRemoteQuotaRefreshAt: number | null = null
+  private lastInventoryPushAt = 0
+  private lastPushedQuotaSigs = new Map<string, string>()
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -759,6 +772,26 @@ export class SharingManager {
   private quotaUnavailableRetryMs(): number {
     const raw = this.deps.autoResumeRetryDelayMs
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 5 * 60 * 1000
+  }
+  private quotaSyncIntervalMs(): number {
+    const raw = this.deps.quotaSyncIntervalMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.trunc(raw)) : 8 * 60 * 1000
+  }
+  private quotaPushDebounceMs(): number {
+    const raw = this.deps.quotaPushDebounceMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 2_000
+  }
+  private quotaPushMinIntervalMs(): number {
+    const raw = this.deps.quotaPushMinIntervalMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 15_000
+  }
+  private quotaRefreshCooldownMs(): number {
+    const raw = this.deps.quotaRefreshCooldownMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 30_000
+  }
+  private quotaRefreshTimeoutMs(): number {
+    const raw = this.deps.quotaRefreshTimeoutMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 9_000
   }
   private normalizeAutoResumeAt(raw: unknown, now: number): string | undefined {
     if (typeof raw !== 'string') return undefined
@@ -1471,6 +1504,7 @@ export class SharingManager {
             protocol_version: '1',
             node_public_id: nodePublicId,
             vendors: this.vendorsPayload(),
+            capabilities: ['quota_sync'],
             ...(clientVersion ? { client_version: clientVersion } : {}),
             ...(clientPlatform ? { client_platform: clientPlatform } : {}),
           })
@@ -1545,6 +1579,24 @@ export class SharingManager {
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
+    this.resetQuotaSyncSession()
+  }
+
+  private stopQuotaSyncLoop(): void {
+    if (this.quotaSyncTimer) { clearInterval(this.quotaSyncTimer); this.quotaSyncTimer = null }
+  }
+
+  private stopQuotaPushTimer(): void {
+    if (this.quotaPushTimer) { clearTimeout(this.quotaPushTimer); this.quotaPushTimer = null }
+  }
+
+  private resetQuotaSyncSession(): void {
+    this.stopQuotaSyncLoop()
+    this.stopQuotaPushTimer()
+    this.serverQuotaSyncSupported = false
+    this.lastPushedQuotaSigs.clear()
+    this.lastInventoryPushAt = 0
+    this.lastRemoteQuotaRefreshAt = null
   }
 
   private sendJson(obj: unknown): boolean {
@@ -1657,6 +1709,14 @@ export class SharingManager {
       this.sendHeartbeat(!this.draining)
       this.heartbeatTimer = setInterval(() => this.sendHeartbeat(!this.draining), interval)
       this.heartbeatTimer.unref?.()
+      const quotaSyncSupported = (msg.quota_sync_supported ?? data.quota_sync_supported) === true
+      this.serverQuotaSyncSupported = quotaSyncSupported
+      if (this.serverQuotaSyncSupported) {
+        this.startQuotaSyncLoop()
+        void this.runBackgroundQuotaSync({ initial: true }).catch(() => {})
+      } else {
+        this.stopQuotaSyncLoop()
+      }
       const remote = extractRemoteConfigCandidate(msg)
       if (remote && remote.version > (this.getSettings().configVersion ?? 0)) {
         await this.applyRemoteDesiredConfig(remote.version, remote.desired, { source: 'welcome' })
@@ -1686,9 +1746,163 @@ export class SharingManager {
       if (id) this.inFlight.get(id)?.abort()
       return
     }
+    if (type === 'platform.refresh_quota') {
+      const data = rec(msg.data)
+      const requestId = str(msg.request_id ?? data.request_id)
+      const providerId = str(msg.provider_id ?? data.provider_id)
+      void this.handlePlatformRefreshQuota(requestId, providerId).catch(() => {})
+      return
+    }
+    if (type === 'platform.inventory_ack') {
+      return
+    }
     if (type === 'platform.request') {
       void this.handlePlatformRequest(msg)
     }
+  }
+
+  private startQuotaSyncLoop(): void {
+    if (this.quotaSyncTimer) return
+    const intervalMs = this.quotaSyncIntervalMs()
+    this.quotaSyncTimer = setInterval(() => {
+      void this.runBackgroundQuotaSync().catch(() => {})
+    }, intervalMs)
+    this.quotaSyncTimer.unref?.()
+  }
+
+  private async refreshQuotaProviders(providerIds: string[]): Promise<void> {
+    const refresh = this.deps.refreshProviderQuota
+    if (!refresh || providerIds.length === 0) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        Promise.allSettled(providerIds.map((providerId) => Promise.resolve().then(() => refresh(providerId)))),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.quotaRefreshTimeoutMs())
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer) { clearTimeout(timer); timer = null }
+    }
+  }
+
+  async handlePlatformRefreshQuota(requestId?: string, requestedProviderId?: string): Promise<void> {
+    if (!this.wsOpened || this.disposed || this.suspended) return
+    const listed = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    let targets = listed.filter((p) => p.signedIn === true && isEligibleProviderId(p.providerId))
+    if (requestedProviderId && isEligibleProviderId(requestedProviderId)) {
+      targets = targets.filter((p) => p.providerId === requestedProviderId)
+    }
+    const now = this.now()
+    const cooldownMs = this.quotaRefreshCooldownMs()
+    const inCooldown = this.lastRemoteQuotaRefreshAt !== null && now - this.lastRemoteQuotaRefreshAt < cooldownMs
+    if (!inCooldown && this.deps.refreshProviderQuota) {
+      this.lastRemoteQuotaRefreshAt = now
+      const providerIds = [...new Set(targets.map((p) => p.providerId))]
+      await this.refreshQuotaProviders(providerIds)
+    }
+    const settings = this.getSettings()
+    const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+    this.pushInventoryFrame(inventory, requestId)
+  }
+
+  private pushInventoryFrame(inventory: DesktopReportedInventory, requestId?: string): boolean {
+    if (!this.wsOpened || !this.serverQuotaSyncSupported) return false
+    const sent = this.sendJson({
+      type: 'provider.inventory',
+      ...(requestId ? { request_id: requestId } : {}),
+      inventory,
+    })
+    if (!sent) return false
+    this.lastInventoryPushAt = this.now()
+    for (const provider of inventory.providers) {
+      this.lastPushedQuotaSigs.set(provider.providerId, reportedQuotaSignature(provider.quota))
+    }
+    return true
+  }
+
+  private async runBackgroundQuotaSync(opts?: { initial?: boolean }): Promise<void> {
+    if (this.quotaSyncInFlight) return
+    if (
+      !this.wsOpened ||
+      !this.serverQuotaSyncSupported ||
+      this.draining ||
+      this.disposed ||
+      this.suspended ||
+      !this.getSettings().enabled ||
+      this.isVersionGateBlocked()
+    ) return
+    this.quotaSyncInFlight = true
+    try {
+      const intervalMs = this.quotaSyncIntervalMs()
+      const freshMs = Math.max(1000, Math.floor(intervalMs / 2))
+      const now = this.now()
+      const listed = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      const policy = this.getRuntimePolicy()
+      const targets = listed.filter(
+        (p) => p.signedIn === true && isEligibleProviderId(p.providerId) && !this.isProviderPolicyDisabled(p.providerId, policy),
+      )
+      const staleProviderIds: string[] = []
+      for (const provider of targets) {
+        const snap = this.deps.getQuotaSnapshot?.(provider.providerId)
+        const readMs = snap?.readAt ? Date.parse(snap.readAt) : NaN
+        const fresh =
+          Boolean(snap) &&
+          snap?.stale !== true &&
+          Number.isFinite(readMs) &&
+          now - readMs < freshMs
+        if (!fresh) staleProviderIds.push(provider.providerId)
+      }
+      if (staleProviderIds.length > 0) {
+        await this.refreshQuotaProviders([...new Set(staleProviderIds)])
+      }
+      if (
+        !this.wsOpened ||
+        !this.serverQuotaSyncSupported ||
+        this.draining ||
+        this.disposed ||
+        this.suspended ||
+        !this.getSettings().enabled ||
+        this.isVersionGateBlocked()
+      ) return
+      const settings = this.getSettings()
+      const inventory = await this.buildReportedInventory(settings, settings.enabled === true)
+      const nowAfter = this.now()
+      const sigChanged = inventory.providers.some(
+        (p) => this.lastPushedQuotaSigs.get(p.providerId) !== reportedQuotaSignature(p.quota),
+      )
+      const initialUnpushed = opts?.initial === true && inventory.providers.some(
+        (p) => p.quota !== undefined && !this.lastPushedQuotaSigs.has(p.providerId),
+      )
+      const intervalElapsed = nowAfter - this.lastInventoryPushAt >= intervalMs
+      if (sigChanged || initialUnpushed || intervalElapsed) {
+        this.pushInventoryFrame(inventory)
+      }
+    } finally {
+      this.quotaSyncInFlight = false
+    }
+  }
+
+  private maybeScheduleQuotaInventoryPush(snap: QuotaSnapshot): void {
+    if (!this.wsOpened || !this.serverQuotaSyncSupported || this.disposed || this.suspended) return
+    const sig = reportedQuotaSignature(buildReportedQuota(snap))
+    if (this.lastPushedQuotaSigs.get(snap.providerId) === sig) return
+    if (this.quotaPushTimer) return
+    const now = this.now()
+    const delay = Math.max(
+      this.quotaPushDebounceMs(),
+      this.quotaPushMinIntervalMs() - (now - this.lastInventoryPushAt),
+    )
+    this.quotaPushTimer = setTimeout(() => {
+      this.quotaPushTimer = null
+      if (!this.wsOpened || !this.serverQuotaSyncSupported || this.disposed || this.suspended) return
+      const settings = this.getSettings()
+      void this.buildReportedInventory(settings, settings.enabled === true)
+        .then((inventory) => { this.pushInventoryFrame(inventory) })
+        .catch(() => {})
+    }, Math.max(0, delay))
+    this.quotaPushTimer.unref?.()
   }
 
   private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings, now: number): { mapping?: SharableModelMapping; busy: boolean; message?: string; reason?: string; adapterId?: string } {
@@ -2365,6 +2579,7 @@ export class SharingManager {
 
   async handleQuotaSnapshotUpdated(snap: QuotaSnapshot | null | undefined): Promise<void> {
     if (!snap || !isEligibleProviderId(snap.providerId)) return
+    this.maybeScheduleQuotaInventoryPush(snap)
     if (snap.source !== 'active' || snap.stale === true) return
     const settings = this.getSettings()
     if (settings.enabled !== true) return
@@ -2547,6 +2762,7 @@ export class SharingManager {
 
   async stopAndDrain(timeoutMs = 8000, opts?: { syncDisabled?: boolean }): Promise<void> {
     this.draining = true
+    this.resetQuotaSyncSession()
     if (this.wsOpened) this.sendHeartbeat(false)
     const deadline = Date.now() + Math.max(0, timeoutMs)
     while (this.inFlight.size > 0 && Date.now() < deadline) {
@@ -2565,6 +2781,7 @@ export class SharingManager {
 
   async pauseForSuspend(): Promise<void> {
     this.suspended = true
+    this.resetQuotaSyncSession()
     if (this.autoProbeTimer) { clearTimeout(this.autoProbeTimer); this.autoProbeTimer = null }
     if (this.autoResumeTimer) { clearTimeout(this.autoResumeTimer); this.autoResumeTimer = null }
     await this.stopAndDrain(8000, { syncDisabled: false }).catch(() => {})
@@ -2589,6 +2806,7 @@ export class SharingManager {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.resetQuotaSyncSession()
     this.lastSyncedModelsSig = null
     this.stopChatgptAutoProbeScheduler()
     this.stopAutoResumeScheduler()
@@ -2808,6 +3026,7 @@ export class SharingManager {
         }
       }
       const maskedAccount = maskAccountLabel(src?.accountLabel)
+      const quota = signedIn ? buildReportedQuota(quotaSnap) : undefined
       return {
         providerId,
         displayName: src?.displayName ?? providerId,
@@ -2820,6 +3039,7 @@ export class SharingManager {
         models,
         maxConcurrency: limits.maxConcurrency,
         maxRpm: limits.maxRpm,
+        ...(quota ? { quota } : {}),
       }
     })
     const version = typeof settings.configVersion === 'number' && Number.isFinite(settings.configVersion) && settings.configVersion >= 0
