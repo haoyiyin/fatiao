@@ -486,6 +486,48 @@ export function matchAcpHistoryPrefix(
   return { kind: null, matchedCount: 0 };
 }
 
+// ── common prefix + fresh compaction helpers ────────────────────────────────
+
+export type AcpCommonPrefixResult = {
+  commonCount: number;
+  kind: 'exact' | 'tolerant' | null;
+  reasons: string[];
+};
+
+export function findAcpCommonHistoryPrefix(
+  expected: readonly AcpHistoryMessageSummary[],
+  incoming: readonly AcpHistoryMessageSummary[],
+  maxLen?: number
+): AcpCommonPrefixResult {
+  const limit = Math.min(
+    expected.length,
+    incoming.length,
+    typeof maxLen === 'number' && Number.isFinite(maxLen)
+      ? Math.max(0, Math.floor(maxLen))
+      : Infinity
+  );
+  let usedTolerance = false;
+  const reasons: string[] = [];
+  let i = 0;
+  for (; i < limit; i++) {
+    if (expected[i].digest === incoming[i].digest) continue;
+    const result = matchElementTolerantly(expected[i], incoming[i]);
+    if (!result.ok) break;
+    usedTolerance = true;
+    if (!reasons.includes(result.reason)) reasons.push(result.reason);
+  }
+  const kind: 'exact' | 'tolerant' | null =
+    i === 0 ? null : usedTolerance ? 'tolerant' : 'exact';
+  return { commonCount: i, kind, reasons };
+}
+
+export function hasFreshCompactionSummary(
+  expected: readonly AcpHistoryMessageSummary[],
+  incoming: readonly AcpHistoryMessageSummary[]
+): boolean {
+  return findFreshCompactionSummaryIndex(expected, incoming) >= 0;
+}
+
 // ── compaction fold anti-loop guard ─────────────────────────────────────────
 
 export function evaluateCompactionFoldReuse(

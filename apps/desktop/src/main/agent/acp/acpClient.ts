@@ -229,10 +229,19 @@ export class AcpStdioClient {
   /** Resolves once the child has exited (or immediately if it never started). */
   readonly exited: Promise<void>;
 
+  /** Path of the spawned `agy` binary. */
+  readonly binaryPath: string;
+
+  /** Path to the ACP log file passed via `--log-file`, when configured. */
+  readonly logFilePath: string | undefined;
+
+  /** Gateway-free gemini dir passed via `--gemini-dir`, when configured. */
+  readonly geminiDir: string | undefined;
+
   private readonly proc: ChildProcess;
   private readonly killTreeFn: (pid: number) => Promise<void>;
   private readonly allowedMcpServerName: string;
-  private readonly onPermissionDenied:
+  private onPermissionDenied:
     | ((toolCall: any) => void)
     | undefined;
   private allowedToolNames = new Set<string>();
@@ -284,6 +293,15 @@ export class AcpStdioClient {
         };
       }
     }
+    this.binaryPath = binaryPath;
+    this.logFilePath =
+      typeof opts.logFilePath === 'string' && opts.logFilePath.trim().length > 0
+        ? opts.logFilePath.trim()
+        : undefined;
+    this.geminiDir =
+      typeof opts.geminiDir === 'string' && opts.geminiDir.trim().length > 0
+        ? opts.geminiDir.trim()
+        : undefined;
     this.proc = spawnFn(binaryPath, opts.argsOverride ?? defaultArgs, {
       cwd,
       env: childEnv,
@@ -346,6 +364,11 @@ export class AcpStdioClient {
       this.tempDirRemovals.delete(removal);
     });
     return removal;
+  }
+
+  /** Rebind the denied-built-in observer (used when adopting a reused process). */
+  setOnPermissionDenied(fn: ((toolCall: any) => void) | undefined): void {
+    this.onPermissionDenied = typeof fn === 'function' ? fn : undefined;
   }
 
   /** Replace the allowlist of client tool names accepted via wrapped call_mcp_tool. */

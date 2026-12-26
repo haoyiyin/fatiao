@@ -74,6 +74,10 @@ export function createAntigravityAcpAdapter(opts?: {
   argsOverride?: string[]
   maxProcesses?: number
   idleTimeoutMs?: number
+  /** Max pre-warmed ACP spare processes (defaults to 1 in production, 0 with custom spawn). */
+  maxSpares?: number
+  /** Idle age before an idle ACP session can be reused as an idle donor. */
+  reuseIdleMs?: number
 }): OAuthSubscriptionAdapter {
   const credentialStore = opts?.credentialStore
   const customSpawn = opts?.spawn
@@ -247,6 +251,8 @@ export function createAntigravityAcpAdapter(opts?: {
       resolveBinary: async () => binaryPath,
       maxProcesses: opts?.maxProcesses,
       idleTtlMs: opts?.idleTimeoutMs,
+      maxSpares: opts?.maxSpares ?? (opts?.spawn ? 0 : 1),
+      ...(opts?.reuseIdleMs !== undefined ? { reuseIdleMs: opts.reuseIdleMs } : {}),
       spawnFn: opts?.spawn,
       killTreeFn: customKillTree ?? killTreeDefault,
       argsOverride: opts?.argsOverride,

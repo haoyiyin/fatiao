@@ -1485,6 +1485,159 @@ async function testReconnectCatchUpAndCloseSemantics() {
 }
 
 // ---------------------------------------------------------------------------
+async function testClientAccessorsAndCallbackRebind() {
+  section('13. AcpStdioClient accessors + setOnPermissionDenied rebind');
+  const spawnCalls = [];
+  const spawnFn = (_cmd, args, opts) => {
+    spawnCalls.push({ args, opts });
+    return makeFakeChild();
+  };
+  const first = [];
+  const second = [];
+  const client = new AcpStdioClient(process.execPath, HERE_DIR(), {
+    spawnFn,
+    env: { PATH: process.env.PATH ?? '' },
+    logFilePath: ' /tmp/rebind-acp.log ',
+    geminiDir: ' /tmp/gemini-accessor ',
+    onPermissionDenied: (tc) => first.push(tc)
+  });
+  try {
+    check('readonly binaryPath exposes spawn binary', client.binaryPath === process.execPath, client.binaryPath);
+    check(
+      'readonly logFilePath trims configured path',
+      client.logFilePath === '/tmp/rebind-acp.log',
+      String(client.logFilePath)
+    );
+    check(
+      'readonly geminiDir trims configured path',
+      client.geminiDir === '/tmp/gemini-accessor',
+      String(client.geminiDir)
+    );
+    const ask = (toolCall) => client.permissionResponse({ toolCall, options: OPTIONS });
+    const deniedCall = { name: 'run_command', kind: 'execute' };
+    ask(deniedCall);
+    check('initial onPermissionDenied callback fires', first.length === 1 && first[0] === deniedCall);
+    client.setOnPermissionDenied((tc) => second.push(tc));
+    ask(deniedCall);
+    check(
+      'setOnPermissionDenied rebinds observer to new callback',
+      second.length === 1 && second[0] === deniedCall && first.length === 1,
+      JSON.stringify({ first: first.length, second: second.length })
+    );
+    client.setOnPermissionDenied(undefined);
+    const outcome = ask(deniedCall);
+    check(
+      'setOnPermissionDenied(undefined) clears observer safely',
+      second.length === 1 &&
+        (outcome?.outcome?.optionId === 'reject_once' || outcome?.outcome?.outcome === 'cancelled'),
+      JSON.stringify({ second: second.length, outcome })
+    );
+  } finally {
+    await client.close().catch(() => {});
+  }
+  const optionalClient = new AcpStdioClient(process.execPath, HERE_DIR(), {
+    spawnFn,
+    env: { PATH: process.env.PATH ?? '' }
+  });
+  try {
+    check(
+      'absent logFilePath/geminiDir stay undefined',
+      optionalClient.logFilePath === undefined && optionalClient.geminiDir === undefined,
+      JSON.stringify({ log: optionalClient.logFilePath, gemini: optionalClient.geminiDir })
+    );
+  } finally {
+    await optionalClient.close().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+async function testCancelledNotificationSettlesPendingCall() {
+  section('14. notifications/cancelled settles matching suspended tools/call');
+  const bridge = await startAcpMcpBridge();
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: {
+          name: 'alpha',
+          description: 'Alpha',
+          parameters: { type: 'object', properties: { n: { type: 'number' } } }
+        }
+      }
+    ]);
+    bridge.beginTurn(() => {}, { suspend: true });
+    const pCancel = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 501,
+        method: 'tools/call',
+        params: { name: 'alpha', arguments: { n: 1 } }
+      }),
+      'cancelled tools/call'
+    );
+    const pKeep = withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        id: 502,
+        method: 'tools/call',
+        params: { name: 'alpha', arguments: { n: 2 } }
+      }),
+      'kept tools/call'
+    );
+    const bothPending = await waitFor(() => bridge.pendingToolCallIds().length === 2);
+    check('two suspended calls pending before cancel', bothPending, JSON.stringify(bridge.pendingToolCallIds()));
+    const captured = bridge.takeCapturedToolCalls();
+    const call501 = captured.find((c) => c.argumentsJson.includes('"n":1'));
+    const call502 = captured.find((c) => c.argumentsJson.includes('"n":2'));
+    check('captured both suspended calls', Boolean(call501) && Boolean(call502), JSON.stringify(captured));
+
+    const cancelRes = await withTimeout(
+      postJson(bridge, {
+        jsonrpc: '2.0',
+        method: 'notifications/cancelled',
+        params: { requestId: 501, reason: 'user aborted' }
+      }),
+      'cancel notification'
+    );
+    check(
+      'cancelled notification itself returns HTTP 202',
+      cancelRes.status === 202,
+      `${cancelRes.status} ${cancelRes.text}`
+    );
+    const cancelled = await pCancel;
+    check(
+      'matching suspended call ends with JSON-RPC -32800 Request cancelled',
+      cancelled.status === 200 &&
+        cancelled.json?.id === 501 &&
+        cancelled.json?.error?.code === -32800 &&
+        cancelled.json?.error?.message === 'Request cancelled',
+      cancelled.text
+    );
+    check(
+      'unrelated pending call remains pending after cancel',
+      bridge.pendingToolCallIds().length === 1 &&
+        bridge.pendingToolCallIds()[0] === call502.id,
+      JSON.stringify(bridge.pendingToolCallIds())
+    );
+    const ok = bridge.resolveToolCall(call502.id, {
+      content: [{ type: 'text', text: 'still-alive' }]
+    });
+    const keptRes = await pKeep;
+    check(
+      'unrelated suspended call still resolves cleanly',
+      ok === true &&
+        keptRes.status === 200 &&
+        keptRes.json?.id === 502 &&
+        keptRes.json?.result?.content?.[0]?.text === 'still-alive',
+      keptRes.text
+    );
+    check('pending map empty after cancel + resolve', !bridge.hasPendingToolCalls());
+  } finally {
+    await bridge.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 async function main() {
   await testToolsListAndLongName();
   testFitMcpTools();
@@ -1499,6 +1652,8 @@ async function main() {
   await testEventsEndpointAuthAndMethods();
   await testEventsConnectionRevisionAndSync();
   await testReconnectCatchUpAndCloseSemantics();
+  await testClientAccessorsAndCallbackRebind();
+  await testCancelledNotificationSettlesPendingCall();
   console.log(`\n${checks - failed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

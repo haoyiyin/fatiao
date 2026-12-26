@@ -14,15 +14,33 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import {
+  access,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  ACP_ATTACHMENTS_DIR_ENV,
+  ACP_ATTACHMENTS_SUBDIR,
   ACP_HOOKS_FILENAME,
+  ACP_PLAN_MODE_TOOLS,
   ACP_TOOL_GATE_FILENAME,
   ACP_TOOL_GATE_WRAPPER_FILENAME,
   buildAcpToolGateCommand,
   buildAcpToolGateScript,
+  isAcpOrchestratorModel,
+  isAcpPlanModeToolCall,
+  isSessionAttachmentReadAllowed,
   writeAcpWorkspaceFiles
 } from './acpWorkspace.ts';
 import {
@@ -32,15 +50,22 @@ import {
   DEFAULT_ACP_PROMPT_MEDIA_LIMIT_BYTES,
   DEFAULT_ACP_PROMPT_MEDIA_SHARE,
   MAX_ACP_IMAGE_BYTES,
+  MAX_ACP_STAGED_MEDIA_BYTES,
   MAX_ACP_TEXT_DOCUMENT_BYTES,
+  MAX_ACP_TURN_STAGED_MEDIA_BYTES,
   buildAcpPromptBlocks,
   decodedBase64ByteLength,
   detectAcpMediaLimitError,
   detectAcpUndecodableImageError,
   extractMessageImages,
+  extractMessageStagedMedia,
   fitAcpPromptMedia,
+  isGeminiMediaModel,
   leaveOutUndecodableImages,
-  sniffImageMime
+  messageHasStageableMedia,
+  messagesHaveStageableMedia,
+  sniffImageMime,
+  stageAcpMessageMedia
 } from './acpPromptContent.ts';
 import { buildPromptText } from './acpSessionPool.ts';
 
@@ -71,6 +96,25 @@ function dataUri(mime, bytes) {
 function runShell(command, stdin, extraEnv) {
   return new Promise((resolve, reject) => {
     const child = spawn('/bin/sh', ['-c', command], {
+      env: { ...process.env, ...(extraEnv || {}) }
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(typeof stdin === 'string' ? stdin : JSON.stringify(stdin));
+  });
+}
+
+function runNodeGate(gatePath, stdin, extraEnv, extraArgs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [gatePath, ...(extraArgs || [])], {
       env: { ...process.env, ...(extraEnv || {}) }
     });
     let stdout = '';
@@ -821,6 +865,543 @@ try {
     winWrapperContent.includes('"%FATIAO_ACP_HOOK_RUNTIME%"'),
     'written Windows wrapper uses runtime env token'
   );
+  // -------------------------------------------------------------------------
+  // Orchestrator model and plan-mode tool helpers
+  // -------------------------------------------------------------------------
+  for (const model of [
+    'gemini-pro-orchestrator-neon',
+    'gemini-pro-orchestrator',
+    'google-antigravity-acp/gemini-pro-orchestrator-neon',
+    'Orchestrator (Neon)',
+    'orchestrator-carbon'
+  ]) {
+    check(isAcpOrchestratorModel(model), `orchestrator model: ${model}`);
+  }
+  for (const model of ['gemini-4-neon-high', 'claude-opus-5-5-high', '']) {
+    check(!isAcpOrchestratorModel(model), `non-orchestrator model: ${model}`);
+  }
+  eq([...ACP_PLAN_MODE_TOOLS], ['enter_plan_mode', 'exit_plan_mode']);
+
+  for (const toolCall of [
+    { name: 'enter_plan_mode' },
+    { toolName: 'exit_plan_mode' },
+    { title: 'Run enter_plan_mode' },
+    { title: 'enter_plan_mode?' },
+    { rawInput: { name: 'Run exit_plan_mode?' } },
+    { name: '  exit_plan_mode  ' }
+  ]) {
+    check(isAcpPlanModeToolCall(toolCall), `plan mode call: ${JSON.stringify(toolCall)}`);
+  }
+  for (const toolCall of [
+    null,
+    'enter_plan_mode',
+    { name: 'run_command' },
+    { name: 'enter_plan_mode_extra' },
+    { title: 'my enter_plan_mode' },
+    { rawInput: { name: 'view_file' } },
+    {}
+  ]) {
+    check(!isAcpPlanModeToolCall(toolCall), `non-plan call: ${JSON.stringify(toolCall)}`);
+  }
+
+  // -------------------------------------------------------------------------
+  // Orchestrator workspace gating
+  // -------------------------------------------------------------------------
+  const orchWs = join(root, 'orchestrator-workspace');
+  await mkdir(orchWs, { recursive: true });
+  await writeAcpWorkspaceFiles(orchWs, {
+    serverName: 'fatiao_client_tools',
+    orchestrator: true
+  });
+  const orchAgents = await readFile(join(orchWs, 'AGENTS.md'), 'utf8');
+  check(orchAgents.includes('enter_plan_mode'), 'orchestrator AGENTS mentions enter_plan_mode');
+  check(orchAgents.includes('exit_plan_mode'), 'orchestrator AGENTS mentions exit_plan_mode');
+  check(orchAgents.includes('run_command'), 'orchestrator AGENTS lists disabled builtins');
+  check(
+    orchAgents.includes('mcp_fatiao_client_tools_*'),
+    'orchestrator AGENTS keeps MCP tools'
+  );
+  const orchHooks = JSON.parse(
+    await readFile(join(orchWs, '.agents', ACP_HOOKS_FILENAME), 'utf8')
+  );
+  const orchCommand = orchHooks['tool-gate'].PreToolUse[0].hooks[0].command;
+  check(
+    orchCommand.includes('enter_plan_mode') && orchCommand.includes('exit_plan_mode'),
+    'orchestrator hook passes plan-mode tool patterns'
+  );
+  if (process.platform !== 'win32') {
+    const runOrchGate = async (payload) => {
+      const result = await runShell(orchCommand, payload);
+      eq(result.code, 0, `orchestrator hook exit code (${result.stderr})`);
+      return JSON.parse(result.stdout.trim());
+    };
+    for (const toolName of ['enter_plan_mode', 'exit_plan_mode']) {
+      eq(await runOrchGate({ toolCall: { name: toolName, arguments: {} } }), {
+        decision: 'allow'
+      });
+      eq(
+        await runOrchGate({
+          toolCall: { name: `mcp_fatiao_client_tools_${toolName}`, arguments: {} }
+        }),
+        { decision: 'allow' }
+      );
+    }
+    for (const toolName of ['run_command', 'read_file', 'write_file']) {
+      eq(await runOrchGate({ toolCall: { name: toolName, arguments: {} } }), {
+        decision: 'deny',
+        reason: `${toolName} is turned off in this session. Use only the provided MCP tools.`
+      });
+    }
+  }
+  // Default workspace still denies plan-mode tools.
+  const defaultWs = join(root, 'default-workspace');
+  await mkdir(defaultWs, { recursive: true });
+  await writeAcpWorkspaceFiles(defaultWs, { serverName: 'fatiao_client_tools' });
+  const defaultHooks = JSON.parse(
+    await readFile(join(defaultWs, '.agents', ACP_HOOKS_FILENAME), 'utf8')
+  );
+  if (process.platform !== 'win32') {
+    const defaultCommand = defaultHooks['tool-gate'].PreToolUse[0].hooks[0].command;
+    for (const toolName of ['enter_plan_mode', 'exit_plan_mode']) {
+      const result = await runShell(defaultCommand, {
+        toolCall: { name: toolName, arguments: {} }
+      });
+      eq(result.code, 0);
+      eq(JSON.parse(result.stdout.trim()), {
+        decision: 'deny',
+        reason: `${toolName} is turned off in this session. Use only the provided MCP tools.`
+      });
+    }
+  }
+
+  // mediaAttachments mode documents scoped read tools without allowing bare names.
+  const mediaWs = join(root, 'media-workspace');
+  await mkdir(mediaWs, { recursive: true });
+  await writeAcpWorkspaceFiles(mediaWs, {
+    serverName: 'fatiao_client_tools',
+    mediaAttachments: true
+  });
+  const mediaAgents = await readFile(join(mediaWs, 'AGENTS.md'), 'utf8');
+  check(
+    mediaAgents.includes('read_file') &&
+      mediaAgents.includes('view_file') &&
+      mediaAgents.includes(`${ACP_ATTACHMENTS_SUBDIR}/`),
+    'mediaAttachments AGENTS scopes read_file/view_file to attachments/'
+  );
+  const mediaHooks = JSON.parse(
+    await readFile(join(mediaWs, '.agents', ACP_HOOKS_FILENAME), 'utf8')
+  );
+  const mediaCommand = mediaHooks['tool-gate'].PreToolUse[0].hooks[0].command;
+  check(
+    !mediaCommand.includes("'read_file'") && !mediaCommand.includes("'view_file'"),
+    'mediaAttachments does not add bare read_file/view_file patterns'
+  );
+
+  // -------------------------------------------------------------------------
+  // Scoped attachment read guard (direct + generated tool gate)
+  // -------------------------------------------------------------------------
+  const attachmentsDir = join(root, ACP_ATTACHMENTS_SUBDIR);
+  await mkdir(attachmentsDir, { recursive: true });
+  const attachmentBytes = Buffer.from('%PDF-1.7 staged');
+  const attachmentSha = createHash('sha256').update(attachmentBytes).digest('hex');
+  const attachmentName = `${attachmentSha}.pdf`;
+  const attachmentPath = join(attachmentsDir, attachmentName);
+  await writeFile(attachmentPath, attachmentBytes);
+
+  const siblingOutside = join(root, 'outside.pdf');
+  await writeFile(siblingOutside, attachmentBytes);
+  const symlinkPath = join(
+    attachmentsDir,
+    `${createHash('sha256').update('symlink-target').digest('hex')}.pdf`
+  );
+  await symlink(siblingOutside, symlinkPath);
+  const nonShaPath = join(attachmentsDir, 'notes.txt');
+  await writeFile(nonShaPath, 'notes');
+
+  check(
+    isSessionAttachmentReadAllowed('read_file', { Path: attachmentPath }, attachmentsDir),
+    'attachment read_file allowed'
+  );
+  check(
+    isSessionAttachmentReadAllowed(
+      'view_file',
+      {
+        AbsolutePath: attachmentPath,
+        StartLine: 1,
+        EndLine: 10,
+        ByteOffset: 0,
+        toolSummary: 'inspect',
+        DocumentOptions: { page: 1 },
+        AudioOptions: {},
+        VideoOptions: {},
+        ImageOptions: {}
+      },
+      attachmentsDir
+    ),
+    'attachment view_file with metadata allowed'
+  );
+  check(
+    isSessionAttachmentReadAllowed(
+      'read_file',
+      { Path: `file://${attachmentPath}` },
+      attachmentsDir
+    ),
+    'attachment file:// URL allowed'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('read_file', { Path: '/etc/hosts' }, attachmentsDir),
+    'arbitrary host file denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('read_file', { Path: siblingOutside }, attachmentsDir),
+    'sibling outside file denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('read_file', { Path: symlinkPath }, attachmentsDir),
+    'symlink inside attachments directory denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('read_file', { Path: nonShaPath }, attachmentsDir),
+    'non-sha256 filename denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed(
+      'read_file',
+      { Path: `${attachmentsDir}/../${ACP_ATTACHMENTS_SUBDIR}/${attachmentName}` },
+      attachmentsDir
+    ),
+    'dot-dot traversal denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed(
+      'read_file',
+      { Path: `file://${attachmentsDir}/%2e%2e/${ACP_ATTACHMENTS_SUBDIR}/${attachmentName}` },
+      attachmentsDir
+    ),
+    'percent-encoded traversal denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed(
+      'read_file',
+      { Path: attachmentPath, extra: true },
+      attachmentsDir
+    ),
+    'unknown argument key denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed(
+      'read_file',
+      { Path: attachmentPath, path: attachmentPath },
+      attachmentsDir
+    ),
+    'case-insensitive duplicate path keys denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('run_command', { Path: attachmentPath }, attachmentsDir),
+    'non-read tool denied'
+  );
+  check(
+    !isSessionAttachmentReadAllowed('read_file', { Path: attachmentPath }, 'relative/dir'),
+    'relative attachments directory denied'
+  );
+
+  if (process.platform !== 'win32') {
+    const attachmentGatePath = join(defaultWs, '.agents', ACP_TOOL_GATE_FILENAME);
+    const runAttachmentGate = async (payload, env) => {
+      const result = await runNodeGate(
+        attachmentGatePath,
+        payload,
+        { [ACP_ATTACHMENTS_DIR_ENV]: attachmentsDir, ...(env || {}) },
+        ['mcp_fatiao_client_tools_*']
+      );
+      eq(result.code, 0, `attachment gate exit code (${result.stderr})`);
+      return JSON.parse(result.stdout.trim());
+    };
+    eq(
+      await runAttachmentGate({
+        toolCall: {
+          name: 'read_file',
+          arguments: {
+            Path: attachmentPath,
+            StartLine: 1,
+            toolSummary: 'pdf',
+            DocumentOptions: { page: 1 },
+            AudioOptions: {},
+            VideoOptions: {}
+          }
+        }
+      }),
+      { decision: 'allow' }
+    );
+    eq(
+      await runAttachmentGate({
+        toolCall: { name: 'view_file', arguments: { file_path: attachmentPath } }
+      }),
+      { decision: 'allow' }
+    );
+    for (const args of [
+      { Path: '/etc/hosts' },
+      { Path: siblingOutside },
+      { Path: symlinkPath },
+      { Path: nonShaPath },
+      { Path: `${attachmentsDir}/../${ACP_ATTACHMENTS_SUBDIR}/${attachmentName}` },
+      { Path: `file://${attachmentsDir}/%2e%2e/${ACP_ATTACHMENTS_SUBDIR}/${attachmentName}` },
+      { Path: attachmentPath, extra: true },
+      { Path: attachmentPath, path: attachmentPath }
+    ]) {
+      const decision = await runAttachmentGate({
+        toolCall: { name: 'read_file', arguments: args }
+      });
+      eq(decision.decision, 'deny', `attachment gate denies ${JSON.stringify(args)}`);
+    }
+    const noEnvResult = await runNodeGate(
+      attachmentGatePath,
+      { toolCall: { name: 'read_file', arguments: { Path: attachmentPath } } },
+      { [ACP_ATTACHMENTS_DIR_ENV]: '' },
+      ['mcp_fatiao_client_tools_*']
+    );
+    eq(JSON.parse(noEnvResult.stdout.trim()).decision, 'deny');
+  }
+
+  // -------------------------------------------------------------------------
+  // Gemini media model + multimodal extraction and staging
+  // -------------------------------------------------------------------------
+  for (const model of ['gemini-2.5-pro', 'google/gemini-2.5-flash', 'GEMINI-3']) {
+    check(isGeminiMediaModel(model), `gemini media model: ${model}`);
+  }
+  for (const model of ['claude-sonnet-4', 'gpt-5', '']) {
+    check(!isGeminiMediaModel(model), `non-gemini media model: ${model}`);
+  }
+  eq(MAX_ACP_STAGED_MEDIA_BYTES, 25 * 1024 * 1024);
+  eq(MAX_ACP_TURN_STAGED_MEDIA_BYTES, 30 * 1024 * 1024);
+
+  const pdfBytes = Buffer.from('%PDF-1.7 media bytes');
+  const audioBytes = Buffer.from('RIFF....WAVEfmt ');
+  const inputAudioBytes = Buffer.from('OggS input audio');
+  const videoBytes = Buffer.from('....ftypqt  ');
+  const filePdfBytes = Buffer.from('%PDF-1.4 file part');
+  const toBase64 = (value) => value.toString('base64');
+  const shaOf = (value) => createHash('sha256').update(value).digest('hex');
+
+  const mediaMessage = {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'review these' },
+      {
+        type: 'document',
+        title: 'report.pdf',
+        source: { type: 'base64', media_type: 'application/pdf', data: toBase64(pdfBytes) }
+      },
+      {
+        type: 'audio',
+        title: 'clip.wav',
+        source: { type: 'base64', media_type: 'audio/wav', data: toBase64(audioBytes) }
+      },
+      {
+        type: 'input_audio',
+        input_audio: { data: toBase64(inputAudioBytes), format: 'ogg' }
+      },
+      {
+        type: 'video',
+        title: 'demo.mov',
+        source: { type: 'base64', media_type: 'video/quicktime', data: toBase64(videoBytes) }
+      },
+      {
+        type: 'file',
+        file: {
+          filename: 'spec.pdf',
+          file_data: `data:application/pdf;base64,${toBase64(filePdfBytes)}`
+        }
+      }
+    ]
+  };
+  const extractedMedia = extractMessageStagedMedia(mediaMessage);
+  eq(
+    extractedMedia.map((item) => [item.kind, item.mediaType, item.ext, item.title]),
+    [
+      ['pdf', 'application/pdf', 'pdf', 'report.pdf'],
+      ['audio', 'audio/wav', 'wav', 'clip.wav'],
+      ['audio', 'audio/ogg', 'ogg', ''],
+      ['video', 'video/quicktime', 'mov', 'demo.mov'],
+      ['pdf', 'application/pdf', 'pdf', 'spec.pdf']
+    ]
+  );
+  eq(
+    extractedMedia.map((item) => item.sha256),
+    [pdfBytes, audioBytes, inputAudioBytes, videoBytes, filePdfBytes].map(shaOf)
+  );
+  eq(
+    extractedMedia.map((item) => item.byteLength),
+    [pdfBytes, audioBytes, inputAudioBytes, videoBytes, filePdfBytes].map((b) => b.length)
+  );
+  check(messageHasStageableMedia(mediaMessage), 'messageHasStageableMedia true');
+  check(messagesHaveStageableMedia([{ role: 'user', content: 'plain' }, mediaMessage]), 'messagesHaveStageableMedia true');
+  check(
+    !messageHasStageableMedia({ role: 'user', content: [{ type: 'text', text: 'nothing' }] }),
+    'messageHasStageableMedia false'
+  );
+  check(!messagesHaveStageableMedia([{ role: 'user', content: 'nothing' }]), 'messagesHaveStageableMedia false');
+  eq(
+    extractMessageStagedMedia({
+      role: 'user',
+      content: [
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: '!!!!' } },
+        { type: 'input_audio', input_audio: { data: 'not-base64', format: 'wav' } }
+      ]
+    }),
+    []
+  );
+
+  const stagedDir = join(root, 'staged-attachments');
+  const mediaSnapshot = JSON.stringify(mediaMessage);
+  const staged = stageAcpMessageMedia(mediaMessage, { attachmentsDir: stagedDir });
+  eq(JSON.stringify(mediaMessage), mediaSnapshot, 'stageAcpMessageMedia does not mutate input');
+  check(staged.message !== mediaMessage, 'staged message is a copy');
+  eq(staged.stagedFiles.length, 5);
+  eq(staged.bytesStaged, pdfBytes.length + audioBytes.length + inputAudioBytes.length + videoBytes.length + filePdfBytes.length);
+  eq(staged.omittedCount, 0);
+  const stagedExpectations = [
+    { bytes: pdfBytes, ext: 'pdf', what: 'a PDF', title: 'report.pdf' },
+    { bytes: audioBytes, ext: 'wav', what: 'an audio file', title: 'clip.wav' },
+    { bytes: inputAudioBytes, ext: 'ogg', what: 'an audio file', title: '' },
+    { bytes: videoBytes, ext: 'mov', what: 'a video', title: 'demo.mov' },
+    { bytes: filePdfBytes, ext: 'pdf', what: 'a PDF', title: 'spec.pdf' }
+  ];
+  const expectedStagedFiles = stagedExpectations.map(({ bytes, ext }) =>
+    join(stagedDir, `${shaOf(bytes)}.${ext}`)
+  );
+  eq(staged.stagedFiles, expectedStagedFiles);
+  for (let i = 0; i < expectedStagedFiles.length; i++) {
+    const { bytes, what, title } = stagedExpectations[i];
+    const path = expectedStagedFiles[i];
+    const disk = await readFile(path);
+    check(disk.equals(bytes), `staged file bytes match for ${path}`);
+    const textPart = staged.message.content[i + 1];
+    eq(textPart.type, 'text');
+    const titleSuffix = title ? ` (${title})` : '';
+    eq(
+      textPart.text,
+      `[The user attached ${what}${titleSuffix}: ${path}. Read it with your file reading tool before answering.]`
+    );
+  }
+  const stagedDirEntries = await readdir(stagedDir);
+  check(
+    stagedDirEntries.every((name) => !name.endsWith('.part')),
+    'no leftover .part staging files'
+  );
+
+  // Repeated staging deduplicates and does not rewrite existing files.
+  const oldStagedDate = new Date(1_000_000_000_000);
+  await utimes(expectedStagedFiles[0], oldStagedDate, oldStagedDate);
+  const beforeRepeatStat = await stat(expectedStagedFiles[0]);
+  const stagedAgain = stageAcpMessageMedia(mediaMessage, { attachmentsDir: stagedDir });
+  const afterRepeatStat = await stat(expectedStagedFiles[0]);
+  eq(afterRepeatStat.mtimeMs, beforeRepeatStat.mtimeMs, 'existing staged file not rewritten');
+  eq(stagedAgain.stagedFiles, expectedStagedFiles);
+  check((await readFile(expectedStagedFiles[0])).equals(pdfBytes), 'existing staged file intact');
+
+  // Size limits omit cleanly.
+  const smallStage = stageAcpMessageMedia(mediaMessage, {
+    attachmentsDir: join(root, 'limited-stage'),
+    maxFileBytes: 8
+  });
+  eq(smallStage.stagedFiles, []);
+  eq(smallStage.bytesStaged, 0);
+  eq(smallStage.omittedCount, 5);
+  check(
+    smallStage.message.content.slice(1).every(
+      (part) => part.type === 'text' && part.text.includes('exceeds media staging size limit')
+    ),
+    'maxFileBytes omission notes'
+  );
+  const turnLimited = stageAcpMessageMedia(
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: toBase64(pdfBytes) }
+        },
+        {
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: toBase64(filePdfBytes) }
+        }
+      ]
+    },
+    {
+      attachmentsDir: join(root, 'turn-limited-stage'),
+      remainingTurnBytes: pdfBytes.length + 1
+    }
+  );
+  eq(turnLimited.stagedFiles.length, 1);
+  eq(turnLimited.bytesStaged, pdfBytes.length);
+  eq(turnLimited.omittedCount, 1);
+  check(
+    turnLimited.message.content[1].text.includes(
+      '[Attachment omitted: pdf exceeds media staging size limit]'
+    ),
+    'remainingTurnBytes omission note'
+  );
+
+  // -------------------------------------------------------------------------
+  // URL documents and non-Gemini audio/video graceful fallback
+  // -------------------------------------------------------------------------
+  const urlDocBlocks = buildAcpPromptBlocks([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'document',
+          title: 'remote.pdf',
+          source: { type: 'url', url: 'https://example.com/remote.pdf' }
+        }
+      ]
+    }
+  ]);
+  const urlDocText = urlDocBlocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+  check(
+    urlDocText.includes(
+      '[Document: remote.pdf at https://example.com/remote.pdf; its content is not attached here. Fetch the URL with a tool to read it.]'
+    ),
+    urlDocText
+  );
+
+  const unstagedMediaBlocks = buildAcpPromptBlocks([
+    {
+      role: 'user',
+      content: [
+        { type: 'input_audio', input_audio: { data: toBase64(audioBytes), format: 'wav' } },
+        {
+          type: 'audio',
+          source: { type: 'base64', media_type: 'audio/wav', data: toBase64(audioBytes) }
+        },
+        {
+          type: 'video',
+          source: { type: 'base64', media_type: 'video/mp4', data: toBase64(videoBytes) }
+        },
+        {
+          type: 'audio',
+          source: { type: 'url', url: 'https://example.com/a.wav' }
+        }
+      ]
+    }
+  ]);
+  const unstagedMediaText = unstagedMediaBlocks
+    .map((b) => (b.type === 'text' ? b.text : ''))
+    .join('\n');
+  check(
+    unstagedMediaText.includes(
+      '[Audio omitted: inline audio attachments are only supported on Gemini models]'
+    ),
+    unstagedMediaText
+  );
+  check(
+    unstagedMediaText.includes(
+      '[Video omitted: inline video attachments are only supported on Gemini models]'
+    ),
+    unstagedMediaText
+  );
+
 } finally {
   await rm(root, { recursive: true, force: true });
 }

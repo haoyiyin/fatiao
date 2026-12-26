@@ -1764,5 +1764,21 @@ await test('antigravityAcp: outdated system binary triggers freshen (agy update)
   }
 })
 
+await test('antigravityAcp: maxSpares and reuseIdleMs pool options are accepted', async () => {
+  const adapter = createAntigravityAcpAdapter({
+    agyPath,
+    homeDir: ISOLATED_HOME,
+    signInReader: missingSignInReader,
+    maxSpares: 1,
+    reuseIdleMs: 250,
+  })
+  try {
+    assert.equal(typeof adapter.forwardRequest, 'function')
+    assert.equal(typeof adapter.dispose, 'function')
+  } finally {
+    await adapter.dispose()
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
