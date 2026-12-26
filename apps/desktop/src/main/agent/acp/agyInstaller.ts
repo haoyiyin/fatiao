@@ -100,6 +100,13 @@ async function cleanupOldAgyBinaries(destPath: string): Promise<void> {
   } catch {}
 }
 
+export function stagedAgyTempPath(destPath: string, platform: NodeJS.Platform): string {
+  if (platform === 'win32' && destPath.toLowerCase().endsWith('.exe')) {
+    return `${destPath.slice(0, -4)}.new.${Date.now()}.exe`;
+  }
+  return `${destPath}.new.${Date.now()}`;
+}
+
 async function replaceAgyBinary(tempDest: string, destPath: string, platform: NodeJS.Platform): Promise<void> {
   try {
     await rename(tempDest, destPath);
@@ -343,7 +350,7 @@ export async function ensureAgyInstalled(opts: EnsureAgyInstalledOptions): Promi
         }
 
         const destPath = managedPath;
-        const tempDest = `${destPath}.new.${Date.now()}`;
+        const tempDest = stagedAgyTempPath(destPath, platform);
         try {
           await rename(archivePath, tempDest);
 
@@ -489,7 +496,7 @@ export async function updateManagedAgy(opts: UpdateManagedAgyOptions): Promise<M
         await rename(files[0], archivePath);
       }
 
-      tempDest = `${managedPath}.new.${Date.now()}`;
+      tempDest = stagedAgyTempPath(managedPath, platform);
       await rename(archivePath, tempDest);
 
       if (platform !== 'win32') {

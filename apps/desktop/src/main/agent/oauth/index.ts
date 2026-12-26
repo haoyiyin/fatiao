@@ -359,7 +359,7 @@ function createSharingManagerForHost(): SharingManager {
     },
     getQuotaSnapshot: (providerId) => _quotaService?.snapshots.get(providerId),
     refreshProviderQuota: async (providerId) => {
-      try { await refreshOAuthQuota({ providerId, force: true }) } catch {}
+      try { await refreshOAuthQuota({ providerId, force: true, background: true }) } catch {}
       return _quotaService?.snapshots.get(providerId)
     },
     runChatgptProbe: async (opts) => {
@@ -820,15 +820,15 @@ export function getOAuthQuotas(opts?: { subscribe?: boolean }): Record<string, Q
   return result
 }
 
-export function refreshOAuthQuota(opts?: { providerId?: string; force?: boolean }): Promise<void> {
+export function refreshOAuthQuota(opts?: { providerId?: string; force?: boolean; background?: boolean }): Promise<void> {
   if (!opts?.providerId) {
     const promises: Promise<void>[] = []
     for (const adapter of listOAuthAdapters()) {
-      promises.push(_quotaService?.refreshProvider(adapter.id, { force: opts?.force }) ?? Promise.resolve())
+      promises.push(_quotaService?.refreshProvider(adapter.id, { force: opts?.force, background: opts?.background }) ?? Promise.resolve())
     }
     return Promise.allSettled(promises).then(() => {})
   }
-  return _quotaService?.refreshProvider(opts.providerId, { force: opts.force }) ?? Promise.resolve()
+  return _quotaService?.refreshProvider(opts.providerId, { force: opts.force, background: opts.background }) ?? Promise.resolve()
 }
 
 export function setOAuthQuotaPolling(active: boolean): void {

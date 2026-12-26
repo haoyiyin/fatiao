@@ -316,6 +316,109 @@ async function main() {
     pass()
     throwErr = null
 
+    // Test: refreshProvider forwards background:true to adapter.readQuota
+    {
+      let seenCtx = null
+      const bgAdapter = {
+        id: 'qa-background',
+        displayName: 'QA Background',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'https://api.qa',
+        async login() {},
+        async logout() {},
+        async forwardRequest() { return new Response('{}') },
+        async readQuota(ctx) {
+          seenCtx = ctx
+          return {
+            providerId: 'qa-background',
+            status: 'ok',
+            windows: [{ id: 'w', name: 'bg', used: 1 }],
+            source: 'active',
+          }
+        },
+      }
+      registerOAuthAdapter(bgAdapter)
+      const svcBg = createOAuthQuotaService({
+        dataRoot: tmpDir,
+        getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+        onSnapshotUpdated: () => {},
+      })
+      await svcBg.refreshProvider('qa-background', { force: true, background: true })
+      assert.strictEqual(seenCtx?.background, true, 'background:true must reach adapter.readQuota ctx')
+      seenCtx = null
+      await svcBg.refreshProvider('qa-background', { force: true })
+      assert.notStrictEqual(seenCtx?.background, true, 'manual refresh must not set background:true')
+      svcBg.dispose()
+      unregisterOAuthAdapter('qa-background')
+    }
+    pass()
+
+    // Test: deferred background renewal error snapshot preserves healthy windows
+    {
+      let mode = 'healthy'
+      const healthyWindows = [
+        { id: 'five-hour', name: '5h', used: 20 },
+        { id: 'weekly', name: 'Weekly', used: 40 },
+      ]
+      const deferredAdapter = {
+        id: 'qa-deferred',
+        displayName: 'QA Deferred',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'https://api.qa',
+        async login() {},
+        async logout() {},
+        async forwardRequest() { return new Response('{}') },
+        async readQuota() {
+          if (mode === 'deferred') {
+            return {
+              providerId: 'qa-deferred',
+              status: 'error',
+              stale: true,
+              windows: [],
+              source: 'unavailable',
+              error: 'Antigravity sign-in is due for renewal.',
+              actionUrl: 'https://accounts.google.com/signin',
+              readAt: '2026-01-02T00:00:00.000Z',
+            }
+          }
+          return {
+            providerId: 'qa-deferred',
+            status: 'ok',
+            windows: healthyWindows,
+            source: 'active',
+            readAt: '2026-01-01T00:00:00.000Z',
+          }
+        },
+      }
+      registerOAuthAdapter(deferredAdapter)
+      const deferredEmitted = []
+      const svcDeferred = createOAuthQuotaService({
+        dataRoot: tmpDir,
+        getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+        onSnapshotUpdated: (snap) => deferredEmitted.push(snap),
+      })
+      await svcDeferred.refreshProvider('qa-deferred', { force: true })
+      const healthy = svcDeferred.snapshots.get('qa-deferred')
+      assert.deepStrictEqual(healthy.windows, healthyWindows, 'initial healthy windows cached')
+
+      mode = 'deferred'
+      deferredEmitted.length = 0
+      await svcDeferred.refreshProvider('qa-deferred', { force: true, background: true })
+      const preserved = svcDeferred.snapshots.get('qa-deferred')
+      assert.strictEqual(preserved.status, 'error', 'deferred snapshot keeps error status')
+      assert.strictEqual(preserved.stale, true, 'deferred snapshot stays stale')
+      assert.deepStrictEqual(preserved.windows, healthyWindows, 'deferred error must preserve healthy windows')
+      assert.strictEqual(preserved.error, 'Antigravity sign-in is due for renewal.', 'new deferred error text is used')
+      assert.strictEqual(preserved.actionUrl, 'https://accounts.google.com/signin', 'new deferred actionUrl is used')
+      assert.strictEqual(preserved.readAt, '2026-01-02T00:00:00.000Z', 'new readAt is used')
+      assert.deepStrictEqual(deferredEmitted.at(-1), preserved, 'merged snapshot is emitted')
+      svcDeferred.dispose()
+      unregisterOAuthAdapter('qa-deferred')
+    }
+    pass()
+
     // ── Auto-refresh before readQuota ──
     // Why: an expired token used to make readQuota answer 401 and the provider
     // rendered as `expired` instead of showing live quota. The service must

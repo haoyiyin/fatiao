@@ -26,7 +26,7 @@ export type OAuthQuotaServiceOptions = {
 }
 
 export type OAuthQuotaService = {
-  refreshProvider: (providerId: string, opts?: { force?: boolean }) => Promise<void>
+  refreshProvider: (providerId: string, opts?: { force?: boolean; background?: boolean }) => Promise<void>
   recordPassiveSnapshot: (snapshot: QuotaSnapshot) => Promise<void>
   clearProvider: (providerId: string) => void
   setPollingActive: (active: boolean) => void
@@ -76,7 +76,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     }
   }
 
-  async function doReadQuota(providerId: string): Promise<QuotaSnapshot> {
+  async function doReadQuota(providerId: string, background?: boolean): Promise<QuotaSnapshot> {
     const adapter = getOAuthAdapter(providerId)
     if (!adapter || !adapter.readQuota) {
       return {
@@ -116,7 +116,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       didRefresh = true
     }
     const readWith = (c: OAuthStoredCredential): Promise<QuotaSnapshot> =>
-      adapter.readQuota!({ dataRoot: opts.dataRoot }, c)
+      adapter.readQuota!({ dataRoot: opts.dataRoot, background }, c)
 
     // Proactive refresh: an expired token makes readQuota answer 401 and the
     // provider would render as `expired` instead of showing fresh quota.
@@ -183,7 +183,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     throw failure
   }
 
-  async function refreshProviderInternal(providerId: string, runOpts?: { force?: boolean }): Promise<void> {
+  async function refreshProviderInternal(providerId: string, runOpts?: { force?: boolean; background?: boolean }): Promise<void> {
     // Guard the in-flight slot before any await so concurrent callers coalesce
     // even while getCredential() is pending.
     const existing = inFlight.get(providerId)
@@ -210,7 +210,20 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
         return undefined
       }
       try {
-        const snap = await doReadQuota(providerId)
+        let snap = await doReadQuota(providerId, runOpts?.background)
+        if (snap.status === 'error' && snap.stale === true && snap.windows.length === 0) {
+          const prev = snapshots.get(providerId)
+          if (prev?.windows.length) {
+            snap = {
+              ...prev,
+              status: 'error',
+              stale: true,
+              error: snap.error ?? prev.error,
+              actionUrl: snap.actionUrl ?? prev.actionUrl,
+              readAt: snap.readAt ?? new Date().toISOString(),
+            }
+          }
+        }
         if (!(await isCurrentAndConnected(providerId, startedAt, startedDispose))) return snap
         snapshots.set(providerId, snap)
         opts.onSnapshotUpdated(snap)
@@ -356,7 +369,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
             if (adapter.readQuota) {
               void opts.getCredential(adapter.id).then((cred) => {
                 if (cred && cred.type === 'oauth') {
-                  void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
+                  void refreshProviderInternal(adapter.id, { force: true, background: true }).catch(() => {})
                 }
               }).catch(() => {})
             }
