@@ -250,6 +250,7 @@ export function createAntigravityAcpAdapter(opts?: {
       spawnFn: opts?.spawn,
       killTreeFn: customKillTree ?? killTreeDefault,
       argsOverride: opts?.argsOverride,
+      homeDir: effectiveHomeDir,
     })
     poolBinaryPath = binaryPath
     poolDataRoot = dataRoot
