@@ -63,6 +63,11 @@ setOAuthRuntimeInvalidator(invalidateModelAuthRuntime)
 
 export type { CustomModelMeta }
 
+/** Non-secret placeholder key used only when a custom_* provider has no stored/runtime credential
+ *  (e.g. local Ollama / LM Studio / vLLM / llama.cpp endpoints). Real stored or runtime credentials
+ *  always take precedence in pi's provider composer. Never written to credentials.enc. */
+export const CUSTOM_MODEL_NO_KEY_FALLBACK = 'no-key'
+
 /**
  * Minimal ProviderConfigInput shape for registerProvider.
  * ponytail: import ProviderConfigInput from pi-coding-agent when it becomes public API.
@@ -71,6 +76,7 @@ export interface CustomProviderConfig {
   name?: string
   baseUrl?: string
   api?: string
+  apiKey?: string
   headers?: Record<string, string>
   authHeader?: boolean
   models?: Array<{
@@ -87,13 +93,16 @@ export interface CustomProviderConfig {
   }>
 }
 
-/** Build a ProviderConfigInput from secret-free meta. apiKey stays in ModelRuntime auth store. */
+/** Build a ProviderConfigInput from secret-free meta. A real key stays in the sealed
+ *  credential store / runtime overlay; the provider-level fallback only lets keyless
+ *  local endpoints pass pi's composer, and stored/runtime credentials always win. */
 export function toProviderConfig(entry: CustomModelMeta): CustomProviderConfig {
   const limits = effectiveLimits(entry)
   return {
     name: entry.name,
     baseUrl: entry.baseUrl,
     api: 'openai-completions',
+    apiKey: CUSTOM_MODEL_NO_KEY_FALLBACK,
     headers: entry.headers,
     authHeader: true,
     models: [
@@ -541,7 +550,8 @@ export function unregisterCustomProvider(id: string, runtime?: ModelRuntime): vo
   // getModelAuthRuntime() is async so can't be used here synchronously.
 }
 
-/** Check whether a custom provider has a stored/runtime API key. */
+/** Check whether a custom provider has usable auth (a stored/runtime API key, or the
+ *  keyless fallback for local/self-hosted endpoints). */
 export async function hasCustomKey(id: string, runtime?: ModelRuntime): Promise<boolean> {
   const rt = runtime ?? (await getModelAuthRuntime())
   return rt.hasConfiguredAuth(id)
@@ -1078,7 +1088,8 @@ export function currentModelSelections(): ModelSelection[] {
 }
 
 /** Collect every chat model that has usable auth right now.
- *  Matches the logic in useChatModelOptions: custom with hasKey, catalog with configured auth, skip custom_*.
+ *  Matches the logic in useChatModelOptions: enabled custom models (keyed or keyless local
+ *  endpoints), catalog with configured auth, skip custom_*; disabled custom rows stay excluded.
  *  Ids retired upstream (modelCatalog overlay) are skipped, except the current selection. */
 export async function listRunnableChatOptions(): Promise<Array<{ providerId: string; modelId: string }>> {
   const runtime = await getModelAuthRuntime()
@@ -1086,7 +1097,7 @@ export async function listRunnableChatOptions(): Promise<Array<{ providerId: str
   const result: Array<{ providerId: string; modelId: string }> = []
   const keep = currentModelSelections()
 
-  // 1. Custom models with configured auth (skipping the ones the user switched off)
+  // 1. Enabled custom models — keyed or keyless local endpoints (skipping disabled rows)
   for (const entry of listCustomModelMetas()) {
     if (entry.enabled === false) continue
     if (!(await hasCustomKey(entry.id, runtime))) continue

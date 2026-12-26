@@ -461,7 +461,8 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
 
   if (customRes.ok && Array.isArray(customRes.value.models)) {
     for (const m of customRes.value.models) {
-      if (!m.hasKey) continue
+      // Keyless custom models (local Ollama/LM Studio/vLLM endpoints on localhost or
+      // a LAN IP) are valid and shown in the picker as long as they remain enabled.
       // 设置页关掉的模型不在这里出现（行与密钥仍在 settings.json 里）。
       if (m.enabled === false) continue
       const value = `${m.id}::${m.modelId}`
