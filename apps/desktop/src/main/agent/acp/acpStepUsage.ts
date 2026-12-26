@@ -55,20 +55,28 @@ let cachedSqlite: SqliteModule | null = null;
 function loadSqlite(): SqliteModule | null {
   if (sqliteLoadAttempted) return cachedSqlite;
   sqliteLoadAttempted = true;
-  try {
-    const req =
-      typeof require === 'function'
-        ? require
-        : typeof import.meta?.url === 'string' && import.meta.url.length > 0
-          ? createRequire(import.meta.url)
-          : createRequire(join(process.cwd(), 'package.json'));
-    const sqliteId = 'node:sqlite';
-    const mod = req(sqliteId) as SqliteModule | undefined;
-    cachedSqlite = mod && typeof mod.DatabaseSync === 'function' ? mod : null;
-  } catch {
-    cachedSqlite = null;
+  const sqliteId = 'node:sqlite';
+  const candidates: Array<() => unknown> = [];
+  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) {
+    candidates.push(() => createRequire(import.meta.url)(sqliteId));
   }
-  return cachedSqlite;
+  candidates.push(() => createRequire(pathToFileURL(join(process.cwd(), 'package.json')).href)(sqliteId));
+  if (typeof require === 'function') {
+    candidates.push(() => require(sqliteId));
+  }
+  for (const load of candidates) {
+    try {
+      const mod = load() as SqliteModule | undefined;
+      if (mod && typeof mod.DatabaseSync === 'function') {
+        cachedSqlite = mod;
+        return cachedSqlite;
+      }
+    } catch {
+      // try next loader candidate
+    }
+  }
+  cachedSqlite = null;
+  return null;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
