@@ -48,10 +48,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // ---------------------------------------------------------------------------
 const FAKE_AGY_SCRIPT = String.raw`
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import process from 'node:process';
+import { DatabaseSync } from 'node:sqlite';
 
 const logPath = process.env.AGY_LOG || '';
 function log(line) {
@@ -59,6 +60,79 @@ function log(line) {
   try { appendFileSync(logPath, line + '\n'); } catch { /* ignore */ }
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function markerAttempt(tag) {
+  const file = process.env.AGY_ATTEMPT_FILE || '';
+  if (!file) return 1;
+  let text = '';
+  try { text = existsSync(file) ? readFileSync(file, 'utf8') : ''; } catch { text = ''; }
+  let count = 1;
+  for (const line of text.split('\n')) {
+    if (line === tag) count += 1;
+  }
+  try { appendFileSync(file, tag + '\n'); } catch { /* ignore */ }
+  return count;
+}
+function encVarint(value) {
+  let v = BigInt(value);
+  const out = [];
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7fn) | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return Buffer.from(out);
+}
+function fVarint(field, value) {
+  return Buffer.concat([encVarint((field << 3) | 0), encVarint(value)]);
+}
+function fBytes(field, bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  return Buffer.concat([encVarint((field << 3) | 2), encVarint(buf.length), buf]);
+}
+function usageMessage(u) {
+  const parts = [];
+  if (u.input) parts.push(fVarint(2, u.input));
+  if (u.output) parts.push(fVarint(3, u.output));
+  if (u.write) parts.push(fVarint(4, u.write));
+  if (u.read) parts.push(fVarint(5, u.read));
+  if (u.thinking) parts.push(fVarint(9, u.thinking));
+  return Buffer.concat(parts);
+}
+function generationMessageForUsage(u, context) {
+  const chatParts = [];
+  if (u) chatParts.push(fBytes(4, usageMessage(u)));
+  if (context !== undefined) {
+    chatParts.push(fBytes(9, fBytes(10, fVarint(1, context))));
+  }
+  return fBytes(1, Buffer.concat(chatParts));
+}
+function sessionDbPath() {
+  const home = process.env.HOME || '';
+  if (!home || !currentSessionId) return '';
+  return join(home, '.gemini', 'antigravity-cli', 'conversations', currentSessionId + '.db');
+}
+function ensureUsageDb() {
+  const dbPath = sessionDbPath();
+  if (!dbPath) return '';
+  const home = process.env.HOME || '';
+  mkdirSync(join(home, '.gemini', 'antigravity-cli', 'conversations'), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);' +
+      'CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);'
+  );
+  db.close();
+  return dbPath;
+}
+function insertBilledRow(dbPath, idx, usage, context) {
+  if (!dbPath) return;
+  const db = new DatabaseSync(dbPath);
+  db.prepare('INSERT OR REPLACE INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+    idx,
+    generationMessageForUsage(usage, context)
+  );
+  db.close();
+}
 
 const cliArgs = process.argv.slice(2);
 if (cliArgs.includes('--version')) {
@@ -433,6 +507,99 @@ async function streamChunks(text, sizePattern) {
 async function respondTurn(id, promptText, promptBlocks, seq) {
   if (promptText.includes('Late tool result(s) arrived from the client:')) {
     update('agent_message_chunk', 'LATE_PROMPT_ECHO:' + promptText);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('AUTH_RETRY_ONCE_MARK')) {
+    const attempt = markerAttempt('auth_retry_once');
+    log('AUTH_RETRY_ONCE attempt=' + attempt);
+    if (attempt === 1) {
+      rpcError(id, -32000, 'UNAUTHENTICATED: authentication expired (401)');
+      return;
+    }
+    update('agent_message_chunk', 'AUTH_RETRY_RECOVERED');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('AUTH401_ALWAYS_MARK')) {
+    const attempt = markerAttempt('auth_always');
+    log('AUTH401_ALWAYS attempt=' + attempt);
+    rpcError(id, -32000, '401 Unauthorized: unauthenticated');
+    return;
+  }
+
+  if (promptText.includes('BANNER_403_MARK')) {
+    const attempt = markerAttempt('banner_403');
+    log('BANNER_403 attempt=' + attempt);
+    const warning =
+      '⚠ Verification Required\n' +
+      'Submit Appeal: https://accounts.google.com/appeal\n' +
+      'Error ID: err-403';
+    await streamChunks(warning, 4);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('BANNER_429_SCOPE_MARK')) {
+    const warning =
+      '⚠ Individual quota reached\n' +
+      'Resets in 2h 30m\n' +
+      'Add AI credits: https://example.com/credits\n' +
+      'Error ID: err-429';
+    await streamChunks(warning, 6);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('RENEWAL_STALL_ALWAYS_MARK')) {
+    const attempt = markerAttempt('renewal_always');
+    log('RENEWAL_STALL_ALWAYS attempt=' + attempt);
+    rpcError(id, -32000, 'failed to refresh oauth token: Bad Gateway (502)');
+    return;
+  }
+
+  if (promptText.includes('RENEWAL_BANNER_STALL_MARK')) {
+    const attempt = markerAttempt('renewal_banner');
+    log('RENEWAL_BANNER_STALL attempt=' + attempt);
+    try {
+      process.stderr.write(
+        'failed to refresh oauth token: dial tcp 10.0.0.9:443: connect: connection refused\n'
+      );
+    } catch { /* ignore */ }
+    await sleep(60);
+    const warning = '⚠ Authentication expired\nError ID: auth-renewal-stalled';
+    await streamChunks(warning, 4);
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('DB_SEED_ROW_MARK')) {
+    const p = ensureUsageDb();
+    insertBilledRow(p, 0, { input: 11, output: 7, write: 0, read: 3, thinking: 0 }, 222);
+    update('agent_message_chunk', 'DB_SEED_OK');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('DB_DELAY_FRESH_MARK')) {
+    const p = ensureUsageDb();
+    setTimeout(() => {
+      try {
+        insertBilledRow(p, 0, { input: 11, output: 7, write: 0, read: 3, thinking: 0 }, 333);
+      } catch (err) {
+        log('DB_DELAY_ERR ' + String(err && err.message ? err.message : err));
+      }
+    }, 120);
+    update('agent_message_chunk', 'DB_DELAY_OK');
+    respond(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  if (promptText.includes('DB_SAMEGEN_EMPTY_MARK')) {
+    ensureUsageDb();
+    update('agent_message_chunk', 'DB_SAMEGEN_OK');
     respond(id, { stopReason: 'end_turn' });
     return;
   }
@@ -1814,6 +1981,328 @@ async function testPromptNormalization() {
 }
 
 // ---------------------------------------------------------------------------
+// Section 7 — Wave 2A pool wiring (gateway-free dir, auth retry, renewal,
+// metadata, tiered SQLite polling)
+// ---------------------------------------------------------------------------
+async function testPoolWiringWave2A() {
+  section('Section 7: Wave 2A gateway-free dir, auth retry, renewal, metadata, tiered polling');
+
+  // 7a gateway-free --gemini-dir when gateway enabled vs absent/disabled.
+  {
+    const rig = await makeRig('gateway-on');
+    try {
+      await mkdir(join(rig.home, '.gemini', 'config'), { recursive: true });
+      await writeFile(
+        join(rig.home, '.gemini', 'config', 'config.json'),
+        JSON.stringify({ gateway: { enabled: true } }),
+        'utf8'
+      );
+      const observations = [];
+      rig.makePool({
+        argsOverride: null,
+        spawnFn: (_cmd, args, opts) => {
+          observations.push({ args: [...args] });
+          return nodeSpawn(process.execPath, [rig.fakeAgyPath], opts);
+        }
+      });
+      const res = await callPool(rig, {
+        sessionId: 'gw-on',
+        messages: [{ role: 'user', content: 'hello gateway on' }],
+        stream: false
+      });
+      check('7a gateway-enabled turn returned 200', res.status === 200, String(res.status));
+      const args = observations[0]?.args ?? [];
+      const idx = args.indexOf('--gemini-dir');
+      const gwDir = idx >= 0 ? args[idx + 1] : '';
+      check(
+        '7a gateway-enabled spawn passes --gemini-dir <gateway-free dir>',
+        idx >= 0 && typeof gwDir === 'string' && gwDir.endsWith('acp-gemini-own'),
+        JSON.stringify(args)
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+  {
+    const rig = await makeRig('gateway-off');
+    try {
+      await mkdir(join(rig.home, '.gemini', 'config'), { recursive: true });
+      await writeFile(
+        join(rig.home, '.gemini', 'config', 'config.json'),
+        JSON.stringify({ gateway: { enabled: false } }),
+        'utf8'
+      );
+      const observations = [];
+      rig.makePool({
+        argsOverride: null,
+        spawnFn: (_cmd, args, opts) => {
+          observations.push({ args: [...args] });
+          return nodeSpawn(process.execPath, [rig.fakeAgyPath], opts);
+        }
+      });
+      const res = await callPool(rig, {
+        sessionId: 'gw-off',
+        messages: [{ role: 'user', content: 'hello gateway off' }],
+        stream: false
+      });
+      check('7a gateway-disabled turn returned 200', res.status === 200, String(res.status));
+      const args = observations[0]?.args ?? [];
+      check(
+        '7a gateway-disabled spawn omits --gemini-dir',
+        !args.includes('--gemini-dir'),
+        JSON.stringify(args)
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7b transparent single fresh-process retry on 401 (stream + non-stream).
+  for (const stream of [true, false]) {
+    const rig = await makeRig(stream ? 'auth-retry-stream' : 'auth-retry-nonstream');
+    try {
+      const attemptsFile = join(rig.dir, 'attempts.log');
+      rig.setEnv('AGY_ATTEMPT_FILE', attemptsFile);
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'auth-retry-once',
+        messages: [{ role: 'user', content: 'AUTH_RETRY_ONCE_MARK' }],
+        stream
+      });
+      const completion = await readCompletion(res);
+      const attempts = await readLog(attemptsFile);
+      const attemptCount = attempts.split('\n').filter((l) => l === 'auth_retry_once').length;
+      check(
+        `7b 401 retry (${stream ? 'stream' : 'nonstream'}) returned HTTP 200`,
+        res.status === 200,
+        `status=${res.status} raw=${completion.raw.slice(0, 300)}`
+      );
+      check(
+        `7b 401 retry (${stream ? 'stream' : 'nonstream'}) recovered on second spawn`,
+        completion.content.includes('AUTH_RETRY_RECOVERED'),
+        completion.content.slice(0, 300)
+      );
+      check(
+        `7b 401 retry (${stream ? 'stream' : 'nonstream'}) spawned exactly twice`,
+        attemptCount === 2,
+        `attempts=${attemptCount}`
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7c persistent 401 retries at most once then returns 401 E_ACP_AUTH_REQUIRED.
+  {
+    const rig = await makeRig('auth-always');
+    try {
+      const attemptsFile = join(rig.dir, 'attempts.log');
+      rig.setEnv('AGY_ATTEMPT_FILE', attemptsFile);
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'auth-always',
+        messages: [{ role: 'user', content: 'AUTH401_ALWAYS_MARK' }],
+        stream: true
+      });
+      const body = await res.json().catch(() => ({}));
+      const attemptCount = (await readLog(attemptsFile))
+        .split('\n')
+        .filter((l) => l === 'auth_always').length;
+      check('7c persistent 401 returns HTTP 401', res.status === 401, String(res.status));
+      check(
+        '7c persistent 401 carries E_ACP_AUTH_REQUIRED',
+        body?.error?.code === 'E_ACP_AUTH_REQUIRED',
+        JSON.stringify(body)
+      );
+      check('7c persistent 401 retried at most once', attemptCount === 2, `attempts=${attemptCount}`);
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7d 403 Verification Required is NOT retried and exposes error.actionUrl.
+  {
+    const rig = await makeRig('banner-403');
+    try {
+      const attemptsFile = join(rig.dir, 'attempts.log');
+      rig.setEnv('AGY_ATTEMPT_FILE', attemptsFile);
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'banner-403',
+        messages: [{ role: 'user', content: 'BANNER_403_MARK' }],
+        stream: true
+      });
+      const body = await res.json().catch(() => ({}));
+      const attemptCount = (await readLog(attemptsFile))
+        .split('\n')
+        .filter((l) => l === 'banner_403').length;
+      check('7d 403 banner returns HTTP 403', res.status === 403, String(res.status));
+      check(
+        '7d 403 banner exposes actionUrl',
+        typeof body?.error?.actionUrl === 'string' &&
+          body.error.actionUrl.includes('accounts.google.com'),
+        JSON.stringify(body)
+      );
+      check('7d 403 banner was not retried', attemptCount === 1, `attempts=${attemptCount}`);
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7e 429 warning banner: Retry-After header + retryAfterSeconds + quotaScope.
+  {
+    const rig = await makeRig('banner-429');
+    try {
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'banner-429',
+        messages: [{ role: 'user', content: 'BANNER_429_SCOPE_MARK' }],
+        stream: false
+      });
+      const body = await res.json().catch(() => ({}));
+      check('7e 429 banner returns HTTP 429', res.status === 429, String(res.status));
+      check(
+        '7e 429 banner sets Retry-After: 9000 header',
+        res.headers.get('retry-after') === '9000',
+        String(res.headers.get('retry-after'))
+      );
+      check(
+        '7e 429 banner body carries retryAfterSeconds 9000 + quotaScope individual',
+        body?.error?.retryAfterSeconds === 9000 && body?.error?.quotaScope === 'individual',
+        JSON.stringify(body)
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7f renewalStalled error retries once then maps to 503 E_ACP_UNAVAILABLE.
+  {
+    const rig = await makeRig('renewal-error');
+    try {
+      const attemptsFile = join(rig.dir, 'attempts.log');
+      rig.setEnv('AGY_ATTEMPT_FILE', attemptsFile);
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'renewal-error',
+        messages: [{ role: 'user', content: 'RENEWAL_STALL_ALWAYS_MARK' }],
+        stream: false
+      });
+      const body = await res.json().catch(() => ({}));
+      const attemptCount = (await readLog(attemptsFile))
+        .split('\n')
+        .filter((l) => l === 'renewal_always').length;
+      check('7f renewalStalled returns HTTP 503', res.status === 503, String(res.status));
+      check(
+        '7f renewalStalled carries E_ACP_UNAVAILABLE (not 401)',
+        body?.error?.code === 'E_ACP_UNAVAILABLE',
+        JSON.stringify(body)
+      );
+      check('7f renewalStalled retried exactly once', attemptCount === 2, `attempts=${attemptCount}`);
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7g renewalStalled in stderr with 401 banner downgrades to 503 E_ACP_UNAVAILABLE.
+  {
+    const rig = await makeRig('renewal-banner');
+    try {
+      const attemptsFile = join(rig.dir, 'attempts.log');
+      rig.setEnv('AGY_ATTEMPT_FILE', attemptsFile);
+      rig.makePool();
+      const res = await callPool(rig, {
+        sessionId: 'renewal-banner',
+        messages: [{ role: 'user', content: 'RENEWAL_BANNER_STALL_MARK' }],
+        stream: true
+      });
+      const body = await res.json().catch(() => ({}));
+      const attemptCount = (await readLog(attemptsFile))
+        .split('\n')
+        .filter((l) => l === 'renewal_banner').length;
+      check('7g banner renewal-stall returns HTTP 503', res.status === 503, String(res.status));
+      check(
+        '7g banner renewal-stall carries E_ACP_UNAVAILABLE (not 401)',
+        body?.error?.code === 'E_ACP_UNAVAILABLE',
+        JSON.stringify(body)
+      );
+      check('7g banner renewal-stall retried once', attemptCount === 2, `attempts=${attemptCount}`);
+    } finally {
+      await rig.cleanup();
+    }
+  }
+
+  // 7h tiered SQLite polling: fresh delayed write waits; same-gen empty returns fast.
+  {
+    const rig = await makeRig('step-usage-tier');
+    try {
+      rig.setEnv('AGY_FIXED_SESSION_ID', 'poll-sid-fresh');
+      rig.makePool({
+        stepUsageFreshGenWaitMs: 1500,
+        stepUsageSameGenWaitMs: 45,
+        stepUsagePollIntervalMs: 15
+      });
+      const res = await callPool(rig, {
+        sessionId: 'poll-fresh',
+        messages: [{ role: 'user', content: 'DB_DELAY_FRESH_MARK' }],
+        stream: false
+      });
+      const comp = await readCompletion(res);
+      check(
+        '7h fresh delayed gen_metadata write was captured',
+        res.status === 200 &&
+          comp.json?.usage?.prompt_tokens === 14 &&
+          comp.json?.usage?.completion_tokens === 7,
+        `status=${res.status} usage=${JSON.stringify(comp.json?.usage)} raw=${comp.raw.slice(0, 300)}`
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+  {
+    const rig = await makeRig('step-usage-samegen');
+    try {
+      rig.setEnv('AGY_FIXED_SESSION_ID', 'poll-sid-samegen');
+      rig.makePool({
+        stepUsageFreshGenWaitMs: 1200,
+        stepUsageSameGenWaitMs: 45,
+        stepUsagePollIntervalMs: 15
+      });
+      const seedRes = await callPool(rig, {
+        sessionId: 'poll-samegen',
+        messages: [{ role: 'user', content: 'DB_SEED_ROW_MARK' }],
+        stream: false
+      });
+      const seedComp = await readCompletion(seedRes);
+      check(
+        '7h seed turn captured billed gen_metadata row',
+        seedRes.status === 200 && seedComp.json?.usage?.completion_tokens === 7,
+        `status=${seedRes.status} usage=${JSON.stringify(seedComp.json?.usage)}`
+      );
+      const started = Date.now();
+      const res = await callPool(rig, {
+        sessionId: 'poll-samegen',
+        messages: [
+          { role: 'user', content: 'DB_SEED_ROW_MARK' },
+          { role: 'assistant', content: 'DB_SEED_OK' },
+          { role: 'user', content: 'DB_SAMEGEN_EMPTY_MARK' }
+        ],
+        stream: false
+      });
+      const elapsed = Date.now() - started;
+      check('7h same-gen empty poll returned 200', res.status === 200, String(res.status));
+      check(
+        '7h same-gen empty poll returned within sameGenWait budget',
+        elapsed < 600,
+        `elapsed=${elapsed}ms`
+      );
+    } finally {
+      await rig.cleanup();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Run all sections
 // ---------------------------------------------------------------------------
 await testQuietSummaries();
@@ -1822,6 +2311,7 @@ await testDeferredToolCalls();
 await testMediaHandling();
 await testBannersAndRetryNoise();
 await testPromptNormalization();
+await testPoolWiringWave2A();
 
 console.log(`\n${checks - failed} passed, ${failed} failed`);
 if (failed > 0) {
