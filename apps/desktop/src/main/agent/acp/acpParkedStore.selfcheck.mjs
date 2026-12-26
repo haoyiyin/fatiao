@@ -55,7 +55,20 @@ function makeEntry(key, overrides = {}) {
     currentSystemDigest: overrides.currentSystemDigest ?? 'sys-digest',
     currentToolsDigest: overrides.currentToolsDigest ?? 'tools-digest',
     parkedAt: overrides.parkedAt ?? NOW,
-    ...(overrides.inProgress !== undefined ? { inProgress: overrides.inProgress } : {})
+    ...(overrides.inProgress !== undefined ? { inProgress: overrides.inProgress } : {}),
+    ...(overrides.holderPid !== undefined ? { holderPid: overrides.holderPid } : {}),
+    ...(overrides.rebase !== undefined ? { rebase: overrides.rebase } : {}),
+    ...(overrides.rebaseBeyond !== undefined ? { rebaseBeyond: overrides.rebaseBeyond } : {}),
+    ...(overrides.rebaseRequestDigest !== undefined
+      ? { rebaseRequestDigest: overrides.rebaseRequestDigest }
+      : {}),
+    ...(overrides.rebaseRequestCount !== undefined
+      ? { rebaseRequestCount: overrides.rebaseRequestCount }
+      : {}),
+    ...(overrides.orchestratorMode !== undefined
+      ? { orchestratorMode: overrides.orchestratorMode }
+      : {}),
+    ...(overrides.mediaMode !== undefined ? { mediaMode: overrides.mediaMode } : {})
   };
 }
 
@@ -391,7 +404,86 @@ try {
     'NUL path returns false'
   );
 
-  console.log(`acpParkedStore.selfcheck: ${assertions} assertions passed`);
+    // -------------------------------------------------------------------------
+  // 8. Optional rebase/holder/mode field round-trip + strict validation
+  // -------------------------------------------------------------------------
+  {
+    const fileOpt = join(tmpRoot, 'optional.json');
+    const fullEntry = makeEntry('k-full', {
+      sentMessageDigests: ['d1', 'd2'],
+      holderPid: 4321,
+      rebase: true,
+      rebaseBeyond: true,
+      rebaseRequestDigest: 'a'.repeat(64),
+      rebaseRequestCount: 3,
+      orchestratorMode: true,
+      mediaMode: false
+    });
+    const legacyEntry = makeEntry('k-legacy', { sentMessageDigests: ['d1'] });
+    check(
+      persistParkedSessionsToDisk(
+        fileOpt,
+        { upserts: upsertMap([fullEntry, legacyEntry]) },
+        { now: NOW + 1000 }
+      ),
+      'optional-field entries persist'
+    );
+    const loadedOpt = loadParkedSessionsFromDisk(fileOpt, { now: NOW + 1000 });
+    eq(loadedOpt.get('k-full'), fullEntry, 'all optional fields round-trip intact');
+    eq(loadedOpt.get('k-legacy'), legacyEntry, 'legacy entry round-trips unchanged');
+    check(
+      !('holderPid' in loadedOpt.get('k-legacy')) &&
+        !('rebase' in loadedOpt.get('k-legacy')) &&
+        !('orchestratorMode' in loadedOpt.get('k-legacy')),
+      'normalize does not inject undefined optional keys for legacy entries'
+    );
+
+    const invalidOptional = [
+      { ...makeEntry('bad-pid-zero'), holderPid: 0 },
+      { ...makeEntry('bad-pid-neg'), holderPid: -1 },
+      { ...makeEntry('bad-pid-frac'), holderPid: 1.5 },
+      { ...makeEntry('bad-pid-str'), holderPid: '123' },
+      { ...makeEntry('bad-pid-unsafe'), holderPid: Number.MAX_SAFE_INTEGER + 1 },
+      { ...makeEntry('bad-rebase'), rebase: 'yes' },
+      { ...makeEntry('bad-rebase-beyond'), rebaseBeyond: 1 },
+      { ...makeEntry('bad-digest-empty'), rebaseRequestDigest: '' },
+      { ...makeEntry('bad-digest-num'), rebaseRequestDigest: 42 },
+      {
+        ...makeEntry('bad-count-low', { sentMessageDigests: ['a', 'b'] }),
+        rebaseRequestCount: 1
+      },
+      { ...makeEntry('bad-count-frac'), rebaseRequestCount: 2.5 },
+      { ...makeEntry('bad-count-str'), rebaseRequestCount: '2' },
+      { ...makeEntry('bad-orch'), orchestratorMode: 'plan' },
+      { ...makeEntry('bad-media'), mediaMode: null }
+    ];
+    const fileOptInvalid = join(tmpRoot, 'optional-invalid.json');
+    writeFileSync(
+      fileOptInvalid,
+      JSON.stringify([
+        makeEntry('ok-legacy'),
+        makeEntry('ok-full', {
+          sentMessageDigests: ['x'],
+          holderPid: 1,
+          rebase: false,
+          rebaseBeyond: false,
+          rebaseRequestDigest: 'digest',
+          rebaseRequestCount: 1,
+          orchestratorMode: false,
+          mediaMode: true
+        }),
+        ...invalidOptional
+      ])
+    );
+    const validOpt = loadParkedSessionsFromDisk(fileOptInvalid, { now: NOW + 1000 });
+    eq(
+      [...validOpt.keys()],
+      ['ok-legacy', 'ok-full'],
+      'invalid optional fields are rejected while valid/legacy entries keep loading'
+    );
+  }
+
+console.log(`acpParkedStore.selfcheck: ${assertions} assertions passed`);
 } finally {
   rmSync(tmpRoot, { recursive: true, force: true });
 }

@@ -41,6 +41,20 @@ export type PersistedParkedSession = {
   parkedAt: number;
   /** True when parked mid-turn (e.g. awaiting tool results) for crash/restart resume. */
   inProgress?: boolean;
+  /** PID of the agy process that last owned this session (for holder-alive check before session/resume). */
+  holderPid?: number;
+  /** True when parked via tail-incremental parkRebase (only matching rebased request may claim it). */
+  rebase?: boolean;
+  /** True when the ACP session holds steps after sentMessageDigests that the client dropped/rewrote. */
+  rebaseBeyond?: boolean;
+  /** Digest of the full incoming request message prefix that triggered parkRebase. */
+  rebaseRequestDigest?: string;
+  /** Message count of the incoming request prefix that triggered parkRebase. */
+  rebaseRequestCount?: number;
+  /** Whether the parked session was opened in Orchestrator plan-mode. */
+  orchestratorMode?: boolean;
+  /** Whether the parked session was opened with scoped Gemini media attachment reads enabled. */
+  mediaMode?: boolean;
 };
 
 export type LoadParkedSessionsOptions = {
@@ -121,6 +135,34 @@ function isValidEntry(
   ) {
     return false;
   }
+  if (
+    value.holderPid !== undefined &&
+    (typeof value.holderPid !== 'number' ||
+      !Number.isSafeInteger(value.holderPid) ||
+      value.holderPid <= 0)
+  ) {
+    return false;
+  }
+  for (const flagKey of ['rebase', 'rebaseBeyond', 'orchestratorMode', 'mediaMode'] as const) {
+    if (value[flagKey] !== undefined && typeof value[flagKey] !== 'boolean') {
+      return false;
+    }
+  }
+  if (
+    value.rebaseRequestDigest !== undefined &&
+    (typeof value.rebaseRequestDigest !== 'string' ||
+      value.rebaseRequestDigest.trim().length === 0)
+  ) {
+    return false;
+  }
+  if (
+    value.rebaseRequestCount !== undefined &&
+    (typeof value.rebaseRequestCount !== 'number' ||
+      !Number.isSafeInteger(value.rebaseRequestCount) ||
+      value.rebaseRequestCount < value.sentMessageDigests.length)
+  ) {
+    return false;
+  }
   if (ttlMs <= 0) return false;
   if (now - value.parkedAt > ttlMs) return false;
   return true;
@@ -139,6 +181,19 @@ function normalizeEntry(record: Record<string, unknown>): PersistedParkedSession
     parkedAt: record.parkedAt as number
   };
   if (typeof record.inProgress === 'boolean') entry.inProgress = record.inProgress;
+  if (typeof record.holderPid === 'number') entry.holderPid = record.holderPid;
+  if (typeof record.rebase === 'boolean') entry.rebase = record.rebase;
+  if (typeof record.rebaseBeyond === 'boolean') entry.rebaseBeyond = record.rebaseBeyond;
+  if (typeof record.rebaseRequestDigest === 'string') {
+    entry.rebaseRequestDigest = record.rebaseRequestDigest;
+  }
+  if (typeof record.rebaseRequestCount === 'number') {
+    entry.rebaseRequestCount = record.rebaseRequestCount;
+  }
+  if (typeof record.orchestratorMode === 'boolean') {
+    entry.orchestratorMode = record.orchestratorMode;
+  }
+  if (typeof record.mediaMode === 'boolean') entry.mediaMode = record.mediaMode;
   return entry;
 }
 

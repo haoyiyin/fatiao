@@ -18,6 +18,8 @@ import { createHash } from 'node:crypto';
 import {
   DEFAULT_FOLD_SHRUNK_FLOOR_TOKENS,
   evaluateCompactionFoldReuse,
+  findAcpCommonHistoryPrefix,
+  hasFreshCompactionSummary,
   isCompactionSummaryMessage,
   matchAcpHistoryPrefix,
   stripVolatileAcpSystemText,
@@ -780,6 +782,79 @@ const msg = ({ role = 'user', text = '', digest, toolCallIds, toolCallNames, too
     }),
     { allowReuse: true, reason: 'ok' },
     'unknown model window does not trigger overfull'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 8. findAcpCommonHistoryPrefix / hasFreshCompactionSummary
+// ---------------------------------------------------------------------------
+{
+  const u1 = msg({ role: 'user', text: 'first' });
+  const a1 = msg({ role: 'assistant', text: 'reply' });
+  const u2 = msg({ role: 'user', text: 'second' });
+
+  const exact = findAcpCommonHistoryPrefix([u1, a1], [u1, a1, u2]);
+  eq(exact, { commonCount: 2, kind: 'exact', reasons: [] }, 'exact common prefix');
+
+  const tolerantExpected = [
+    msg({
+      role: 'user',
+      text: 'hi <system-reminder>Current date: 2025-01-01</system-reminder>',
+      digest: 'digest-tol-1'
+    }),
+    a1
+  ];
+  const tolerantIncoming = [
+    msg({
+      role: 'user',
+      text: 'hi <system-reminder>Current date: 2026-06-15</system-reminder>',
+      digest: 'digest-tol-2'
+    }),
+    a1,
+    u2
+  ];
+  const tolerant = findAcpCommonHistoryPrefix(tolerantExpected, tolerantIncoming);
+  eq(tolerant.commonCount, 2, 'tolerant prefix counts matched elements');
+  eq(tolerant.kind, 'tolerant', 'tolerant prefix kind');
+  eq(tolerant.reasons, ['ephemeral_reminder'], 'tolerant prefix records deduped reason');
+
+  const b0 = msg({ role: 'user', text: 'same-0' });
+  const b1 = msg({ role: 'assistant', text: 'same-1' });
+  const c0 = msg({ role: 'user', text: 'same-0' });
+  const c1 = msg({ role: 'assistant', text: 'same-1' });
+  const c2 = msg({ role: 'user', text: 'diverged' });
+  const partial = findAcpCommonHistoryPrefix([b0, b1, msg({ role: 'user', text: 'tail' })], [c0, c1, c2]);
+  eq(partial, { commonCount: 2, kind: 'exact', reasons: [] }, 'partial divergence stops at mismatch');
+
+  const capped = findAcpCommonHistoryPrefix([u1, a1], [u1, a1, u2], 1);
+  eq(capped, { commonCount: 1, kind: 'exact', reasons: [] }, 'maxLen caps common prefix');
+
+  const zeroCap = findAcpCommonHistoryPrefix([u1], [u1], 0);
+  eq(zeroCap, { commonCount: 0, kind: null, reasons: [] }, 'maxLen=0 yields empty prefix');
+
+  const empty = findAcpCommonHistoryPrefix([], [u1]);
+  eq(empty, { commonCount: 0, kind: null, reasons: [] }, 'empty expected yields empty prefix');
+  eq(
+    findAcpCommonHistoryPrefix([u1], []),
+    { commonCount: 0, kind: null, reasons: [] },
+    'empty incoming yields empty prefix'
+  );
+
+  const summary = msg({
+    role: 'user',
+    text: '<compaction_summary>summary of earlier conversation</compaction_summary>'
+  });
+  check(
+    hasFreshCompactionSummary([u1, a1], [summary, u2]),
+    'fresh compaction summary detected'
+  );
+  check(
+    !hasFreshCompactionSummary([summary, u1], [summary, u2]),
+    'already-present compaction summary is not fresh'
+  );
+  check(
+    !hasFreshCompactionSummary([u1, a1], [u1, u2]),
+    'no compaction summary is not fresh'
   );
 }
 
