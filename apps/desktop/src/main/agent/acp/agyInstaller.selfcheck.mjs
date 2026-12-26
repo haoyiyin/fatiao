@@ -10,7 +10,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { resolveAgyBinary, ensureAgyInstalled, parseAgyVersionOutput, resolveAgyPlatformKey, isAllowedAgyDownloadUrl, managedAgyBinaryPath } from './agyInstaller.js';
+import {
+  resolveAgyBinary,
+  ensureAgyInstalled,
+  parseAgyVersionOutput,
+  resolveAgyPlatformKey,
+  isAllowedAgyDownloadUrl,
+  managedAgyBinaryPath,
+  readManagedAgyVersion,
+  updateManagedAgy,
+  startManagedAgyUpdater,
+  stopManagedAgyUpdater,
+  freshenAgyBinary,
+} from './agyInstaller.js';
 
 let total = 0;
 let passed = 0;
@@ -424,14 +436,545 @@ await runTest('ensureAgyInstalled post-install --version env default and overrid
         spawnFn: makeFakeVersionSpawn(mockVersion, captured),
       });
       assert.equal(resolution.source, 'managed', scenario.label);
-      const postInstall = captured.find((c) => c.cmd === destPath && c.args[0] === '--version');
-      assert.ok(postInstall, `${scenario.label}: expected post-install --version spawn at ${destPath}`);
+      const postInstall = captured.find((c) => typeof c.cmd === 'string' && c.cmd.startsWith(`${destPath}.new.`) && c.args[0] === '--version');
+      assert.ok(postInstall, `${scenario.label}: expected post-install --version spawn at temp path for ${destPath}`);
       assert.equal(postInstall.env?.AGY_CLI_DISABLE_AUTO_UPDATE, scenario.expected, scenario.label);
     }
   } finally {
     if (originalDisable === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE;
     else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalDisable;
     await new Promise((resolve) => server.close(resolve));
+    for (const root of roots) await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+function sha512Hex(content) {
+  return createHash('sha512').update(content).digest('hex');
+}
+
+async function startMockServer(handler) {
+  let baseUrl = '';
+  const server = createServer((req, res) => handler(req, res, () => baseUrl));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  return {
+    getBaseUrl: () => baseUrl,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out');
+    await sleep(10);
+  }
+}
+
+// Test 13: ensureAgyInstalled writes .version sidecar
+await runTest('ensureAgyInstalled writes .version sidecar', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const binContent = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = sha512Hex(binContent);
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      res.end(binContent);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  try {
+    const resolution = await ensureAgyInstalled({
+      dataRoot,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { PATH: '' },
+      manifestBaseUrl: mock.getBaseUrl(),
+    });
+    const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+    assert.equal(resolution.source, 'managed');
+    assert.equal(await readManagedAgyVersion(managedPath), '1.5.30');
+    assert.equal(await readFile(`${managedPath}.version`, 'utf8'), '1.5.30\n');
+  } finally {
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 14: failed new binary never overwrites existing working managed binary
+await runTest('ensureAgyInstalled preserves existing binary on verification failure or SHA mismatch', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.18\n', { mode: 0o755 });
+
+  const badBody = '#!/bin/sh\nexit 1\n';
+  const badSha = sha512Hex(badBody);
+  const goodBody = '#!/bin/sh\necho 1.5.30\n';
+  const goodSha = sha512Hex(goodBody);
+  let mode = 'bad-version';
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      res.end(
+        JSON.stringify({
+          version: '1.5.30',
+          url: `${baseUrl()}/binary`,
+          sha512: mode === 'sha-mismatch' ? goodSha : badSha,
+        }),
+      );
+    } else if (req.url === '/binary') {
+      res.end(mode === 'sha-mismatch' ? 'corrupted' : badBody);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+
+  try {
+    await assert.rejects(
+      ensureAgyInstalled({
+        dataRoot,
+        minVersion: '1.5.19',
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: '' },
+        manifestBaseUrl: mock.getBaseUrl(),
+      }),
+      /Version check failed|Installed binary version/,
+    );
+    assert.equal(await runBinaryVersion(managedPath), '1.5.18');
+    assert.equal(await readManagedAgyVersion(managedPath), null);
+
+    mode = 'sha-mismatch';
+    await assert.rejects(
+      ensureAgyInstalled({
+        dataRoot,
+        minVersion: '1.5.19',
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: '' },
+        manifestBaseUrl: mock.getBaseUrl(),
+      }),
+      /SHA-512 mismatch/,
+    );
+    assert.equal(await runBinaryVersion(managedPath), '1.5.18');
+  } finally {
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 15: updateManagedAgy skips when auto-update is explicitly disabled
+await runTest('updateManagedAgy skips disabled', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  try {
+    for (const value of ['true', '1', 'YES']) {
+      const result = await updateManagedAgy({
+        dataRoot,
+        platform: 'darwin',
+        env: { PATH: '', AGY_CLI_DISABLE_AUTO_UPDATE: value },
+      });
+      assert.deepEqual(result, { status: 'skipped', reason: 'disabled' });
+    }
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 16: updateManagedAgy never touches a non-managed active binary
+await runTest('updateManagedAgy skips not_managed', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.30\n', { mode: 0o755 });
+  try {
+    const result = await updateManagedAgy({
+      dataRoot,
+      platform: 'darwin',
+      env: { PATH: '' },
+      activeBinaryPath: '/usr/local/bin/agy',
+    });
+    assert.deepEqual(result, { status: 'skipped', reason: 'not_managed' });
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 17: updateManagedAgy skips when managed binary is missing
+await runTest('updateManagedAgy skips missing_managed', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  try {
+    const result = await updateManagedAgy({
+      dataRoot,
+      platform: 'darwin',
+      env: { PATH: '' },
+    });
+    assert.deepEqual(result, { status: 'skipped', reason: 'missing_managed' });
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 18: updateManagedAgy reports up_to_date without re-downloading
+await runTest('updateManagedAgy up_to_date avoids binary download', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.30\n', { mode: 0o755 });
+
+  const binContent = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = sha512Hex(binContent);
+  let manifestRequests = 0;
+  let binaryRequests = 0;
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      manifestRequests++;
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      binaryRequests++;
+      res.end(binContent);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  try {
+    const result = await updateManagedAgy({
+      dataRoot,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { PATH: '' },
+      manifestBaseUrl: mock.getBaseUrl(),
+    });
+    assert.deepEqual(result, { status: 'up_to_date', version: '1.5.30', path: managedPath });
+    assert.equal(manifestRequests, 1);
+    assert.equal(binaryRequests, 0);
+    assert.equal(await readManagedAgyVersion(managedPath), '1.5.30');
+  } finally {
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 19: updateManagedAgy replaces binary, updates sidecar, cleans stale .old files
+await runTest('updateManagedAgy updates binary and cleans stale .old files', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.19\n', { mode: 0o755 });
+  await writeFile(`${managedPath}.version`, '1.5.19\n', 'utf8');
+  const staleOldPath = `${managedPath}.old.1700000000000`;
+  await writeFile(staleOldPath, 'old binary');
+
+  const newBody = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = sha512Hex(newBody);
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      res.end(newBody);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  try {
+    const result = await updateManagedAgy({
+      dataRoot,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { PATH: '' },
+      manifestBaseUrl: mock.getBaseUrl(),
+    });
+    assert.deepEqual(result, {
+      status: 'updated',
+      fromVersion: '1.5.19',
+      toVersion: '1.5.30',
+      path: managedPath,
+    });
+    assert.equal(await runBinaryVersion(managedPath), '1.5.30');
+    assert.equal(await readManagedAgyVersion(managedPath), '1.5.30');
+    assert.ok(!existsSync(staleOldPath));
+    const entries = await readFile(join(dataRoot, 'bin', 'agy'), 'utf8');
+    assert.ok(entries.includes('1.5.30'));
+  } finally {
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 20: updateManagedAgy failures leave existing working binary untouched
+await runTest('updateManagedAgy failures leave existing binary untouched', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.19\n', { mode: 0o755 });
+  await writeFile(`${managedPath}.version`, '1.5.19\n', 'utf8');
+
+  const badBody = '#!/bin/sh\nexit 1\n';
+  const badSha = sha512Hex(badBody);
+  const goodBody = '#!/bin/sh\necho 1.5.30\n';
+  const goodSha = sha512Hex(goodBody);
+  let mode = 'manifest-error';
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      if (mode === 'manifest-error') {
+        res.statusCode = 500;
+        res.end('nope');
+        return;
+      }
+      if (mode === 'sha-mismatch') {
+        res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary-sha`, sha512: goodSha }));
+        return;
+      }
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/bad`, sha512: badSha }));
+    } else if (req.url === '/binary-sha') {
+      res.end('corrupted');
+    } else if (req.url === '/bad') {
+      res.end(badBody);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  try {
+    const opts = {
+      dataRoot,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { PATH: '' },
+      manifestBaseUrl: mock.getBaseUrl(),
+    };
+
+    let result = await updateManagedAgy(opts);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Manifest fetch failed/);
+    assert.equal(await runBinaryVersion(managedPath), '1.5.19');
+
+    mode = 'sha-mismatch';
+    result = await updateManagedAgy(opts);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /SHA-512 mismatch/);
+    assert.equal(await runBinaryVersion(managedPath), '1.5.19');
+
+    mode = 'bad-binary';
+    result = await updateManagedAgy(opts);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Version check failed|not valid/);
+    assert.equal(await runBinaryVersion(managedPath), '1.5.19');
+    assert.equal(await readManagedAgyVersion(managedPath), '1.5.19');
+  } finally {
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 21: periodic updater fires, is idempotent per path, and stops cleanly
+await runTest('startManagedAgyUpdater / stopManagedAgyUpdater lifecycle', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const managedPath = managedAgyBinaryPath(dataRoot, 'darwin');
+  await mkdir(join(dataRoot, 'bin'), { recursive: true });
+  await writeFile(managedPath, '#!/bin/sh\necho 1.5.30\n', { mode: 0o755 });
+  await writeFile(`${managedPath}.version`, '1.5.30\n', 'utf8');
+  const binContent = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = sha512Hex(binContent);
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/darwin_arm64.json') {
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      res.end(binContent);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  const baseOpts = {
+    dataRoot,
+    platform: 'darwin',
+    arch: 'arm64',
+    env: { PATH: '' },
+    manifestBaseUrl: mock.getBaseUrl(),
+    initialDelayMs: 20,
+    intervalMs: 30,
+  };
+  let h1;
+  let h2;
+  try {
+    const results1 = [];
+    h1 = startManagedAgyUpdater({ ...baseOpts, onResult: (r) => results1.push(r) });
+    await waitFor(() => results1.length >= 1, 1500);
+    assert.ok(results1.every((r) => r.status === 'up_to_date'));
+
+    const results2 = [];
+    h2 = startManagedAgyUpdater({ ...baseOpts, onResult: (r) => results2.push(r) });
+    await waitFor(() => results2.length >= 2, 1500);
+    assert.ok(results2.every((r) => r.status === 'up_to_date'));
+
+    await sleep(40);
+    const count1 = results1.length;
+    await sleep(100);
+    assert.equal(results1.length, count1, 'replaced updater must not keep firing');
+
+    h2.stop();
+    await sleep(40);
+    const count2 = results2.length;
+    await sleep(120);
+    assert.equal(results2.length, count2, 'stopped updater must not fire again');
+
+    const results3 = [];
+    startManagedAgyUpdater({ ...baseOpts, onResult: (r) => results3.push(r) });
+    await waitFor(() => results3.length >= 1, 1500);
+    stopManagedAgyUpdater();
+    await sleep(40);
+    const count3 = results3.length;
+    await sleep(120);
+    assert.equal(results3.length, count3, 'stopManagedAgyUpdater() must stop all handles');
+  } finally {
+    h1?.stop();
+    h2?.stop();
+    stopManagedAgyUpdater(dataRoot, 'darwin');
+    await mock.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+function makeStatefulSpawn({ initialVersion, updatedVersion, updateExit }) {
+  let version = initialVersion;
+  const calls = [];
+  const spawnFn = (cmd, args, opts) => {
+    calls.push({ cmd, args: args ? [...args] : [], opts });
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    setTimeout(() => {
+      if (args?.[0] === 'update') {
+        if (updateExit === 0) version = updatedVersion;
+        proc.emit('close', updateExit);
+      } else if (args?.[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from(`agy ${version}\n`));
+        proc.emit('close', 0);
+      } else {
+        proc.emit('close', 1);
+      }
+    }, 0);
+    return proc;
+  };
+  return { spawnFn, calls };
+}
+
+// Test 22: freshenAgyBinary self-updates outdated system binary
+await runTest('freshenAgyBinary upgrades system binary via agy update', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+  const env = { PATH: '' };
+  const { spawnFn, calls } = makeStatefulSpawn({
+    initialVersion: '1.5.18',
+    updatedVersion: '1.5.30',
+    updateExit: 0,
+  });
+  let fetchCalls = 0;
+  try {
+    const resolution = await freshenAgyBinary(
+      { path: '/fake/system/agy', version: '1.5.18', source: 'system' },
+      {
+        dataRoot,
+        minVersion: '1.5.19',
+        platform: 'darwin',
+        arch: 'arm64',
+        env,
+        spawnFn,
+        updateTimeoutMs: 1234,
+        fetchFn: async () => {
+          fetchCalls++;
+          throw new Error('manifest should not be fetched');
+        },
+      },
+    );
+    assert.deepEqual(resolution, { path: '/fake/system/agy', version: '1.5.30', source: 'system' });
+    assert.equal(fetchCalls, 0);
+    const updateCall = calls.find((c) => c.args[0] === 'update');
+    assert.ok(updateCall, 'expected agy update spawn');
+    assert.equal(updateCall.cmd, '/fake/system/agy');
+    assert.equal(updateCall.opts.windowsHide, true);
+    assert.equal(updateCall.opts.timeout, 1234);
+    assert.deepEqual(updateCall.opts.env, env);
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// Test 23: freshenAgyBinary falls back to managed install when system update fails or is disabled
+await runTest('freshenAgyBinary falls back to managed install', async () => {
+  const binContent = '#!/bin/sh\necho 1.5.30\n';
+  const sha512 = sha512Hex(binContent);
+  const mock = await startMockServer((req, res, baseUrl) => {
+    if (req.url === '/manifests/linux_amd64.json') {
+      res.end(JSON.stringify({ version: '1.5.30', url: `${baseUrl()}/binary`, sha512 }));
+    } else if (req.url === '/binary') {
+      res.end(binContent);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  const roots = [];
+  try {
+    for (const scenario of [
+      { label: 'update-fails', env: { PATH: '' }, expectUpdate: true },
+      { label: 'disabled', env: { PATH: '', AGY_CLI_DISABLE_AUTO_UPDATE: '1' }, expectUpdate: false },
+    ]) {
+      const dataRoot = await mkdtemp(join(tmpdir(), 'agy-data-'));
+      roots.push(dataRoot);
+      const managedPath = managedAgyBinaryPath(dataRoot, 'linux');
+      const { spawnFn, calls } = makeStatefulSpawn({
+        initialVersion: '1.5.18',
+        updatedVersion: '1.5.30',
+        updateExit: 1,
+      });
+      const baseSpawn = spawnFn;
+      const wrappedSpawn = (cmd, args, opts) => {
+        if (args?.[0] === '--version' && typeof cmd === 'string' && (cmd.includes('.new.') || cmd === managedPath)) {
+          const proc = new EventEmitter();
+          proc.stdout = new EventEmitter();
+          proc.stderr = new EventEmitter();
+          proc.kill = () => {};
+          calls.push({ cmd, args: [...args], opts });
+          setTimeout(() => {
+            proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'));
+            proc.emit('close', 0);
+          }, 0);
+          return proc;
+        }
+        return baseSpawn(cmd, args, opts);
+      };
+      const resolution = await freshenAgyBinary(
+        { path: '/fake/system/agy', version: '1.5.18', source: 'system' },
+        {
+          dataRoot,
+          minVersion: '1.5.19',
+          platform: 'linux',
+          arch: 'x64',
+          env: scenario.env,
+          spawnFn: wrappedSpawn,
+          manifestBaseUrl: mock.getBaseUrl(),
+        },
+      );
+      assert.equal(resolution.source, 'managed', scenario.label);
+      assert.equal(resolution.version, '1.5.30', scenario.label);
+      assert.equal(resolution.path, managedPath, scenario.label);
+      const updateCalls = calls.filter((c) => c.args[0] === 'update');
+      assert.equal(updateCalls.length, scenario.expectUpdate ? 1 : 0, scenario.label);
+    }
+  } finally {
+    await mock.close();
     for (const root of roots) await rm(root, { recursive: true, force: true });
   }
 });

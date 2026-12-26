@@ -1,12 +1,14 @@
 import { compareSemver, MIN_AGY_VERSION } from '../oauth/providers/antigravityUsage.js';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, withAgyAutoUpdateDisabled } from './acpClient.js';
 
 export const DEFAULT_AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
+export const DEFAULT_AGY_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const DEFAULT_AGY_UPDATE_INITIAL_DELAY_MS = 60_000;
 export type AgyInstallStage = 'checking' | 'downloading' | 'verifying' | 'extracting' | 'ready';
 export type AgyBinaryResolution = { path: string; version: string; source: 'override' | 'managed' | 'system' };
 export type ResolveAgyOptions = {
@@ -26,8 +28,26 @@ export type EnsureAgyInstalledOptions = ResolveAgyOptions & {
   onProgress?: (stage: AgyInstallStage, message: string) => void;
   extractTarGz?: (archivePath: string, destDir: string) => Promise<void>;
 };
+export type ManagedAgyUpdateResult =
+  | { status: 'updated'; fromVersion: string | null; toVersion: string; path: string }
+  | { status: 'up_to_date'; version: string; path: string }
+  | { status: 'skipped'; reason: 'disabled' | 'not_managed' | 'missing_managed' | 'in_flight' }
+  | { status: 'failed'; error: string };
+export type UpdateManagedAgyOptions = EnsureAgyInstalledOptions & {
+  activeBinaryPath?: string;
+  minVersion?: string;
+};
+export type ManagedAgyUpdaterHandle = {
+  stop: () => void;
+  checkNow: () => Promise<ManagedAgyUpdateResult>;
+};
+export type FreshenAgyBinaryOptions = EnsureAgyInstalledOptions & {
+  updateTimeoutMs?: number;
+};
 
 const installPromises = new Map<string, Promise<AgyBinaryResolution>>();
+const updatePromises = new Map<string, Promise<ManagedAgyUpdateResult>>();
+const managedAgyUpdaters = new Map<string, ManagedAgyUpdaterHandle>();
 
 /**
  * Build the `agy --version` child environment from process.env (never a bare
@@ -41,6 +61,93 @@ function agyVersionCheckEnv(overrideEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
     return { ...process.env, [AGY_DISABLE_AUTO_UPDATE_ENV]: explicit };
   }
   return withAgyAutoUpdateDisabled(process.env);
+}
+
+export function isAgyAutoUpdateDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[AGY_DISABLE_AUTO_UPDATE_ENV];
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true' || normalized === 'yes';
+}
+
+export async function readManagedAgyVersion(binaryPath: string): Promise<string | null> {
+  try {
+    const raw = await readFile(`${binaryPath}.version`, 'utf8');
+    const text = raw.trim();
+    if (!/^\d+\.\d+\.\d+$/.test(text)) return null;
+    return parseAgyVersionOutput(text) ?? text;
+  } catch {
+    return null;
+  }
+}
+
+async function writeManagedAgyVersionBestEffort(binaryPath: string, version: string): Promise<void> {
+  try {
+    await writeFile(`${binaryPath}.version`, `${version}\n`, 'utf8');
+  } catch {}
+}
+
+async function cleanupOldAgyBinaries(destPath: string): Promise<void> {
+  const dir = dirname(destPath);
+  const prefix = `${basename(destPath)}.old.`;
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith(prefix)) {
+        await rm(join(dir, entry.name), { force: true, recursive: true }).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+async function replaceAgyBinary(tempDest: string, destPath: string, platform: NodeJS.Platform): Promise<void> {
+  try {
+    await rename(tempDest, destPath);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (platform !== 'win32' || !code || !['EPERM', 'EBUSY', 'EACCES'].includes(code)) {
+      throw err;
+    }
+  }
+  const oldPath = `${destPath}.old.${Date.now()}`;
+  let movedAside = false;
+  try {
+    if (existsSync(destPath)) {
+      await rename(destPath, oldPath);
+      movedAside = true;
+    }
+    await rename(tempDest, destPath);
+  } catch (err) {
+    if (movedAside && !existsSync(destPath)) {
+      await rename(oldPath, destPath).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function probeAgyVersion(
+  binaryPath: string,
+  spawnFn: typeof spawn,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const { stdout } = await new Promise<{ stdout: string }>((resolvePromise, reject) => {
+    const proc = spawnFn(binaryPath, ['--version'], { windowsHide: true, timeout: 10000, signal, env });
+    let stdout = '';
+    proc.stdout.on('data', (chunk) => (stdout += chunk.toString()));
+    proc.on('close', (code) => (code === 0 ? resolvePromise({ stdout }) : reject(new Error('Version check failed'))));
+    proc.on('error', reject);
+  });
+  return parseAgyVersionOutput(stdout);
+}
+
+function hasInFlightInstall(managedPath: string): boolean {
+  const prefix = `${managedPath}:`;
+  for (const key of installPromises.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
 }
 
 export function parseAgyVersionOutput(stdout: string): string | null {
@@ -237,32 +344,32 @@ export async function ensureAgyInstalled(opts: EnsureAgyInstalledOptions): Promi
 
         const destPath = managedPath;
         const tempDest = `${destPath}.new.${Date.now()}`;
-        await rename(archivePath, tempDest);
-        await rename(tempDest, destPath);
+        try {
+          await rename(archivePath, tempDest);
 
-        if (platform !== 'win32') {
-          await chmod(destPath, 0o755);
-        }
-        if (platform === 'darwin') {
-          try {
-            spawnFn('xattr', ['-d', 'com.apple.quarantine', destPath], { windowsHide: true }).on('error', () => {});
-          } catch {}
-        }
+          if (platform !== 'win32') {
+            await chmod(tempDest, 0o755);
+          }
+          if (platform === 'darwin') {
+            try {
+              spawnFn('xattr', ['-d', 'com.apple.quarantine', tempDest], { windowsHide: true }).on('error', () => {});
+            } catch {}
+          }
 
-        const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) => {
-          const proc = spawnFn(destPath, ['--version'], { windowsHide: true, env: agyVersionCheckEnv(opts.env) });
-          let stdout = '';
-          proc.stdout.on('data', (chunk) => (stdout += chunk.toString()));
-          proc.on('close', (code) => (code === 0 ? resolve({ stdout }) : reject(new Error('Version check failed'))));
-          proc.on('error', reject);
-        });
-        const version = parseAgyVersionOutput(stdout);
-        if (!version || compareSemver(version, minVersion) < 0) {
-          throw new Error(`Installed binary version ${version} < required ${minVersion}`);
-        }
+          const version = await probeAgyVersion(tempDest, spawnFn, agyVersionCheckEnv(opts.env), signal);
+          if (!version || compareSemver(version, minVersion) < 0) {
+            throw new Error(`Installed binary version ${version} < required ${minVersion}`);
+          }
 
-        onProgress?.('ready', `Installed agy ${version} at ${destPath}`);
-        return { path: destPath, version, source: 'managed' as const };
+          await cleanupOldAgyBinaries(destPath);
+          await replaceAgyBinary(tempDest, destPath, platform);
+          await writeManagedAgyVersionBestEffort(destPath, version);
+
+          onProgress?.('ready', `Installed agy ${version} at ${destPath}`);
+          return { path: destPath, version, source: 'managed' as const };
+        } finally {
+          await rm(tempDest, { force: true }).catch(() => {});
+        }
       } finally {
         await rm(stagingDir, { recursive: true, force: true });
       }
@@ -278,6 +385,277 @@ export async function ensureAgyInstalled(opts: EnsureAgyInstalledOptions): Promi
   } finally {
     installPromises.delete(installKey);
   }
+}
+
+export async function updateManagedAgy(opts: UpdateManagedAgyOptions): Promise<ManagedAgyUpdateResult> {
+  const {
+    dataRoot,
+    minVersion = MIN_AGY_VERSION,
+    platform = process.platform,
+    arch = process.arch,
+    isMusl = false,
+    manifestBaseUrl = DEFAULT_AGY_MANIFEST_BASE_URL,
+    fetchFn = globalThis.fetch,
+    spawnFn = spawn,
+    extractTarGz = defaultExtractTarGz,
+    signal,
+    activeBinaryPath,
+    env,
+  } = opts;
+
+  const managedPath = managedAgyBinaryPath(dataRoot, platform);
+
+  if (updatePromises.has(managedPath) || hasInFlightInstall(managedPath)) {
+    return { status: 'skipped', reason: 'in_flight' };
+  }
+  if (isAgyAutoUpdateDisabled(env ?? process.env)) {
+    return { status: 'skipped', reason: 'disabled' };
+  }
+  if (activeBinaryPath && resolve(activeBinaryPath) !== resolve(managedPath)) {
+    return { status: 'skipped', reason: 'not_managed' };
+  }
+  if (!existsSync(managedPath)) {
+    return { status: 'skipped', reason: 'missing_managed' };
+  }
+
+  const updatePromise = (async (): Promise<ManagedAgyUpdateResult> => {
+    let stagingDir: string | null = null;
+    let tempDest: string | null = null;
+    try {
+      await cleanupOldAgyBinaries(managedPath);
+
+      let currentVersion = await readManagedAgyVersion(managedPath);
+      if (!currentVersion) {
+        try {
+          currentVersion = await probeAgyVersion(managedPath, spawnFn, agyVersionCheckEnv(opts.env), signal);
+        } catch {
+          currentVersion = null;
+        }
+      }
+
+      const platformKey = resolveAgyPlatformKey(platform, arch, isMusl);
+      const manifestUrl = `${manifestBaseUrl}/manifests/${platformKey}.json`;
+      const manifestResp = await fetchFn(manifestUrl, { signal });
+      if (!manifestResp.ok) throw new Error(`Manifest fetch failed: ${manifestResp.status}`);
+      const manifest = await manifestResp.json();
+
+      if (
+        typeof manifest?.version !== 'string' ||
+        manifest.version.trim().length === 0 ||
+        typeof manifest?.url !== 'string' ||
+        manifest.url.length === 0 ||
+        typeof manifest?.sha512 !== 'string' ||
+        !/^[a-f0-9]{128}$/.test(manifest.sha512)
+      ) {
+        throw new Error('Invalid manifest format');
+      }
+      if (!isAllowedAgyDownloadUrl(manifest.url, manifestBaseUrl)) {
+        throw new Error(`Disallowed download URL: ${manifest.url}`);
+      }
+
+      if (currentVersion && compareSemver(manifest.version, currentVersion) <= 0) {
+        await writeManagedAgyVersionBestEffort(managedPath, currentVersion);
+        return { status: 'up_to_date', version: currentVersion, path: managedPath };
+      }
+
+      stagingDir = await mkdtemp(join(dataRoot, 'bin', '.staging-'));
+      const archivePath = join(stagingDir, 'download');
+      const downloadResp = await fetchFn(manifest.url, { signal });
+      if (!downloadResp.ok) throw new Error(`Binary download failed: ${downloadResp.status}`);
+      if (!downloadResp.body) throw new Error('No response body');
+
+      const hash = createHash('sha512');
+      const fh = await open(archivePath, 'w');
+      try {
+        for await (const chunk of downloadResp.body as unknown as AsyncIterable<Uint8Array>) {
+          await fh.write(chunk);
+          hash.update(chunk);
+        }
+      } finally {
+        await fh.close();
+      }
+
+      const actualSha512 = hash.digest('hex');
+      if (actualSha512 !== manifest.sha512) {
+        throw new Error(`SHA-512 mismatch: expected ${manifest.sha512}, got ${actualSha512}`);
+      }
+
+      if (manifest.url.endsWith('.tar.gz') || manifest.url.endsWith('.tgz')) {
+        const extractedDir = join(stagingDir, 'extracted');
+        await mkdir(extractedDir, { recursive: true });
+        await extractTarGz(archivePath, extractedDir);
+        const files = await findBinaryInDir(extractedDir);
+        if (files.length === 0) throw new Error('No binary found in archive');
+        await rename(files[0], archivePath);
+      }
+
+      tempDest = `${managedPath}.new.${Date.now()}`;
+      await rename(archivePath, tempDest);
+
+      if (platform !== 'win32') {
+        await chmod(tempDest, 0o755);
+      }
+      if (platform === 'darwin') {
+        try {
+          spawnFn('xattr', ['-d', 'com.apple.quarantine', tempDest], { windowsHide: true }).on('error', () => {});
+        } catch {}
+      }
+
+      const installedVersion = await probeAgyVersion(tempDest, spawnFn, agyVersionCheckEnv(opts.env), signal);
+      if (
+        !installedVersion ||
+        compareSemver(installedVersion, minVersion) < 0 ||
+        compareSemver(installedVersion, manifest.version) < 0
+      ) {
+        throw new Error(`Installed binary version ${installedVersion} is not valid for manifest ${manifest.version}`);
+      }
+
+      await cleanupOldAgyBinaries(managedPath);
+      await replaceAgyBinary(tempDest, managedPath, platform);
+      tempDest = null;
+      await writeManagedAgyVersionBestEffort(managedPath, installedVersion);
+
+      return {
+        status: 'updated',
+        fromVersion: currentVersion,
+        toVersion: installedVersion,
+        path: managedPath,
+      };
+    } catch (err) {
+      return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (tempDest) await rm(tempDest, { force: true }).catch(() => {});
+      if (stagingDir) await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+  })();
+
+  updatePromises.set(managedPath, updatePromise);
+  try {
+    return await updatePromise;
+  } finally {
+    updatePromises.delete(managedPath);
+  }
+}
+
+export function startManagedAgyUpdater(
+  opts: UpdateManagedAgyOptions & {
+    initialDelayMs?: number;
+    intervalMs?: number;
+    onResult?: (res: ManagedAgyUpdateResult) => void;
+  },
+): ManagedAgyUpdaterHandle {
+  const managedPath = managedAgyBinaryPath(opts.dataRoot, opts.platform);
+  const previous = managedAgyUpdaters.get(managedPath);
+  if (previous) previous.stop();
+
+  const initialDelayMs = opts.initialDelayMs ?? DEFAULT_AGY_UPDATE_INITIAL_DELAY_MS;
+  const intervalMs = opts.intervalMs ?? DEFAULT_AGY_UPDATE_INTERVAL_MS;
+  let stopped = false;
+  let initialTimer: ReturnType<typeof setTimeout> | undefined;
+  let intervalTimer: ReturnType<typeof setInterval> | undefined;
+
+  const runCheck = async (): Promise<ManagedAgyUpdateResult> => {
+    const result = await updateManagedAgy(opts);
+    try {
+      opts.onResult?.(result);
+    } catch {}
+    return result;
+  };
+
+  const handle: ManagedAgyUpdaterHandle = {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      if (initialTimer) clearTimeout(initialTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      initialTimer = undefined;
+      intervalTimer = undefined;
+      if (managedAgyUpdaters.get(managedPath) === handle) {
+        managedAgyUpdaters.delete(managedPath);
+      }
+    },
+    checkNow: () => runCheck(),
+  };
+
+  managedAgyUpdaters.set(managedPath, handle);
+
+  initialTimer = setTimeout(() => {
+    if (stopped) return;
+    void runCheck().catch(() => {});
+    intervalTimer = setInterval(() => {
+      if (stopped) return;
+      void runCheck().catch(() => {});
+    }, intervalMs);
+    intervalTimer.unref?.();
+  }, initialDelayMs);
+  initialTimer.unref?.();
+
+  return handle;
+}
+
+export function stopManagedAgyUpdater(dataRoot?: string, platform?: NodeJS.Platform): void {
+  if (dataRoot === undefined) {
+    for (const handle of [...managedAgyUpdaters.values()]) {
+      handle.stop();
+    }
+    return;
+  }
+  const managedPath = managedAgyBinaryPath(dataRoot, platform);
+  managedAgyUpdaters.get(managedPath)?.stop();
+}
+
+function runAgySelfUpdate(
+  binaryPath: string,
+  opts: FreshenAgyBinaryOptions,
+): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(ok);
+    };
+    try {
+      const proc = opts.spawnFn
+        ? opts.spawnFn(binaryPath, ['update'], {
+            windowsHide: true,
+            timeout: opts.updateTimeoutMs ?? 30_000,
+            signal: opts.signal,
+            env: opts.env ?? process.env,
+          })
+        : spawn(binaryPath, ['update'], {
+            windowsHide: true,
+            timeout: opts.updateTimeoutMs ?? 30_000,
+            signal: opts.signal,
+            env: opts.env ?? process.env,
+          });
+      proc.on('error', () => finish(false));
+      proc.on('close', (code) => finish(code === 0));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+export async function freshenAgyBinary(
+  found: { path: string; version: string | null; source: 'override' | 'managed' | 'system' },
+  opts: FreshenAgyBinaryOptions,
+): Promise<AgyBinaryResolution> {
+  const { updateTimeoutMs: _updateTimeoutMs, ...ensureOpts } = opts;
+  const minVersion = opts.minVersion ?? MIN_AGY_VERSION;
+  const spawnFn = opts.spawnFn ?? spawn;
+
+  if (found.source === 'system' && !isAgyAutoUpdateDisabled(opts.env ?? process.env)) {
+    await runAgySelfUpdate(found.path, { ...opts, spawnFn });
+    try {
+      const newVersion = await probeAgyVersion(found.path, spawnFn, agyVersionCheckEnv(opts.env), opts.signal);
+      if (newVersion && compareSemver(newVersion, minVersion) >= 0) {
+        return { path: found.path, version: newVersion, source: 'system' };
+      }
+    } catch {}
+  }
+
+  return ensureAgyInstalled({ ...ensureOpts, agyPath: undefined });
 }
 
 async function findBinaryInDir(dir: string, depth = 0): Promise<string[]> {
