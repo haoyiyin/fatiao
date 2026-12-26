@@ -12,6 +12,9 @@ import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
 import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
 import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
 import { withAgyAutoUpdateDisabled } from '../../acp/acpClient.js'
+import { readMadeAcpSessionIds } from '../../acp/acpHistoryGc.js'
+import { quietAcpSummariesFile } from '../../acp/acpQuietSummaries.js'
+import { resolveAgyDataDir } from '../../acp/acpWorkspace.js'
 import type { AcpSessionPool } from '../../acp/acpSessionPool.js'
 import type {
   OAuthAdapterContext,
@@ -74,6 +77,18 @@ export function createAntigravityAcpAdapter(opts?: {
       throw new Error('Antigravity ACP requires a resolved dataRoot')
     }
     return root
+  }
+
+  async function quietAgySummariesBeforeCommand(dataRoot: string): Promise<void> {
+    try {
+      const agyDataDir = resolveAgyDataDir(process.env)
+      const trackedIds = await readMadeAcpSessionIds(dataRoot)
+      if (agyDataDir && trackedIds.size > 0) {
+        await quietAcpSummariesFile(agyDataDir, { onlySessionIds: trackedIds }).catch(() => {})
+      }
+    } catch {
+      // Best-effort pre-spawn quieting must never break the CLI command.
+    }
   }
 
   function formatInstallProgress(stage: AgyInstallStage, message: string): string {
@@ -282,6 +297,7 @@ export function createAntigravityAcpAdapter(opts?: {
       }
 
       try {
+        await quietAgySummariesBeforeCommand(dataRoot)
         loginProc = spawnFn(binaryPath, ['acp', '--login'], {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
@@ -439,6 +455,7 @@ export function createAntigravityAcpAdapter(opts?: {
             abortCtrl.abort(new Error(sanitizeOAuthError('Timeout exchanging auth code (60s)')))
           }, 60_000)
 
+          await quietAgySummariesBeforeCommand(dataRoot)
           const exchangeOutput = await runAgyCommand(
             binaryPath,
             ['acp', '--code', extractedCode],
@@ -511,6 +528,7 @@ export function createAntigravityAcpAdapter(opts?: {
       const effectiveCred = cred ?? await store?.read('google-antigravity-acp')
       if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
       const binaryPath = await ensureAgyBinary(dataRoot, ctx.signal)
+      await quietAgySummariesBeforeCommand(dataRoot)
 
       const fallbackArgs = ['-p', '/usage', '--output-format', 'json']
       let output: AgyCommandOutput
@@ -564,6 +582,7 @@ export function createAntigravityAcpAdapter(opts?: {
       try {
         const dataRoot = resolveDataRoot(ctx)
         const binaryPath = await ensureAgyBinary(dataRoot, ctx?.signal)
+        await quietAgySummariesBeforeCommand(dataRoot)
         const output = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 25_000, 524_288)
         const parsed = parseAntigravityModelsOutput(output.stdout.join('\n'))
         if (parsed.length > 0) return parsed

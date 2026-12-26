@@ -31,6 +31,7 @@ export type AcpStdioClientOptions = {
   includeDefaultCustomizations?: boolean;
   logFilePath?: string;
   onPermissionDenied?: (toolCall: any) => void;
+  isExtraToolCallAllowed?: (toolCall: any) => boolean;
   onSessionUpdate?: AcpSessionUpdateHandler;
 };
 
@@ -208,6 +209,7 @@ export class AcpStdioClient {
     | ((toolCall: any) => void)
     | undefined;
   private allowedToolNames = new Set<string>();
+  private extraToolCallAllowed: ((toolCall: any) => boolean) | null = null;
 
   private pending = new Map<number, PendingRequest>();
   private nextId = 1;
@@ -223,6 +225,8 @@ export class AcpStdioClient {
     this.killTreeFn = opts.killTreeFn ?? killProcessTree;
     this.allowedMcpServerName = opts.allowedMcpServerName ?? ACP_MCP_SERVER_NAME;
     this.onPermissionDenied = opts.onPermissionDenied;
+    this.extraToolCallAllowed =
+      typeof opts.isExtraToolCallAllowed === 'function' ? opts.isExtraToolCallAllowed : null;
     this.onSessionUpdate = opts.onSessionUpdate ?? ((): void => {});
 
     const defaultArgs =
@@ -278,6 +282,15 @@ export class AcpStdioClient {
       if (trimmed.length > 0) next.add(trimmed);
     }
     this.allowedToolNames = next;
+  }
+
+  /**
+   * Narrowly-scoped extra allowance evaluated in the permission gate for
+   * non-MCP tool calls (e.g. own-session spilled-output reads). Pass `null`
+   * to restore deny-all-builtins behaviour.
+   */
+  setExtraToolCallAllowed(fn: ((toolCall: any) => boolean) | null): void {
+    this.extraToolCallAllowed = typeof fn === 'function' ? fn : null;
   }
 
   private handleStdout(chunk: Buffer): void {
@@ -392,8 +405,16 @@ export class AcpStdioClient {
     const isMcpTool =
       candidates.some(isMcpCandidate) ||
       this.isWrappedMcpToolAllowed(toolCall, prefix, eagerPrefix);
+    let isExtraAllowed = false;
+    if (!isMcpTool && this.extraToolCallAllowed) {
+      try {
+        isExtraAllowed = Boolean(this.extraToolCallAllowed(toolCall));
+      } catch {
+        isExtraAllowed = false;
+      }
+    }
 
-    if (isMcpTool) {
+    if (isMcpTool || isExtraAllowed) {
       const allow = options.find(isAllowedTool);
       const optionId = optionIdOf(allow);
       if (optionId !== undefined) {

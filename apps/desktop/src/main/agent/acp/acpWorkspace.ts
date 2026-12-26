@@ -59,6 +59,7 @@ export function buildAcpToolGateScript(serverName: string): string {
   const serverLiteral = JSON.stringify(serverName);
   return `'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 
 const SERVER_NAME = ${serverLiteral};
 const allowed = process.argv.slice(2);
@@ -95,10 +96,153 @@ const matchesPattern = (pattern) => {
   return name === pattern;
 };
 
+const SPILLED_CONV_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SPILLED_STEP_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SPILLED_PATH_KEYS = new Set([
+  'Path', 'path', 'AbsolutePath', 'absolute_path', 'file_path', 'FilePath', 'TargetFile', 'file'
+]);
+const SPILLED_INT_KEYS = new Set([
+  'StartLine', 'EndLine', 'start_line', 'end_line', 'offset', 'limit', 'ByteOffset', 'byte_offset'
+]);
+const SPILLED_STRING_KEYS = new Set(['toolSummary', 'summary']);
+
+function resolveSpilledAgyDir() {
+  for (const candidate of [process.env.AGY_GEMINI_DIR, process.env.GEMINI_DIR]) {
+    if (typeof candidate === 'string' && candidate.length > 0 && path.isAbsolute(candidate)) {
+      return path.join(candidate, 'antigravity-cli');
+    }
+  }
+  const home = process.env.HOME || process.env.USERPROFILE;
+  if (typeof home !== 'string' || home.length === 0 || !path.isAbsolute(home)) return null;
+  return path.join(home, '.gemini', 'antigravity-cli');
+}
+
+function decodeSpilledPathArg(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  let candidate = value;
+  const isUri =
+    candidate.startsWith('file://localhost/') || candidate.startsWith('file:///');
+  if (isUri) {
+    if (/[?#\\r\\n]/.test(candidate)) return null;
+    if (/%(?:00|2e|2f|5c|25)/i.test(candidate)) return null;
+    let rest = candidate.startsWith('file://localhost/')
+      ? candidate.slice('file://localhost/'.length)
+      : candidate.slice('file:///'.length);
+    try {
+      rest = decodeURIComponent(rest);
+    } catch {
+      return null;
+    }
+    candidate = rest.indexOf('/') === 0 ? rest : '/' + rest;
+  }
+  if (process.platform === 'win32') {
+    if (/^\\/[A-Za-z]:[\\\\/]/.test(candidate)) candidate = candidate.slice(1);
+    candidate = candidate.replace(/\\//g, '\\\\');
+    if (/^[a-z]:\\\\/.test(candidate)) candidate = candidate[0].toUpperCase() + candidate.slice(1);
+  }
+  if (/[\\x00\\r\\n]/.test(candidate)) return null;
+  if (!path.isAbsolute(candidate)) return null;
+  if (candidate.split(/[\\\\/]/).indexOf('..') >= 0) return null;
+  return candidate;
+}
+
+function spilledPathAllowed(rawValue, convId, agyDir) {
+  const candidate = decodeSpilledPathArg(rawValue);
+  if (!candidate) return false;
+  let resolvedAgy = null;
+  let realAgy = null;
+  try { resolvedAgy = path.resolve(agyDir); } catch { resolvedAgy = null; }
+  try { realAgy = fs.realpathSync(agyDir); } catch { realAgy = null; }
+  if (!resolvedAgy && !realAgy) return false;
+
+  let matchedStep = null;
+  for (const base of [resolvedAgy, realAgy]) {
+    if (!base) continue;
+    const prefix = path.join(base, 'brain', convId, '.system_generated', 'steps') + path.sep;
+    if (!candidate.startsWith(prefix)) continue;
+    const rest = candidate.slice(prefix.length);
+    const parts = rest.split(/[\\\\/]/);
+    if (parts.length !== 2) continue;
+    const step = parts[0];
+    const filename = parts[1];
+    if (!SPILLED_STEP_RE.test(step) || filename !== 'output.txt') continue;
+    matchedStep = step;
+    break;
+  }
+  if (!matchedStep || !realAgy) return false;
+
+  try {
+    let current = realAgy;
+    for (const segment of ['brain', convId, '.system_generated', 'steps', matchedStep]) {
+      current = path.join(current, segment);
+      const st = fs.lstatSync(current);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    }
+    const filePath = path.join(current, 'output.txt');
+    const fileStat = fs.lstatSync(filePath);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) return false;
+    const expectedRealFile = fs.realpathSync(filePath);
+    return fs.realpathSync(candidate) === expectedRealFile;
+  } catch {
+    return false;
+  }
+}
+
+function spilledReadAllowed(toolName, hookInput, toolArgs) {
+  if (toolName !== 'read_file' && toolName !== 'view_file') return false;
+  const convId = hookInput && typeof hookInput === 'object' ? hookInput.conversationId : undefined;
+  if (typeof convId !== 'string' || !SPILLED_CONV_RE.test(convId)) return false;
+  const agyDir = resolveSpilledAgyDir();
+  if (!agyDir) return false;
+  if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) return false;
+  const keys = Object.keys(toolArgs);
+  if (keys.length === 0) return false;
+  const pathValues = [];
+  const seenLower = new Set();
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (seenLower.has(lower)) return false;
+    seenLower.add(lower);
+    if (SPILLED_PATH_KEYS.has(key)) {
+      const value = toolArgs[key];
+      if (typeof value !== 'string' || value.length === 0) return false;
+      pathValues.push(value);
+      continue;
+    }
+    if (SPILLED_INT_KEYS.has(key)) {
+      const value = toolArgs[key];
+      if (typeof value !== 'number' || !Number.isInteger(value)) return false;
+      continue;
+    }
+    if (SPILLED_STRING_KEYS.has(key)) {
+      if (typeof toolArgs[key] !== 'string') return false;
+      continue;
+    }
+    if (key === 'view_range') {
+      const value = toolArgs[key];
+      if (
+        !Array.isArray(value) ||
+        value.length !== 2 ||
+        !value.every((n) => typeof n === 'number' && Number.isInteger(n))
+      ) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  if (pathValues.length === 0) return false;
+  for (const pathValue of pathValues) {
+    if (!spilledPathAllowed(pathValue, convId, agyDir)) return false;
+  }
+  return true;
+}
+
 const allowedByPattern = name.length > 0 && allowed.some(matchesPattern);
 const allowedMcpCall =
   name === 'call_mcp_tool' && typeof server === 'string' && server === SERVER_NAME;
-const allow = name.length > 0 && (allowedByPattern || allowedMcpCall);
+const allowedSpilledRead = spilledReadAllowed(name, input, args);
+const allow = name.length > 0 && (allowedByPattern || allowedMcpCall || allowedSpilledRead);
 
 if (allow) {
   process.stdout.write(JSON.stringify({ decision: 'allow' }));

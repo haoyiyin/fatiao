@@ -99,6 +99,22 @@ async function writeStateAtomic(stateFile: string, state: AcpMadeSessionsState):
   }
 }
 
+export async function readMadeAcpSessionIds(dataRoot: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  if (typeof dataRoot !== 'string' || dataRoot.length === 0) return ids;
+  try {
+    const raw = await readFile(join(dataRoot, ACP_MADE_SESSIONS_FILE), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !isRecord(parsed.sessions)) return ids;
+    for (const sessionId of Object.keys(parsed.sessions)) {
+      if (SESSION_ID_RE.test(sessionId)) ids.add(sessionId);
+    }
+  } catch {
+    // Missing/corrupt state is treated as no recorded sessions.
+  }
+  return ids;
+}
+
 export async function recordMadeAcpSession(
   stateFile: string,
   sessionId: string,
