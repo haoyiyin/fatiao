@@ -223,6 +223,11 @@ type TurnSegment = {
   content: string;
   contentRetryStripper: AcpRetryBannerStripper;
   toolCalls: CapturedToolCall[];
+  readyLateToolResults?: Array<{
+    callId: string;
+    toolName: string;
+    result: { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+  }>;
   usageRaw: AcpRawUsage | null;
   error?: Error;
   cancelled: boolean;
@@ -2541,6 +2546,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     for (const timer of turn.deferredTimers.values()) clearTimeout(timer);
     turn.deferredTimers.clear();
     turn.lateResultWaiter = null;
+    const readyLate = turn.deferredTracker.takeReadyLateResults();
+    if (seg && readyLate.length > 0) {
+      seg.readyLateToolResults = readyLate;
+    }
     turn.deferredTracker.clear();
     turn.resolveSettle();
     if (entry.activeTurn === turn) {
@@ -3625,6 +3634,20 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           if (seg.toolCalls.length > 0) {
             // Suspended tool batch (or turn ended with tool calls).
             break;
+          }
+          if (
+            seg.readyLateToolResults &&
+            seg.readyLateToolResults.length > 0 &&
+            !aggregate.cancelled &&
+            !entry.client.isClosed &&
+            Boolean(entry.acpSessionId)
+          ) {
+            lastSentBlocks = null;
+            lastCurrentTurnImageCount = 0;
+            seg = startFreshSegment([
+              { type: 'text', text: buildAcpLateToolResultsPrompt(seg.readyLateToolResults) }
+            ]);
+            continue;
           }
           if (!seg.promptSettled) {
             break;
