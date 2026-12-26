@@ -15,7 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import { getSharingSettings, sanitizeSharingExcludedModels, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../providers/shared'
-import type { OAuthModelDef, QuotaSnapshot, QuotaWindow } from '../types'
+import { OAuthCredentialExpiredError, type OAuthModelDef, type QuotaSnapshot, type QuotaWindow } from '../types'
 import {
   DEFAULT_DESKTOP_RUNTIME_POLICY,
   evaluateDesktopVersionGate,
@@ -74,6 +74,15 @@ import {
   type SharableModelMapping,
   type SharingProviderDisplayState,
 } from './types'
+
+function isCredentialSignedOutError(err: unknown): boolean {
+  if (err instanceof OAuthCredentialExpiredError) return true
+  if (err instanceof Error && err.name === 'OAuthCredentialExpiredError') return true
+  if (err instanceof Error) {
+    return /\b(not signed in|signed out|session expired|no refresh token|sign-in required|invalid refresh response)\b/i.test(err.message)
+  }
+  return false
+}
 
 export type SharingProviderSource = {
   providerId: string
@@ -1213,6 +1222,12 @@ export class SharingManager {
     }
   }
 
+  private async ensureCachedServerStatus(): Promise<boolean> {
+    if (this.cached) return true
+    await this.fetchServerStatus(true).catch(() => null)
+    return this.cached !== null
+  }
+
   private async rebuildMappings(): Promise<SharableModelMapping[]> {
     const providers = await this.deps.listProviders()
     for (const p of providers) {
@@ -1220,6 +1235,7 @@ export class SharingManager {
         this.clearProviderRuntimeState(p.providerId)
       }
     }
+    if (!this.cached) return this.mappings
     const eligible = providers.filter((p) => isEligibleProviderId(p.providerId) && p.signedIn)
     const adapters = await Promise.all(
       eligible.map(async (p) => {
@@ -1306,8 +1322,21 @@ export class SharingManager {
     if (!settings.deviceId) {
       try { this.setSettings({ deviceId: randomUUID() }) } catch {}
     }
-    const current = this.getSettings()
-    const enabled = opts?.enabled ?? current.enabled
+    let current = this.getSettings()
+    let enabled = opts?.enabled ?? current.enabled
+    if (enabled === true && !this.cached) {
+      await this.fetchServerStatus(true).catch(() => null)
+      const latest = this.getSettings()
+      current = latest
+      enabled = opts?.enabled ?? latest.enabled
+      if (!this.cached && this.mappings.length === 0 && opts?.rotateCredential !== true) {
+        throw new DesktopSyncError('Server sharing status unavailable; skipping empty capability sync', {
+          status: 0,
+          code: 'E_SHARING_STATUS_UNAVAILABLE',
+          nonRetryable: false,
+        })
+      }
+    }
     const models = enabled ? this.buildSyncModels(current) : []
     const configVersion = typeof current.configVersion === 'number' && Number.isFinite(current.configVersion) && current.configVersion >= 0
       ? Math.floor(current.configVersion)
@@ -1658,6 +1687,7 @@ export class SharingManager {
     if (this.disposed) return
     const settings = this.getSettings()
     if (settings.enabled === true) {
+      await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
       try {
         await this.sync({ enabled: true })
@@ -2420,6 +2450,7 @@ export class SharingManager {
       }
     }
     if (prunedCooldown) {
+      await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
       try {
         await this.sync({ enabled: true })
@@ -2602,6 +2633,7 @@ export class SharingManager {
       this.providerCooldowns.delete(snap.providerId)
       this.providerPoolCooldowns.delete(snap.providerId)
       this.setSettings({ pausedProviders, providerAutoPause })
+      await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
       try {
         await this.sync({ enabled: true })
@@ -2619,7 +2651,10 @@ export class SharingManager {
     }
     if (inStandby || (!avail.available && avail.reason === 'quota_exhausted')) return
     if (wasCooling === nowCooling && prevPoolKeys === nextPoolKeys) return
-    if (wasCooling && !nowCooling) await this.rebuildMappings().catch(() => {})
+    if (wasCooling && !nowCooling) {
+      await this.ensureCachedServerStatus()
+      await this.rebuildMappings().catch(() => {})
+    }
     try {
       await this.sync({ enabled: true })
     } catch (err) {
@@ -2827,34 +2862,55 @@ export class SharingManager {
     return undefined
   }
 
+  private async reconcileSyncIfNeeded(
+    settings: SharingSettings,
+    opts: { requirePriorSync: boolean; connectIfOffline: boolean },
+  ): Promise<void> {
+    if (settings.enabled !== true || this.cached === null || this.disposed || this.suspended || this.draining) return
+    const nextSig = this.syncModelsSignature(this.buildSyncModels(settings))
+    if (opts.requirePriorSync && this.lastSyncedModelsSig === null && !this.wsOpened) return
+    if (nextSig === this.lastSyncedModelsSig) return
+    try {
+      await this.sync({ enabled: true })
+      if (this.wsOpened) {
+        this.sendHeartbeat(!this.draining)
+      } else if (opts.connectIfOffline && !this.ws) {
+        void this.connect().catch(() => {})
+      }
+    } catch (err) {
+      this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   async getStatus(opts?: { refresh?: boolean }): Promise<FatiaoSharingStatusSnapshot> {
     let fatiaoSignedIn = false
-    try { const t = await this.deps.getAccessToken(); fatiaoSignedIn = !!t.accessToken } catch { fatiaoSignedIn = false }
-    if (!fatiaoSignedIn) {
+    let signedOut = false
+    let transientTokenError = false
+    try {
+      const t = await this.deps.getAccessToken()
+      if (t?.accessToken) fatiaoSignedIn = true
+      else signedOut = true
+    } catch (err) {
+      if (isCredentialSignedOutError(err)) {
+        signedOut = true
+      } else {
+        transientTokenError = true
+        fatiaoSignedIn = this.cached !== null
+      }
+    }
+    if (signedOut) {
       this.cached = null
       this.lastSyncedModelsSig = null
       this.lastError = undefined
-    } else if (opts?.refresh) {
+    } else if (!transientTokenError && opts?.refresh) {
       await this.fetchServerStatus(true).catch(() => {})
       await this.rebuildMappings().catch(() => {})
       const refreshSettings = this.getSettings()
-      if (refreshSettings.enabled === true && this.cached !== null && !this.disposed && !this.suspended && !this.draining) {
-        const nextSig = this.syncModelsSignature(this.buildSyncModels(refreshSettings))
-        if (nextSig !== this.lastSyncedModelsSig) {
-          try {
-            await this.sync({ enabled: true })
-            if (this.wsOpened) {
-              this.sendHeartbeat(!this.draining)
-            } else if (!this.ws) {
-              void this.connect().catch(() => {})
-            }
-          } catch (err) {
-            this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
-          }
-        }
-      }
-    } else if (!this.cached) {
+      await this.reconcileSyncIfNeeded(refreshSettings, { requirePriorSync: false, connectIfOffline: true })
+    } else if (!transientTokenError && !this.cached) {
       await this.fetchServerStatus().catch(() => {})
+      const hydrateSettings = this.getSettings()
+      await this.reconcileSyncIfNeeded(hydrateSettings, { requirePriorSync: true, connectIfOffline: false })
     }
     const settings = this.getSettings()
     const policy = this.getRuntimePolicy()
@@ -3230,6 +3286,7 @@ export class SharingManager {
     } else {
       this.draining = false
       this.backendDisabled = false
+      await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
       try {
         await this.sync({ enabled: true, _skipReconcile: true })
@@ -3293,6 +3350,7 @@ export class SharingManager {
       throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
     }
     if (this.mappings.length === 0) {
+      await this.ensureCachedServerStatus()
       await this.rebuildMappings().catch(() => {})
     }
     const sanitized: string[] = []
@@ -3418,6 +3476,7 @@ export class SharingManager {
       this.setSettings({ chatgptDowngrade: next })
       try { this.deps.onChatgptDowngradeChanged?.(false) } catch {}
       if (current.enabled === true && (current.pausedProviders ?? {})['chatgpt-api'] !== true) {
+        await this.ensureCachedServerStatus()
         await this.rebuildMappings().catch(() => {})
         try {
           await this.sync({ enabled: true })
