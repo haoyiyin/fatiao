@@ -814,4 +814,238 @@ eq(
   'most recently parked sibling wins on tie',
 );
 
+
+// ---------------------------------------------------------------------------
+// 5. allowLiveToolsChange support
+// ---------------------------------------------------------------------------
+check(
+  !slotConfigMatches(
+    slot({
+      hasConfig: true,
+      systemDigest: SYSTEM,
+      toolsDigest: 'old-tools',
+      model: MODEL,
+    }),
+    incoming({ toolsDigest: TOOLS, allowLiveToolsChange: false }),
+  ),
+  'allowLiveToolsChange:false still rejects toolsDigest mismatch',
+);
+check(
+  !slotConfigMatches(
+    slot({
+      hasConfig: true,
+      systemDigest: SYSTEM,
+      toolsDigest: 'old-tools',
+      model: MODEL,
+    }),
+    incoming({ toolsDigest: TOOLS }),
+  ),
+  'omitted allowLiveToolsChange still rejects toolsDigest mismatch',
+);
+check(
+  slotConfigMatches(
+    slot({
+      hasConfig: true,
+      systemDigest: SYSTEM,
+      toolsDigest: 'old-tools',
+      model: MODEL,
+    }),
+    incoming({ toolsDigest: TOOLS, allowLiveToolsChange: true }),
+  ),
+  'allowLiveToolsChange:true ignores toolsDigest mismatch',
+);
+
+// Idle warm continuation with only toolsDigest changed.
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: 'old-tools',
+        model: MODEL,
+        effectiveDigests: ['d0', 'd1'],
+      }),
+    ],
+    incoming({ digests: ['d0', 'd1', 'd2'], toolsDigest: TOOLS, allowLiveToolsChange: true }),
+  ),
+  { action: 'use_slot', key: BASE_KEY, reason: 'warm_continuation' },
+  'allowLiveToolsChange idle warm continuation matches toolsDigest change',
+);
+
+// Busy slot serializes continuation with only toolsDigest changed (no fork).
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        busy: true,
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: 'old-tools',
+        model: MODEL,
+        effectiveDigests: ['d0', 'd1'],
+      }),
+    ],
+    incoming({ digests: ['d0', 'd1', 'd2'], toolsDigest: TOOLS, allowLiveToolsChange: true }),
+  ),
+  { action: 'use_slot', key: BASE_KEY, reason: 'serialize_continuation' },
+  'allowLiveToolsChange busy continuation serializes without fork',
+);
+
+// allowLiveToolsChange true still rejects system/model/effort mismatches.
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        hasConfig: true,
+        systemDigest: 'other-sys',
+        toolsDigest: 'old-tools',
+        model: MODEL,
+        effectiveDigests: ['d0', 'd1'],
+      }),
+    ],
+    incoming({ digests: ['d0', 'd1', 'd2'], toolsDigest: TOOLS, allowLiveToolsChange: true }),
+  ),
+  { action: 'use_slot', key: BASE_KEY, reason: 'reuse_idle_family_slot' },
+  'allowLiveToolsChange still disallows warm continuation on systemDigest mismatch',
+);
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        busy: true,
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: 'old-tools',
+        model: 'other-model',
+        effectiveDigests: ['d0', 'd1'],
+      }),
+    ],
+    incoming({ digests: ['d0', 'd1', 'd2'], toolsDigest: TOOLS, allowLiveToolsChange: true }),
+  ),
+  { action: 'fork_slot', baseKey: BASE_KEY, reason: 'concurrent_busy_fork' },
+  'allowLiveToolsChange still disallows busy serialization on model mismatch',
+);
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        busy: true,
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: 'old-tools',
+        model: MODEL,
+        effort: 'high',
+        effectiveDigests: ['d0', 'd1'],
+      }),
+    ],
+    incoming({
+      digests: ['d0', 'd1', 'd2'],
+      toolsDigest: TOOLS,
+      effort: 'low',
+      allowLiveToolsChange: true,
+    }),
+  ),
+  { action: 'fork_slot', baseKey: BASE_KEY, reason: 'concurrent_busy_fork' },
+  'allowLiveToolsChange still disallows busy serialization on effort mismatch',
+);
+
+// Tie-breaker: equal prefix length prefers matching toolsDigest before primary/lastUsed/key.
+eq(
+  resolveAcpFamilySlot(
+    [
+      slot({
+        key: BASE_KEY,
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: 'old-tools',
+        model: MODEL,
+        effectiveDigests: ['d0', 'd1'],
+        lastUsed: 5000,
+      }),
+      slot({
+        key: `${BASE_KEY}#fork:matching-tools`,
+        hasConfig: true,
+        systemDigest: SYSTEM,
+        toolsDigest: TOOLS,
+        model: MODEL,
+        effectiveDigests: ['d0', 'd1'],
+        lastUsed: 100,
+      }),
+    ],
+    incoming({
+      digests: ['d0', 'd1', 'd2'],
+      toolsDigest: TOOLS,
+      allowLiveToolsChange: true,
+    }),
+  ),
+  { action: 'use_slot', key: `${BASE_KEY}#fork:matching-tools`, reason: 'warm_continuation' },
+  'equal prefix tie prefers slot with matching toolsDigest over primary/newer',
+);
+
+// Parked resume with only toolsDigest changed.
+const parkedLiveIncoming = {
+  baseKey: BASE_KEY,
+  origin: 'sharing',
+  digests: ['d0', 'd1', 'd2'],
+  systemDigest: SYSTEM,
+  toolsDigest: TOOLS,
+};
+eq(
+  selectParkedResumeCandidate(
+    [{ ...parkedBase, currentToolsDigest: 'old-tools' }],
+    { ...parkedLiveIncoming, allowLiveToolsChange: true },
+    2000,
+    4000,
+  ),
+  BASE_KEY,
+  'allowLiveToolsChange parked resume matches toolsDigest change',
+);
+eq(
+  selectParkedResumeCandidate(
+    [{ ...parkedBase, currentToolsDigest: 'old-tools' }],
+    { ...parkedLiveIncoming, allowLiveToolsChange: false },
+    2000,
+    4000,
+  ),
+  null,
+  'allowLiveToolsChange:false parked resume still rejects toolsDigest change',
+);
+eq(
+  selectParkedResumeCandidate(
+    [{ ...parkedBase, systemDigest: SYSTEM, currentSystemDigest: 'other-sys' }],
+    { ...parkedLiveIncoming, allowLiveToolsChange: true },
+    2000,
+    4000,
+  ),
+  null,
+  'allowLiveToolsChange parked resume still rejects systemDigest mismatch',
+);
+eq(
+  selectParkedResumeCandidate(
+    [
+      {
+        ...parkedBase,
+        key: BASE_KEY,
+        currentToolsDigest: 'old-tools',
+        parkedAt: 1500,
+      },
+      {
+        ...parkedBase,
+        key: `${BASE_KEY}#fork:tools-match`,
+        currentToolsDigest: TOOLS,
+        parkedAt: 1000,
+      },
+    ],
+    { ...parkedLiveIncoming, allowLiveToolsChange: true },
+    2000,
+    4000,
+  ),
+  `${BASE_KEY}#fork:tools-match`,
+  'parked equal prefix tie prefers matching toolsDigest before primary/parkedAt',
+);
+
+// model/effort aren't part of parked snapshots, but systemDigest is covered above;
+// warm/serialization effort+model covered above.
+
 console.log(`acpSessionRouting.selfcheck: ${checks} assertions passed`);

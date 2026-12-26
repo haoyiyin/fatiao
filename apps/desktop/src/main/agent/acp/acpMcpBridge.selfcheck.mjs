@@ -1000,6 +1000,371 @@ async function testHardenedSchemasAndSlashRestore() {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+async function openSse(bridge, token = bridge.bearer) {
+  const controller = new AbortController();
+  const res = await fetch(bridge.eventsUrl, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}` },
+    signal: controller.signal
+  });
+  const reader = res.body?.getReader();
+  const decoder = new TextDecoder();
+  const events = [];
+  let buffer = '';
+  let ready = false;
+  let closed = false;
+  const pump = (async () => {
+    try {
+      while (reader) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n\n')) >= 0) {
+          const chunk = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith(': ready')) ready = true;
+            else if (line.startsWith('data: ')) {
+              try {
+                events.push(JSON.parse(line.slice(6)));
+              } catch {
+                // ignore malformed event data
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // aborted / closed
+    } finally {
+      closed = true;
+    }
+  })();
+  return {
+    res,
+    events,
+    isReady: () => ready,
+    isClosed: () => closed,
+    pump,
+    close: async () => {
+      controller.abort();
+      try {
+        await pump;
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+async function testInitializeCapabilitiesAndProtocolEcho() {
+  section('9. initialize advertises tools.listChanged and echoes protocolVersion');
+  const bridge = await startAcpMcpBridge();
+  try {
+    check(
+      'eventsUrl is derived loopback /events endpoint',
+      bridge.eventsUrl === bridge.url.replace(/\/mcp$/, '/events'),
+      bridge.eventsUrl
+    );
+    const echo = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't' } }
+    });
+    check(
+      'initialize echoes non-empty client protocolVersion',
+      echo.json?.result?.protocolVersion === '2024-11-05',
+      JSON.stringify(echo.json)
+    );
+    check(
+      'initialize advertises capabilities.tools.listChanged === true',
+      echo.json?.result?.capabilities?.tools?.listChanged === true,
+      JSON.stringify(echo.json?.result?.capabilities)
+    );
+    const fallback = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'initialize',
+      params: {}
+    });
+    check(
+      'initialize falls back to 2025-03-26 without protocolVersion',
+      fallback.json?.result?.protocolVersion === '2025-03-26',
+      JSON.stringify(fallback.json)
+    );
+  } finally {
+    await bridge.close();
+  }
+}
+
+async function testEventsEndpointAuthAndMethods() {
+  section('10. /events auth, method gates and /mcp method gate');
+  const bridge = await startAcpMcpBridge();
+  try {
+    const unauth = await fetch(bridge.eventsUrl);
+    check('/events without bearer returns 401', unauth.status === 401, String(unauth.status));
+    await unauth.text();
+
+    const badAuth = await fetch(bridge.eventsUrl, {
+      headers: { authorization: 'Bearer wrong' }
+    });
+    check('/events with wrong bearer returns 401', badAuth.status === 401, String(badAuth.status));
+    await badAuth.text();
+
+    const postEvents = await fetch(bridge.eventsUrl, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.bearer}` }
+    });
+    check(
+      'POST /events returns 405 with allow GET',
+      postEvents.status === 405 && postEvents.headers.get('allow') === 'GET',
+      `${postEvents.status} allow=${postEvents.headers.get('allow')}`
+    );
+    await postEvents.text();
+
+    const getMcp = await fetch(bridge.url, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${bridge.bearer}` }
+    });
+    check(
+      'GET /mcp returns 405 with allow POST',
+      getMcp.status === 405 && getMcp.headers.get('allow') === 'POST',
+      `${getMcp.status} allow=${getMcp.headers.get('allow')}`
+    );
+    await getMcp.text();
+
+    const unknown = await fetch(bridge.url.replace(/\/mcp$/, '/nope'), {
+      headers: { authorization: `Bearer ${bridge.bearer}` }
+    });
+    check('unknown path returns 404', unknown.status === 404, String(unknown.status));
+    await unknown.text();
+  } finally {
+    await bridge.close();
+  }
+}
+
+async function testEventsConnectionRevisionAndSync() {
+  section('11. SSE connect, revision bump/dedup, waitForToolsListSync, notify');
+  const bridge = await startAcpMcpBridge();
+  let sse = null;
+  try {
+    check('fresh bridge revision is 0', bridge.getToolsRevision() === 0);
+    check('fresh bridge lastListedRevision is 0', bridge.getLastListedRevision() === 0);
+    check('fresh bridge has no event subscribers', bridge.hasEventSubscribers() === false);
+
+    // Connecting before initialize/tools/list must not emit premature tools_changed.
+    sse = await openSse(bridge);
+    check('/events connects with 200', sse.res.status === 200, String(sse.res.status));
+    check(
+      '/events content-type is text/event-stream',
+      (sse.res.headers.get('content-type') ?? '').startsWith('text/event-stream'),
+      sse.res.headers.get('content-type') ?? ''
+    );
+    const gotReady = await waitFor(() => sse.isReady());
+    check('SSE stream delivers : ready comment', gotReady);
+    check('hasEventSubscribers true after connect', bridge.hasEventSubscribers() === true);
+
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'tool_a', description: 'A', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    check('setTools bumps revision before initialize', bridge.getToolsRevision() === 1, String(bridge.getToolsRevision()));
+    await sleep(60);
+    check(
+      'no tools_changed broadcast before initialize/tools/list',
+      sse.events.length === 0,
+      JSON.stringify(sse.events)
+    );
+
+    const init = await postJson(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26' }
+    });
+    check(
+      'initialize returns capabilities tools listChanged true',
+      init.json?.result?.capabilities?.tools?.listChanged === true,
+      JSON.stringify(init.json)
+    );
+    const list1 = await postJson(bridge, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    check(
+      'tools/list advances lastListedRevision to 1',
+      list1.status === 200 && bridge.getLastListedRevision() === 1,
+      String(bridge.getLastListedRevision())
+    );
+    check(
+      'waitForToolsListSync resolves immediately when revision already listed',
+      (await bridge.waitForToolsListSync(1)) === true
+    );
+    check(
+      'waitForToolsListSync resolves immediately when minRevision below listed',
+      (await bridge.waitForToolsListSync(0)) === true
+    );
+
+    const beforeDup = sse.events.length;
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'tool_a', description: 'A', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    check('duplicate setTools does not bump revision', bridge.getToolsRevision() === 1, String(bridge.getToolsRevision()));
+    await sleep(60);
+    check(
+      'duplicate setTools emits no SSE tools_changed',
+      sse.events.length === beforeDup,
+      JSON.stringify(sse.events)
+    );
+
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'tool_b', description: 'B', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    check('material setTools bumps revision to 2', bridge.getToolsRevision() === 2, String(bridge.getToolsRevision()));
+    const gotChange = await waitFor(
+      () => sse.events.some((e) => e.event === 'tools_changed' && e.revision === 2)
+    );
+    check(
+      'material setTools broadcasts tools_changed revision 2 after listing',
+      gotChange,
+      JSON.stringify(sse.events)
+    );
+
+    const beforeDup2 = sse.events.length;
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'tool_b', description: 'B', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    check('repeated material signature does not bump revision again', bridge.getToolsRevision() === 2);
+    await sleep(60);
+    check(
+      'repeated identical setTools emits no duplicate tools_changed',
+      sse.events.length === beforeDup2,
+      JSON.stringify(sse.events)
+    );
+
+    // Async waiter resolves true when tools/list arrives.
+    const pendingSync = bridge.waitForToolsListSync(2, 2000);
+    await sleep(20);
+    const list2 = await postJson(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+    check(
+      'tools/list for revision 2 succeeds',
+      list2.status === 200 && bridge.getLastListedRevision() === 2,
+      String(bridge.getLastListedRevision())
+    );
+    check(
+      'waitForToolsListSync resolves true when tools/list arrives asynchronously',
+      (await withTimeout(pendingSync, 'pending list sync')) === true
+    );
+
+    // Timeout and non-positive timeout.
+    check(
+      'waitForToolsListSync resolves false on timeout',
+      (await bridge.waitForToolsListSync(99, 60)) === false
+    );
+    check(
+      'waitForToolsListSync non-positive timeout resolves false immediately',
+      (await bridge.waitForToolsListSync(99, 0)) === false
+    );
+
+    // notifyToolsChanged explicitly broadcasts current revision.
+    const beforeNotify = sse.events.length;
+    bridge.notifyToolsChanged();
+    const gotNotify = await waitFor(
+      () => sse.events.length > beforeNotify &&
+        sse.events[sse.events.length - 1]?.event === 'tools_changed' &&
+        sse.events[sse.events.length - 1]?.revision === bridge.getToolsRevision()
+    );
+    check('notifyToolsChanged broadcasts current revision', gotNotify, JSON.stringify(sse.events));
+
+    await sse.close();
+    const detached = await waitFor(() => bridge.hasEventSubscribers() === false);
+    check('hasEventSubscribers false after SSE disconnect', detached);
+  } finally {
+    if (sse) await sse.close();
+    await bridge.close();
+  }
+}
+
+async function testReconnectCatchUpAndCloseSemantics() {
+  section('12. reconnect catch-up, close resolves waiters and active SSE clients');
+  const bridge = await startAcpMcpBridge();
+  let sse = null;
+  try {
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'one', description: 'one', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    await postJson(bridge, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    await postJson(bridge, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    check(
+      'initial list recorded revision 1',
+      bridge.getToolsRevision() === 1 && bridge.getLastListedRevision() === 1
+    );
+
+    // Change tools while no subscribers are connected.
+    bridge.setTools([
+      {
+        type: 'function',
+        function: { name: 'two', description: 'two', parameters: { type: 'object', properties: {} } }
+      }
+    ]);
+    check(
+      'pending revision 2 not yet listed',
+      bridge.getToolsRevision() === 2 && bridge.getLastListedRevision() === 1
+    );
+
+    sse = await openSse(bridge);
+    const gotCatchUp = await waitFor(
+      () => sse.isReady() && sse.events.some((e) => e.event === 'tools_changed' && e.revision === 2)
+    );
+    check(
+      'reconnect receives immediate catch-up tools_changed for pending revision',
+      gotCatchUp,
+      JSON.stringify(sse.events)
+    );
+
+    await postJson(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+    check('listing pending revision advances lastListedRevision', bridge.getLastListedRevision() === 2);
+
+    const sse2 = await openSse(bridge);
+    await waitFor(() => sse2.isReady());
+    await sleep(60);
+    check(
+      'connect after synced listing emits no catch-up tools_changed',
+      sse2.events.length === 0,
+      JSON.stringify(sse2.events)
+    );
+
+    const waiter = bridge.waitForToolsListSync(42, 5000);
+    check('pending waiter exists before close', bridge.hasEventSubscribers() === true);
+    await withTimeout(bridge.close(), 'bridge.close with active SSE clients', 3000);
+    check(
+      'close resolves pending waitForToolsListSync with false',
+      (await withTimeout(waiter, 'waiter after close', 1000)) === false
+    );
+    const closed = await waitFor(() => sse.isClosed() && sse2.isClosed(), 2000);
+    check('active SSE clients close cleanly on bridge.close', closed);
+    check('waitForToolsListSync after close resolves false', (await bridge.waitForToolsListSync(50, 1000)) === false);
+  } finally {
+    if (sse) await sse.close();
+    await bridge.close();
+  }
+}
+
 // ---------------------------------------------------------------------------
 async function main() {
   await testToolsListAndLongName();
@@ -1010,6 +1375,10 @@ async function main() {
   await testClientPermissionGate();
   await testSpawnArgs();
   await testHardenedSchemasAndSlashRestore();
+  await testInitializeCapabilitiesAndProtocolEcho();
+  await testEventsEndpointAuthAndMethods();
+  await testEventsConnectionRevisionAndSync();
+  await testReconnectCatchUpAndCloseSemantics();
   console.log(`\n${checks - failed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

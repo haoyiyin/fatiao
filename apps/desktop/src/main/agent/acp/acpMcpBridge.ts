@@ -64,10 +64,16 @@ export type BeginTurnOptions = {
 
 export interface AcpMcpBridgeHandle {
   readonly url: string;
+  readonly eventsUrl: string;
   readonly bearer: string;
   setTools(tools: OpenAIToolDef[]): void;
   setSlashCommands?(commands: Iterable<string>): void;
   getRegisteredToolNames(): string[];
+  getToolsRevision(): number;
+  getLastListedRevision(): number;
+  hasEventSubscribers(): boolean;
+  waitForToolsListSync(minRevision: number, timeoutMs?: number): Promise<boolean>;
+  notifyToolsChanged(): void;
   beginTurn(onToolCall?: (tc: CapturedToolCall) => void, opts?: BeginTurnOptions): void;
   takeCapturedToolCalls(): CapturedToolCall[];
   resolveToolCall(callId: string, result: McpToolResultPayload): boolean;
@@ -103,8 +109,15 @@ type ToolSummaryFlags = {
   requiredToolSummary: boolean;
 };
 
+type ToolListWaiter = {
+  minRevision: number;
+  resolve: (ok: boolean) => void;
+  timer: NodeJS.Timeout;
+};
+
 class AcpMcpBridge implements AcpMcpBridgeHandle {
   readonly url: string;
+  readonly eventsUrl: string;
   readonly bearer: string;
 
   private readonly server: Server;
@@ -116,6 +129,12 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
   private onToolCall: ((tc: CapturedToolCall) => void) | undefined;
   private suspendMode = false;
   private pendingCalls = new Map<string, PendingToolCall>();
+  private toolsRevision = 0;
+  private lastListedRevision = 0;
+  private lastToolsSignature = JSON.stringify({ tools: [], map: [] });
+  private initializedOnce = false;
+  private sseClients = new Set<ServerResponse>();
+  private listWaiters = new Set<ToolListWaiter>();
   private closed = false;
   private closePromise: Promise<void> | null = null;
 
@@ -123,6 +142,7 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     this.server = server;
     this.bearer = bearer;
     this.url = `http://127.0.0.1:${port}/mcp`;
+    this.eventsUrl = `http://127.0.0.1:${port}/events`;
   }
 
   setTools(tools: OpenAIToolDef[]): void {
@@ -167,6 +187,89 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     this.agyNameToClientName = agyNameToClientName;
     this.clientToolMeta = clientToolMeta;
     this.currentTools = fitMcpTools(rawTools, ACP_TOOL_TOKEN_BUDGET);
+    const nextSignature = JSON.stringify({
+      tools: this.currentTools,
+      map: [...this.agyNameToClientName.entries()]
+    });
+    if (nextSignature !== this.lastToolsSignature) {
+      this.lastToolsSignature = nextSignature;
+      this.toolsRevision += 1;
+      if (this.initializedOnce) {
+        this.broadcastSseEvent({ event: 'tools_changed', revision: this.toolsRevision });
+      }
+    }
+  }
+
+  getToolsRevision(): number {
+    return this.toolsRevision;
+  }
+
+  getLastListedRevision(): number {
+    return this.lastListedRevision;
+  }
+
+  hasEventSubscribers(): boolean {
+    return this.sseClients.size > 0;
+  }
+
+  notifyToolsChanged(): void {
+    this.broadcastSseEvent({ event: 'tools_changed', revision: this.toolsRevision });
+  }
+
+  waitForToolsListSync(minRevision: number, timeoutMs = 3000): Promise<boolean> {
+    if (minRevision <= this.lastListedRevision) return Promise.resolve(true);
+    if (this.closed || timeoutMs <= 0) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const waiter: ToolListWaiter = {
+        minRevision,
+        resolve: (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(waiter.timer);
+          this.listWaiters.delete(waiter);
+          resolve(ok);
+        },
+        timer: setTimeout(() => {
+          waiter.resolve(false);
+        }, timeoutMs)
+      };
+      waiter.timer.unref?.();
+      this.listWaiters.add(waiter);
+    });
+  }
+
+  private flushListWaiters(): void {
+    for (const waiter of [...this.listWaiters]) {
+      if (waiter.minRevision <= this.lastListedRevision) {
+        waiter.resolve(true);
+      }
+    }
+  }
+
+  private writeSseEvent(res: ServerResponse, payload: unknown): boolean {
+    if (res.writableEnded || res.destroyed) {
+      this.sseClients.delete(res);
+      return false;
+    }
+    try {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      return true;
+    } catch {
+      this.sseClients.delete(res);
+      try {
+        res.destroy();
+      } catch {
+        // already gone
+      }
+      return false;
+    }
+  }
+
+  private broadcastSseEvent(payload: unknown): void {
+    for (const res of [...this.sseClients]) {
+      if (!this.writeSseEvent(res, payload)) this.sseClients.delete(res);
+    }
   }
 
   setSlashCommands(commands: Iterable<string>): void {
@@ -271,6 +374,19 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    for (const waiter of [...this.listWaiters]) {
+      waiter.resolve(false);
+    }
+    this.listWaiters.clear();
+    for (const res of [...this.sseClients]) {
+      try {
+        if (!res.writableEnded) res.end();
+        res.destroy();
+      } catch {
+        // already gone
+      }
+    }
+    this.sseClients.clear();
     try {
       this.rejectAllPendingToolCalls('ACP MCP bridge closed');
     } catch {
@@ -302,6 +418,20 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
       return;
     }
     const pathname = (req.url ?? '').split('?')[0];
+    if (pathname === '/events') {
+      if (!this.isAuthorized(req)) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+        res.writeHead(405, { 'content-type': 'application/json', allow: 'GET' });
+        res.end(JSON.stringify({ error: 'method not allowed' }));
+        return;
+      }
+      this.handleEventsRequest(req, res);
+      return;
+    }
     if (pathname !== '/mcp') {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'not found' }));
@@ -398,6 +528,26 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     });
   };
 
+  private handleEventsRequest(req: IncomingMessage, res: ServerResponse): void {
+    req.socket?.setTimeout(0);
+    res.setTimeout?.(0);
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive'
+    });
+    res.write(': ready\n\n');
+    this.sseClients.add(res);
+    const cleanup = (): void => {
+      this.sseClients.delete(res);
+    };
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+    if (this.initializedOnce && this.toolsRevision > this.lastListedRevision) {
+      this.writeSseEvent(res, { event: 'tools_changed', revision: this.toolsRevision });
+    }
+  }
+
   private isAuthorized(req: IncomingMessage): boolean {
     const header = req.headers['authorization'];
     if (typeof header !== 'string') return false;
@@ -418,19 +568,30 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
     const method = msg && typeof msg === 'object' ? msg.method : undefined;
     const isNotification = id === undefined;
     switch (method) {
-      case 'initialize':
+      case 'initialize': {
+        this.initializedOnce = true;
+        const requested =
+          msg.params && typeof msg.params === 'object' ? msg.params.protocolVersion : undefined;
+        const protocolVersion =
+          typeof requested === 'string' && requested.length > 0 ? requested : '2025-03-26';
         return ok(id, {
-          protocolVersion: '2025-03-26',
-          capabilities: { tools: {} },
+          protocolVersion,
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: ACP_MCP_SERVER_NAME, version: '1.0.0' }
         });
+      }
       case 'notifications/initialized':
       case 'notifications/cancelled':
         return undefined;
       case 'ping':
         return isNotification ? undefined : ok(id, {});
-      case 'tools/list':
+      case 'tools/list': {
+        this.initializedOnce = true;
+        const servedRevision = this.toolsRevision;
+        this.lastListedRevision = Math.max(this.lastListedRevision, servedRevision);
+        this.flushListWaiters();
         return isNotification ? undefined : ok(id, { tools: this.currentTools });
+      }
       case 'tools/call': {
         const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
         const rawName = typeof params.name === 'string' ? params.name : '';

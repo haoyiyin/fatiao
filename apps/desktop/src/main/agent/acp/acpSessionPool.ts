@@ -16,7 +16,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { chmod, mkdir, open as openFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, open as openFile, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AcpStdioClient, buildIsolatedAcpEnv, killProcessTree } from './acpClient.js';
 import {
@@ -26,6 +26,10 @@ import {
   type CapturedToolCall,
   type OpenAIToolDef
 } from './acpMcpBridge.js';
+import {
+  buildAcpMcpStdioServerConfig,
+  writeAcpMcpStdioRelayScript
+} from './acpMcpStdioRelay.js';
 import {
   ACP_EMPTY_REPLY_PROMPT,
   ACP_TOOL_OFF_PROMPT,
@@ -75,6 +79,9 @@ import {
   type AcpParkedResumeSnapshot
 } from './acpSessionRouting.js';
 
+export const ACP_TOOL_CATALOG_REFRESH_PROMPT =
+  'The available tool catalog has been updated with the latest tool definitions. Continue from the tool results above and complete the user request.';
+
 export type AcpPoolOptions = {
   dataRoot: string;
   resolveBinary: (signal?: AbortSignal) => Promise<string>;
@@ -113,6 +120,16 @@ export type AcpPoolOptions = {
   replayMaxBytes?: number;
   /** Interval between `session/cancel` notifications while seeding chunks. */
   seedCancelIntervalMs?: number;
+  /** Transport used to expose the per-session MCP bridge to the ACP server. */
+  mcpTransport?: 'stdio' | 'http';
+  /** How long to wait for the ACP server to re-list tools after a catalog change. */
+  toolCatalogSyncTimeoutMs?: number;
+  /** Startup verification wait for tools/list after session/new|resume; 0 disables. */
+  startupMcpVerifyTimeoutMs?: number;
+  /** Number of fresh-entry retries after a retryable startup MCP preload failure. */
+  startupMcpMaxRetries?: number;
+  /** Executable used to launch the generated stdio relay script (test seam). */
+  mcpRelayExecPath?: string;
   /** Test seam: observe raw session/update params. Not part of the pool contract. */
   onUpdate?: (params: any) => void;
 };
@@ -153,6 +170,11 @@ type ActiveTurn = {
   rateLimitPollTimer: ReturnType<typeof setInterval> | null;
   rateLimitPolling: boolean;
   fastFailError?: Error;
+  inFlightAcpToolIds: Set<string>;
+  sawAcpToolCallUpdates: boolean;
+  onAcpToolsCommitted: (() => void) | null;
+  steeredForToolRefresh: boolean;
+  steeredUnexpectedOutput: boolean;
 };
 
 type ParkedSession = {
@@ -335,6 +357,9 @@ export interface PoolEntry {
   logFilePath: string;
   logReadOffset: number;
   logPartialLine: string;
+  mcpTransport: 'stdio' | 'http';
+  mcpRelayPath?: string;
+  sessionMcpLogOffset: number;
   agyDataDir: string | null;
   activeTurn: ActiveTurn | null;
   /** Current turn's session/update sink; null when idle. */
@@ -406,6 +431,20 @@ function isRpcMethodNotFound(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
   return code === -32601 || code === '-32601';
+}
+
+function mcpUnlistedError(
+  message = 'ACP session opened without listing client MCP tools'
+): Error & { code: string; status: number; retryableMcpPreload: boolean } {
+  const err = new Error(message) as Error & {
+    code: string;
+    status: number;
+    retryableMcpPreload: boolean;
+  };
+  err.code = 'E_ACP_MCP_UNLISTED';
+  err.status = 502;
+  err.retryableMcpPreload = true;
+  return err;
 }
 
 const TOOL_USAGE_INSTRUCTION =
@@ -826,6 +865,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     singlePromptMaxBytes = DEFAULT_ACP_SINGLE_PROMPT_MAX_BYTES,
     replayMaxBytes = DEFAULT_ACP_REPLAY_MAX_BYTES,
     seedCancelIntervalMs = 25,
+    mcpTransport = 'stdio',
+    toolCatalogSyncTimeoutMs = 3_000,
+    startupMcpVerifyTimeoutMs = 6_000,
+    startupMcpMaxRetries = 2,
+    mcpRelayExecPath = process.execPath,
     onUpdate
   } = opts;
   const sharingIdleTtlMs = opts.sharingIdleTtlMs ?? 5 * 60 * 1000;
@@ -919,7 +963,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       consecutiveRateLimitRetries: 0,
       precheck429Pending: false,
       rateLimitPollTimer: null,
-      rateLimitPolling: false
+      rateLimitPolling: false,
+      inFlightAcpToolIds: new Set<string>(),
+      sawAcpToolCallUpdates: false,
+      onAcpToolsCommitted: null,
+      steeredForToolRefresh: false,
+      steeredUnexpectedOutput: false
     };
   };
 
@@ -968,7 +1017,16 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
     } else {
       turn.cancelled = true;
-      if (!turn.abortController.signal.aborted) {
+      // Give the agent a brief chance to honor session/cancel and settle the
+      // prompt cleanly (e.g. flushing a rejected MCP tool result through the
+      // stdio relay) before aborting the client request locally.
+      if (!turn.promptSettled) {
+        await Promise.race([
+          turn.settledPromise.then(() => 'settled' as const),
+          delay(100).then(() => 'timeout' as const)
+        ]);
+      }
+      if (!turn.promptSettled && !turn.abortController.signal.aborted) {
         turn.abortController.abort(new Error(reason));
       }
     }
@@ -1343,6 +1401,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       serverName: ACP_MCP_SERVER_NAME,
       geminiDir
     });
+    const mcpRelayPath =
+      mcpTransport === 'stdio' ? await writeAcpMcpStdioRelayScript(cwd) : undefined;
     const binaryPath = await resolveBinary();
     const bridge = await startAcpMcpBridge();
 
@@ -1366,6 +1426,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       logFilePath,
       logReadOffset: 0,
       logPartialLine: '',
+      mcpTransport,
+      ...(mcpRelayPath ? { mcpRelayPath } : {}),
+      sessionMcpLogOffset: 0,
       agyDataDir,
       activeTurn: null,
       turnHandler: null,
@@ -1440,6 +1503,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       digests: string[];
       systemDigest: string;
       toolsDigest: string;
+      allowLiveToolsChange?: boolean;
     },
     inFlightMeta?: {
       baseKey: string;
@@ -1486,7 +1550,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             origin,
             digests: resumeProbe.digests,
             systemDigest: resumeProbe.systemDigest,
-            toolsDigest: resumeProbe.toolsDigest
+            toolsDigest: resumeProbe.toolsDigest,
+            allowLiveToolsChange: resumeProbe.allowLiveToolsChange
           },
           Date.now(),
           resumeTtlMs
@@ -1621,6 +1686,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     entry.currentToolsDigest = undefined;
     entry.configOptions = undefined;
 
+    entry.bridge.setTools(opts2.tools ?? []);
+    entry.bridge.setSlashCommands?.(entry.slashCommands);
+    entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+
     if (!entry.initialized) {
       try {
         const init: any = await entry.client.request(
@@ -1662,20 +1731,27 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
     }
 
-    entry.bridge.setTools(opts2.tools ?? []);
-    entry.bridge.setSlashCommands?.(entry.slashCommands);
-    entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
-
-    const mcpServers =
-      opts2.tools && opts2.tools.length > 0
-        ? [
-            {
-              name: ACP_MCP_SERVER_NAME,
-              url: entry.bridge.url,
-              headers: { Authorization: `Bearer ${entry.bridge.bearer}` }
-            }
-          ]
-        : [];
+    const mcpServers: any[] = [];
+    if (entry.mcpTransport === 'stdio') {
+      if (entry.mcpRelayPath) {
+        mcpServers.push(
+          buildAcpMcpStdioServerConfig({
+            serverName: ACP_MCP_SERVER_NAME,
+            relayPath: entry.mcpRelayPath,
+            mcpUrl: entry.bridge.url,
+            eventsUrl: entry.bridge.eventsUrl,
+            bearer: entry.bridge.bearer,
+            execPath: mcpRelayExecPath
+          })
+        );
+      }
+    } else if (opts2.tools && opts2.tools.length > 0) {
+      mcpServers.push({
+        name: ACP_MCP_SERVER_NAME,
+        url: entry.bridge.url,
+        headers: { Authorization: `Bearer ${entry.bridge.bearer}` }
+      });
+    }
     const appendedSystemMeta = (): Record<string, unknown> => {
       if (
         useSystemPromptAppend &&
@@ -1798,6 +1874,51 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       entry.currentEffort = opts2.effort;
     };
 
+    const recordMcpLogOffset = (): void => {
+      try {
+        entry.sessionMcpLogOffset = statSync(entry.logFilePath).size;
+      } catch {
+        entry.sessionMcpLogOffset = 0;
+      }
+    };
+
+    const verifyStartupMcpPreload = async (): Promise<void> => {
+      if (
+        entry.mcpTransport !== 'stdio' ||
+        !opts2.tools ||
+        opts2.tools.length === 0 ||
+        startupMcpVerifyTimeoutMs <= 0
+      ) {
+        return;
+      }
+      const targetRev = entry.bridge.getToolsRevision();
+      const listed = await entry.bridge.waitForToolsListSync(
+        targetRev,
+        startupMcpVerifyTimeoutMs
+      );
+      let preloadFailed = false;
+      try {
+        const raw = await readFile(entry.logFilePath);
+        if (raw.length > entry.sessionMcpLogOffset) {
+          const chunk = raw.subarray(entry.sessionMcpLogOffset).toString('utf8');
+          preloadFailed =
+            chunk.includes("Failed to preload the session's MCP servers") ||
+            chunk.includes('Failed to preload the ide-tools MCP server');
+        }
+      } catch {
+        // Missing or unreadable logs carry no preload failure signal.
+      }
+      if (!listed || preloadFailed) {
+        const err = mcpUnlistedError(
+          preloadFailed
+            ? 'ACP session failed to preload client MCP servers'
+            : 'ACP session did not list client MCP tools during startup'
+        );
+        await disposeEntry(key, entry, { skipTailWait: true }).catch(() => {});
+        throw err;
+      }
+    };
+
     if (resumeFrom && entry.supportsSessionResume) {
       const resumeParams: Record<string, unknown> = {
         sessionId: resumeFrom.acpSessionId,
@@ -1806,6 +1927,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         ...appendedSystemMeta()
       };
       try {
+        recordMcpLogOffset();
         const resumedRes: any = await entry.client.request('session/resume', resumeParams, {
           signal: opts2.signal,
           timeoutMs: 30_000
@@ -1822,9 +1944,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           entry.currentSystemDigest = resumeFrom.currentSystemDigest;
           entry.currentToolsDigest = resumeFrom.currentToolsDigest;
           await applyConfig(true);
+          await verifyStartupMcpPreload();
           return { resumed: true };
         }
-      } catch {
+      } catch (err) {
+        if ((err as { retryableMcpPreload?: boolean })?.retryableMcpPreload) throw err;
         // Resume failed; fall through to a fresh session/new with full replay.
       }
       entry.acpSessionId = undefined;
@@ -1839,6 +1963,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       mcpServers,
       ...appendedSystemMeta()
     };
+    recordMcpLogOffset();
     const res: any = await entry.client.request('session/new', newSessionParams, {
       signal: opts2.signal,
       timeoutMs: 30_000
@@ -1865,6 +1990,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
 
     await applyConfig(false);
+    await verifyStartupMcpPreload();
     return { resumed: false };
   };
 
@@ -2012,6 +2138,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     tc: CapturedToolCall
   ): void => {
     if (entry.activeTurn !== turn) return;
+    if (turn.steeredForToolRefresh) {
+      turn.steeredUnexpectedOutput = true;
+      try {
+        entry.bridge.rejectToolCall(tc.id, 'Tool catalog refresh in progress', {
+          asToolError: true
+        });
+      } catch {
+        // Bridge already closed.
+      }
+      return;
+    }
     turn.consecutiveRateLimitRetries = 0;
     turn.precheck429Pending = false;
     const normalized = normalizeToolName(tc);
@@ -2043,6 +2180,38 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           : typeof update?.sessionUpdate === 'string'
             ? update.sessionUpdate
             : '';
+    if (updateType === 'tool_call' || updateType === 'tool_call_update') {
+      const rawToolCallId =
+        update?.toolCallId ??
+        update?.toolCall?.toolCallId ??
+        params?.toolCallId ??
+        params?.toolCall?.toolCallId;
+      const toolCallId =
+        typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
+      if (toolCallId) {
+        if (updateType === 'tool_call') {
+          turn.sawAcpToolCallUpdates = true;
+          turn.inFlightAcpToolIds.add(toolCallId);
+        } else {
+          const rawStatus = update?.status ?? params?.status ?? update?.toolCall?.status;
+          turn.sawAcpToolCallUpdates = true;
+          if (rawStatus === 'completed' || rawStatus === 'failed') {
+            turn.inFlightAcpToolIds.delete(toolCallId);
+            if (turn.inFlightAcpToolIds.size === 0 && turn.onAcpToolsCommitted) {
+              const onCommitted = turn.onAcpToolsCommitted;
+              turn.onAcpToolsCommitted = null;
+              try {
+                onCommitted();
+              } catch {
+                // Commit observers must never break the update loop.
+              }
+            }
+          } else {
+            turn.inFlightAcpToolIds.add(toolCallId);
+          }
+        }
+      }
+    }
     if (updateType === 'usage_update') {
       const raw = extractRawUsage(update) ?? extractRawUsage(params);
       if (raw) {
@@ -2052,6 +2221,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       return;
     }
     const text = textFromChunk(params);
+    if (turn.steeredForToolRefresh) {
+      if (
+        text.length > 0 &&
+        (updateType === 'agent_message_chunk' ||
+          updateType === 'agent_message' ||
+          updateType === 'agent_message_text')
+      ) {
+        turn.steeredUnexpectedOutput = true;
+      }
+      return;
+    }
     if (
       updateType === 'agent_thought_chunk' ||
       updateType === 'agent_thought'
@@ -2256,7 +2436,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const explicitStatus = (error as { status?: unknown }).status;
     let status = 502;
     let code = 'E_ACP_UPSTREAM_ERROR';
-    if (rpcCode === 'E_ACP_CONTENT_FILTER') {
+    if (rpcCode === 'E_ACP_MCP_UNLISTED') {
+      status = 502;
+      code = 'E_ACP_MCP_UNLISTED';
+    } else if (rpcCode === 'E_ACP_CONTENT_FILTER') {
       status = 400;
       code = 'E_ACP_CONTENT_FILTER';
     } else if (rpcCode === 'E_ACP_OVERLOADED') {
@@ -2399,6 +2582,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     const { systemText, restMessages } = splitLeadingSystemMessages(messages);
     const systemDigest = sha256Hex(systemText);
     const toolsDigest = digestTools(tools);
+    const allowLiveToolsChange = mcpTransport === 'stdio';
 
     let routedEntry: PoolEntry | undefined;
     if (trailingForLookup) {
@@ -2435,7 +2619,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         toolsDigest,
         model,
         effort: requestedEffort,
-        trailingToolCallIds: trailingForLookup?.ids
+        trailingToolCallIds: trailingForLookup?.ids,
+        allowLiveToolsChange
       });
       if (decision.action === 'use_slot') {
         key = decision.key;
@@ -2464,7 +2649,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           {
             digests,
             systemDigest,
-            toolsDigest
+            toolsDigest,
+            allowLiveToolsChange
           },
           inFlightMeta
         );
@@ -2742,18 +2928,17 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         if (entry.activeTurn) {
           const active = entry.activeTurn;
           const trailingTools = trailingForLookup;
-          const canResume =
+          const canResumeCore =
             !active.promptSettled &&
             !entry.client.isClosed &&
             trailingTools !== null &&
             active.awaitingCallIds.size > 0 &&
             [...active.awaitingCallIds].every((id) => trailingTools.resultsById.has(id)) &&
             prefixMatches &&
-            !toolsChanged &&
             !modelChanged &&
             !systemChanged &&
             !effortChanged;
-          if (canResume && trailingTools) {
+          if (canResumeCore && trailingTools && !toolsChanged) {
             firstResumed = true;
             if (active.suspendTimer) {
               clearTimeout(active.suspendTimer);
@@ -2777,23 +2962,170 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               });
             }
             firstSegment = seg;
+          } else if (
+            canResumeCore &&
+            trailingTools &&
+            toolsChanged &&
+            entry.mcpTransport === 'stdio' &&
+            entry.bridge.hasEventSubscribers()
+          ) {
+            if (active.suspendTimer) {
+              clearTimeout(active.suspendTimer);
+              active.suspendTimer = null;
+            }
+            active.steeredForToolRefresh = true;
+            active.steeredUnexpectedOutput = false;
+            active.deniedBuiltIn = false;
+            const answeredIds: string[] = [];
+            for (const id of [...active.awaitingCallIds]) {
+              if (!trailingTools.resultsById.has(id)) continue;
+              answeredIds.push(id);
+              active.awaitingCallIds.delete(id);
+              pendingToolCallToSession.delete(id);
+            }
+            let commitWaiter: Promise<'committed' | 'settled' | 'timeout'> | null = null;
+            if (active.sawAcpToolCallUpdates && active.inFlightAcpToolIds.size > 0) {
+              const committedPromise = new Promise<'committed'>((resolve) => {
+                active.onAcpToolsCommitted = () => resolve('committed');
+              });
+              commitWaiter = Promise.race([
+                committedPromise,
+                active.settledPromise.then(() => 'settled' as const),
+                delay(3000).then(() => 'timeout' as const)
+              ]);
+            }
+            for (const id of answeredIds) {
+              const res = trailingTools.resultsById.get(id)!;
+              entry.bridge.resolveToolCall(id, {
+                content: [{ type: 'text', text: defuseText(res.content) }],
+                ...(res.isError ? { isError: true } : {})
+              });
+            }
+            if (commitWaiter) {
+              await commitWaiter;
+              active.onAcpToolsCommitted = null;
+            } else {
+              await Promise.race([active.settledPromise, delay(40)]);
+            }
+            const committedCleanly =
+              !(active.sawAcpToolCallUpdates && active.inFlightAcpToolIds.size > 0) &&
+              !ctx.signal.aborted;
+            if (committedCleanly && !active.promptSettled) {
+              try {
+                entry.client.notify(
+                  'session/cancel',
+                  entry.acpSessionId ? { sessionId: entry.acpSessionId } : {}
+                );
+              } catch {
+                // Process died; boundary checks below fail safely.
+              }
+              await Promise.race([
+                active.settledPromise.then(() => 'settled' as const),
+                delay(5000).then(() => 'timeout' as const)
+              ]);
+            }
+            const steerSettled =
+              active.promptSettled &&
+              !active.promptError &&
+              !active.steeredUnexpectedOutput &&
+              !entry.client.isClosed &&
+              Boolean(entry.acpSessionId) &&
+              active.promptResult?.stopReason === 'cancelled';
+            if (committedCleanly && steerSettled) {
+              entry.bridge.setTools(tools ?? []);
+              const targetRev = entry.bridge.getToolsRevision();
+              const synced = await entry.bridge.waitForToolsListSync(
+                targetRev,
+                toolCatalogSyncTimeoutMs
+              );
+              if (synced) {
+                entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+                entry.currentToolsDigest = toolsDigest;
+                firstSegment = startFreshSegment([
+                  { type: 'text', text: ACP_TOOL_CATALOG_REFRESH_PROMPT }
+                ]);
+              } else {
+                forceReopen = true;
+              }
+            } else {
+              if (entry.activeTurn === active) {
+                await abortActiveTurn(entry, 'Tool catalog steer fallback');
+              }
+              forceReopen = true;
+            }
           } else {
             await abortActiveTurn(entry, 'Tool turn superseded by diverged client request');
             forceReopen = true;
           }
         }
 
+        const coldOpenWithPreloadRetry = async (): Promise<{ resumed: boolean }> => {
+          let retries = 0;
+          for (;;) {
+            entry.bridge.setTools(tools ?? []);
+            entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+            try {
+              return await openAcpSession(key, entry, {
+                model,
+                effort: requestedEffort,
+                tools,
+                systemText,
+                signal: ctx.signal
+              });
+            } catch (err) {
+              const retryable = Boolean(
+                (err as { retryableMcpPreload?: boolean })?.retryableMcpPreload
+              );
+              if (!retryable || retries >= startupMcpMaxRetries || ctx.signal.aborted) {
+                throw err;
+              }
+              retries += 1;
+              const oldEntry = entry;
+              const fresh = await getOrCreateSession(
+                key,
+                origin,
+                ephemeral,
+                {
+                  digests,
+                  systemDigest,
+                  toolsDigest,
+                  allowLiveToolsChange
+                },
+                {
+                  baseKey,
+                  origin,
+                  digests,
+                  systemDigest,
+                  toolsDigest,
+                  model,
+                  effort: requestedEffort
+                }
+              );
+              fresh.tail = oldEntry.tail;
+              fresh.busy = oldEntry.busy;
+              fresh.queuedTurns = oldEntry.queuedTurns;
+              fresh.inFlightDigests = oldEntry.inFlightDigests;
+              fresh.inFlightSystemDigest = oldEntry.inFlightSystemDigest;
+              fresh.inFlightToolsDigest = oldEntry.inFlightToolsDigest;
+              fresh.inFlightModel = oldEntry.inFlightModel;
+              fresh.inFlightEffort = oldEntry.inFlightEffort;
+              fresh.lastUsed = oldEntry.lastUsed;
+              entry = fresh;
+            }
+          }
+        };
+
         if (!firstSegment) {
-          const canWarm =
+          let handledWarm = false;
+          const canWarmBase =
             !forceReopen &&
             !entry.activeTurn &&
             Boolean(entry.acpSessionId) &&
             prefixMatches &&
-            !toolsChanged &&
             !modelChanged &&
             !systemChanged &&
             !effortChanged;
-          if (canWarm) {
+          if (canWarmBase && !toolsChanged) {
             entry.bridge.setTools(tools ?? []);
             entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
             const deltaPrompt = buildDeltaPromptBlocks();
@@ -2801,16 +3133,32 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               return emptyOutcomeResult();
             }
             firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
-          } else {
+            handledWarm = true;
+          } else if (
+            canWarmBase &&
+            toolsChanged &&
+            entry.mcpTransport === 'stdio' &&
+            entry.bridge.hasEventSubscribers()
+          ) {
             entry.bridge.setTools(tools ?? []);
-            entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
-            const openResult = await openAcpSession(key, entry, {
-              model,
-              effort: requestedEffort,
-              tools,
-              systemText,
-              signal: ctx.signal
-            });
+            const targetRev = entry.bridge.getToolsRevision();
+            const synced = await entry.bridge.waitForToolsListSync(
+              targetRev,
+              toolCatalogSyncTimeoutMs
+            );
+            if (synced) {
+              entry.client.setAllowedToolNames(entry.bridge.getRegisteredToolNames());
+              entry.currentToolsDigest = toolsDigest;
+              const deltaPrompt = buildDeltaPromptBlocks();
+              if (deltaPrompt.empty) {
+                return emptyOutcomeResult();
+              }
+              firstSegment = await sendPromptWithChunking(deltaPrompt.blocks);
+              handledWarm = true;
+            }
+          }
+          if (!handledWarm) {
+            const openResult = await coldOpenWithPreloadRetry();
             entry.currentToolsDigest = toolsDigest;
             entry.currentSystemDigest = systemDigest;
             if (openResult.resumed) {
@@ -2858,6 +3206,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           }
         }
 
+        if (!firstSegment) {
+          throw new Error('ACP turn segment was not started');
+        }
         let seg: TurnSegment = firstSegment;
         while (true) {
           seg = await seg.done;
